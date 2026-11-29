@@ -27,6 +27,16 @@ every response. Empty bodies are truly empty.
 Static files are mounted **last**, which is why an unknown path is a `404` while an unknown
 `op` is a `200`.
 
+One verdict is deliberately **stricter** than the PHP ever was: `util.php`'s
+`validateStageId` tested `strpos($VALID_ID_CHARS, $char) < 0`, and `strpos` returns `false`
+for an absent character, which PHP compares as `false < 0` = false — so id *content* was
+never checked (measured under 7.4.33 and 8.3.37 with the shipped `constants.php` +
+`util.php` and the shipped leg conditions: `history: ["AA-AA-"]` was accepted, and
+`validateStageId("AA-AA-")` returned `true`). The port enforces the alphabet the client
+actually produces, so that body is a `400` here. Nothing the game itself can send is
+affected: the client's `makeId` alphabet is byte-identical to PHP's, and every stored
+stage id is `[A-Za-z0-9]{6}`.
+
 ## Run it
 
 ```bash
@@ -44,7 +54,8 @@ WireGuard tunnel, by the VPS reverse proxy. Debug with
 the LAN, and a full tunnel in the pinned routing table would black-hole the compose bridge.
 
 `bash scripts/verify.sh` runs the end-to-end proof (bundle hashes, tunnel, the five ops,
-the exact 2 MB upload boundary, the board payload shape, the public HTTPS path).
+the exact 2 MB upload boundary, the board payload shape, 20 concurrent moves off one head,
+the public HTTPS path).
 
 ## The database
 

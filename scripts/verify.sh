@@ -28,7 +28,10 @@ code(){ docker exec newchess curl -s -o /dev/null -w '%{http_code}' "$@"; }
   if (m!=="wal" || c<1) throw new Error("journal="+m+" board rows="+c);
   console.log("journal="+m+" board_rows="+c);')" ] \
   || bad "game.db not WAL-seeded (db.ts must apply journal_mode=WAL; db push alone leaves 'delete')"
-docker exec newchess sh -c 'wg show wg0 transfer' | grep -qE '[1-9][0-9]*[KM]?bytes received' \
+# "wg show wg0 transfer" is machine-readable: one line per peer as "<key>\t<received>\t<sent>"
+# in BYTES (the human "66.45 KiB received" form only comes from plain "wg show"). A received
+# counter of 0 with keepalives egressing is the public-key-mismatch signature.
+docker exec newchess sh -c 'wg show wg0 transfer' | awk -F'\t' '$2+0 > 0 { found = 1 } END { exit !found }' \
   || bad "wg0 received 0 bytes (public-key mismatch?)"
 [ "$(code http://127.0.0.1/index.js)" = 200 ] || bad "GET /index.js"
 [ "$(body http://127.0.0.1/index.html | grep -c '<script src=\"./index.js\">')" = 1 ] || bad "index.html script tag"
@@ -82,13 +85,14 @@ if (b.detail.some(d => !sq.includes(d.coords))) throw new Error("detail keyed by
 body 'http://127.0.0.1/listener.php?op=reset' -o /dev/null
 body 'http://127.0.0.1/listener.php?op=board' -o /tmp/r.json
 docker exec newchess node -e '
-const b = JSON.parse(require("fs").readFileSync("/tmp/r.json","utf8")).board;
+const p = JSON.parse(require("fs").readFileSync("/tmp/r.json","utf8"));
+const b = p.board;
 const want = {a1:"rook-white",h1:"rook-white",b1:"knight-white",c1:"bishop-white",d1:"queen-white",
   e1:"king-white",f1:"bishop-white",g1:"knight-white",a2:"pawn-white",h2:"pawn-white",e2:"pawn-white",
   a8:"rook-black",h8:"rook-black",e8:"king-black",d8:"queen-black",f8:"bishop-black",a7:"pawn-black",
   h7:"pawn-black",e4:"blank",d5:"blank"};
 for (const k of Object.keys(want)) if (b[k] !== want[k]) throw new Error(k+" expected "+want[k]+" got "+b[k]);
-if (b.detail.length !== 0) throw new Error("a fresh reset board should carry no detail rows");' \
+if (p.detail.length !== 0) throw new Error("a fresh reset board should carry no detail rows, got "+p.detail.length);' \
   && ok "op=reset reproduces DEFAULT_BOARD" || bad "reset fixture"
 
 # 6. upload, the validation-only op. Every expected answer below was measured against the
@@ -115,9 +119,11 @@ assert_up 400 "{\"state\":{\"state\":$S8},\"history\":[\"AAAAA\"]}"    '5-char i
 assert_up 400 "{\"state\":{\"state\":$S8},\"history\":[\"AAAAAAA\"]}"  '7-char id'
 assert_up 400 "{\"state\":{\"state\":$S8},\"history\":[\"AAAAAAAA\"]}" '8-char id'
 # leg 3: the shipped validateStageId rejected NOTHING (strpos(...) < 0 is never true), so a
-# dashed id passed end to end on the old server. The Node port implements the author's INTENT
-# (see A11), so this body is the only place the port is stricter than what actually ran.
-assert_up 200 "{\"state\":{\"state\":$S8},\"history\":[\"AA-AA-\"]}" 'PHP-accepted dashed id (A11)'
+# dashed id passed end to end on the old server: "AA-AA-" is 6 BYTES, so leg 2 let it through
+# (measured: phpStrLen("AA-AA-") = 6) and only the never-firing content test could stop it.
+# The port implements the author's INTENT (see A11), so this body is the one place the port is
+# stricter than what actually ran: 200 on PHP 7.4.33 / 8.3.37, 400 here.
+assert_up 400 "{\"state\":{\"state\":$S8},\"history\":[\"AA-AA-\"]}" 'dashed id: PHP accepted it, A11 rejects it'
 # leg 4: the 8-row bound lives HERE, not in validateState (measured: validateState(7 rows) is
 # true); zero / seven / nine rows and a scalar state.state are all 400 on every PHP major
 assert_up 400 "{\"state\":{\"state\":[$R8,$R8,$R8,$R8,$R8,$R8,$R8]},\"history\":[\"AAAAAA\"]}" 'seven rows'
@@ -231,6 +237,39 @@ for u in / /index.html /index.js /about.php /css/style.css /img/tileset_1024.png
 done
 [[ "$(curl -s "$PUB/listener.php?op=current")" =~ ^[A-Za-z0-9]{6}$ ]] || bad "public op=current body"
 [ "$(curl -s -D- -o /dev/null "$PUB/listener.php?op=current" | grep -ci 'cache-control: no-cache')" = 1 ] || bad "no-cache header over the proxy"
-[ "$(curl -s "$PUB/" | grep -c 'Play Chess')" = 1 ] || bad "index.html served at /"
+[ "$(curl -s "$PUB/" | grep -c '<title>Play Chess</title>')" = 1 ] || bad "index.html served at / (the string is on two lines of the shipped page: meta description and title)"
 [ "$(curl -s -o /dev/null -w '%{url_effective}' -L "$PUB/" | grep -c '^https://')" = 1 ] || bad ":80 -> :443 redirect"
+
+# 8. the invariant the transaction exists for. The chain has no parent column: each new board
+#    row is simply the row with the highest id, and a move is accepted only if its fromStageId
+#    is that row's stageId. PHP ran the head SELECT, the UPDATE and the INSERT with no
+#    transaction on one mysqli handle per request, so N racing moves could all read the SAME
+#    head and all append - N rows claiming to be the next version, only one of them the chain.
+#    20 concurrent moves off one head must answer 204 exactly once, 409 nineteen times, and
+#    leave exactly ONE row of the 20 proposed children in the DB.
+RHEAD=$(body 'http://127.0.0.1/listener.php?op=current')
+docker exec newchess node -e '
+const [head] = process.argv.slice(1);
+const kids = Array.from({ length: 20 }, (_, i) => "Q" + String(i).padStart(5, "0"));
+const codes = [];
+Promise.all(kids.map((to) =>
+  fetch(`http://127.0.0.1/listener.php?op=move&fromStageId=${head}&toStageId=${to}&to=e5&type=pawn-white&from=e7&from2=&ranks=`)
+    .then((r) => codes.push(r.status)))).then(async () => {
+  const wins = codes.filter((c) => c === 204).length;
+  const clashes = codes.filter((c) => c === 409).length;
+  if (wins !== 1) throw new Error(`${wins} moves answered 204, want exactly 1 (${codes.join(",")})`);
+  if (clashes !== 19) throw new Error(`${clashes} answered 409, want 19 (${codes.join(",")})`);
+  const board = await (await fetch("http://127.0.0.1/listener.php?op=board")).json();
+  if (!kids.includes(board.stageId)) throw new Error("the head is not one of the proposed children");
+  const { DatabaseSync } = require("node:sqlite");
+  const d = new DatabaseSync("/data/game.db", { readOnly: true });
+  const marks = kids.map(() => "?").join(",");
+  const rows = d.prepare("select count(*) c from board where stageId in (" + marks + ")").get(...kids).c;
+  const detail = d.prepare("select count(*) c from boarddetail where stageId in (" + marks + ")").get(...kids).c;
+  d.close();
+  if (rows !== 1) throw new Error(`${rows} of the 20 proposed children are in board: the chain forked`);
+  if (detail !== 1) throw new Error(`${detail} boarddetail rows for the contested move, want 1`);
+  console.log("one 204, 19 x 409, one child row, one detail row");
+});' "$RHEAD" \
+  && ok "20 concurrent moves off one head: one winner, no fork" || bad "concurrent moves forked the version chain"
 echo ALL PASS

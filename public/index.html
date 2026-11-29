@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="description" content="Play Chess">
+	<title>Play Chess</title>
+	<link rel="stylesheet" href="./css/style.css" />
+	<script src="./index.js"></script>
+
+</head>
+
+<body class="bod">
+	<section>
+		<div>
+			<div class="board">
+				<div class="row">
+					<div id="a8" class="bg1 sprite blank"></div>
+					<div id="b8" class="bg2 sprite blank"></div>
+					<div id="c8" class="bg1 sprite blank"></div>
+					<div id="d8" class="bg2 sprite blank"></div>
+					<div id="e8" class="bg1 sprite blank"></div>
+					<div id="f8" class="bg2 sprite blank"></div>
+					<div id="g8" class="bg1 sprite blank"></div>
+					<div id="h8" class="bg2 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a7" class="bg2 sprite blank"></div>
+					<div id="b7" class="bg1 sprite blank"></div>
+					<div id="c7" class="bg2 sprite blank"></div>
+					<div id="d7" class="bg1 sprite blank"></div>
+					<div id="e7" class="bg2 sprite blank"></div>
+					<div id="f7" class="bg1 sprite blank"></div>
+					<div id="g7" class="bg2 sprite blank"></div>
+					<div id="h7" class="bg1 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a6" class="bg1 sprite blank"></div>
+					<div id="b6" class="bg2 sprite blank"></div>
+					<div id="c6" class="bg1 sprite blank"></div>
+					<div id="d6" class="bg2 sprite blank"></div>
+					<div id="e6" class="bg1 sprite blank"></div>
+					<div id="f6" class="bg2 sprite blank"></div>
+					<div id="g6" class="bg1 sprite blank"></div>
+					<div id="h6" class="bg2 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a5" class="bg2 sprite blank"></div>
+					<div id="b5" class="bg1 sprite blank"></div>
+					<div id="c5" class="bg2 sprite blank"></div>
+					<div id="d5" class="bg1 sprite blank"></div>
+					<div id="e5" class="bg2 sprite blank"></div>
+					<div id="f5" class="bg1 sprite blank"></div>
+					<div id="g5" class="bg2 sprite blank"></div>
+					<div id="h5" class="bg1 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a4" class="bg1 sprite blank"></div>
+					<div id="b4" class="bg2 sprite blank"></div>
+					<div id="c4" class="bg1 sprite blank"></div>
+					<div id="d4" class="bg2 sprite blank"></div>
+					<div id="e4" class="bg1 sprite blank"></div>
+					<div id="f4" class="bg2 sprite blank"></div>
+					<div id="g4" class="bg1 sprite blank"></div>
+					<div id="h4" class="bg2 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a3" class="bg2 sprite blank"></div>
+					<div id="b3" class="bg1 sprite blank"></div>
+					<div id="c3" class="bg2 sprite blank"></div>
+					<div id="d3" class="bg1 sprite blank"></div>
+					<div id="e3" class="bg2 sprite blank"></div>
+					<div id="f3" class="bg1 sprite blank"></div>
+					<div id="g3" class="bg2 sprite blank"></div>
+					<div id="h3" class="bg1 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a2" class="bg1 sprite blank"></div>
+					<div id="b2" class="bg2 sprite blank"></div>
+					<div id="c2" class="bg1 sprite blank"></div>
+					<div id="d2" class="bg2 sprite blank"></div>
+					<div id="e2" class="bg1 sprite blank"></div>
+					<div id="f2" class="bg2 sprite blank"></div>
+					<div id="g2" class="bg1 sprite blank"></div>
+					<div id="h2" class="bg2 sprite blank"></div>
+				</div>
+				<div class="row">
+					<div id="a1" class="bg2 sprite blank"></div>
+					<div id="b1" class="bg1 sprite blank"></div>
+					<div id="c1" class="bg2 sprite blank"></div>
+					<div id="d1" class="bg1 sprite blank"></div>
+					<div id="e1" class="bg2 sprite blank"></div>
+					<div id="f1" class="bg1 sprite blank"></div>
+					<div id="g1" class="bg2 sprite blank"></div>
+					<div id="h1" class="bg1 sprite blank"></div>
+				</div>
+
+			</div>
+			<div id="promotionPicker" class="promotionPicker">
+				<div class="board" id="pickboard">
+					<div class="row">
+						<div id="a1" class="bg3 sprite big hovera"></div>
+						<div id="a2" class="bg3 sprite big hovera"></div>
+						<div id="a3" class="bg3 sprite big hovera"></div>
+						<div id="a4" class="bg3 sprite big hovera"></div>
+					</div>
+				</div>
+			</div>
+		</div>
+		<div class="side">
+			<div class="tools">
+				<button type="button" class="toolBtn" id="btnDev1">dev1</button>
+				<button type="button" class="toolBtn" id="btnAbout">about</button>
+				<button type="button" class="toolBtn" id="btnAuto">auto</button>
+				<button type="button" class="toolBtn" id="btnReset">reset</button>
+				<button type="button" class="toolBtn" id="btnFullscreen">fullscreen</button>
+			</div>
+			<div class="help">
+				<a target="_blank" href="https://www.chessvariants.com/d.chess/chess.html">Rules of chess</a>
+				<br>
+				<br>
+				<div id="help_selected"></div>
+			</div>
+		</div>
+	</section>
+</body>
+
+</html>

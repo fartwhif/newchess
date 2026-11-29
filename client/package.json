@@ -1,0 +1,17 @@
+{
+  "scripts": {
+    "build": "npx tsc -p tsconfig.json && npx webpack --config webpack.config.js --mode production"
+  },
+  "dependencies": {
+    "@types/axios": "^0.14.0",
+    "@types/jquery": "^3.5.16",
+    "axios": "^1.2.2",
+    "jquery": "^3.6.3",
+    "rxjs": "^7.8.0",
+    "webpack": "^5.75.0",
+    "webpack-cli": "^5.0.1"
+  },
+  "devDependencies": {
+    "typescript": "5.0.4"
+  }
+}

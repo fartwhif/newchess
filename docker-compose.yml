@@ -1,0 +1,28 @@
+name: newchess
+
+services:
+  newchess:
+    build: .
+    container_name: newchess
+    image: newchess-app:latest
+    restart: unless-stopped
+    env_file: .env
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    volumes:
+      - newchess-data:/data          # the SQLite file: never a host bind, so the
+                                      # -wal/-shm side files sit on a filesystem SQLite
+                                      # is happy with
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    # No `ports:` block: the VPS reverse proxy reaches this container's :80 over wg0
+    # (nginx proxy_pass to the WG address named in .env). Debug from the host with
+    # `docker exec newchess curl http://127.0.0.1/...`.
+    # No healthcheck: one service, and its database is a file it owns, so there is nothing
+    # to wait for and no `depends_on` to write.
+
+volumes:
+  newchess-data:

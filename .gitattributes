@@ -1,0 +1,16 @@
+# Server sources and container files are compiled or shell-parsed, so LF is fine.
+src/**/*.ts text eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
+
+# The client sources are byte-compared, not just compiled: the CR on every source line is
+# pass-through content that minification does not remove, so a checkout that normalizes
+# client/src to LF rebuilds a bundle 98 bytes short of the shipped one. -text means "store
+# and check out verbatim" - no EOL conversion, no trailing-whitespace or final-newline fix.
+# It is listed last because gitattributes takes the LAST matching pattern, and *.ts above
+# would otherwise win for these files.
+client/** -text
+
+# The shipped bundle is the artifact the deploy serves and scripts/verify.sh hashes.
+public/index.js -text

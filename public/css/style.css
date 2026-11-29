@@ -1,0 +1,154 @@
+.side {
+  display: inline-block;
+  vertical-align: top;
+}
+
+.tools {
+  display: block;
+}
+
+.help {
+  margin: 10px;
+}
+
+#exhibit {
+  height: 500px;
+  display: table;
+  width: 100%;
+}
+.col {
+  padding-left: 2em;
+  padding-right: 2em;
+  font-size: 1.2em;
+  font-family: sans-serif;
+  overflow: hidden;
+  display: table-cell;
+  background: grey;
+}
+
+.promotionPicker {
+  display: none;
+}
+.promotionPickerActive {
+  display: block;
+  position: fixed; /* Sit on top of the page content */
+  width: 100%; /* Full width (cover the whole page) */
+  height: 100%; /* Full height (cover the whole page) */
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.5); /* Black background with opacity */
+  z-index: 2; /* Specify a stack order in case you're using a different order for other elements */
+}
+#promotionPicker > div {
+  position: relative;
+  top: 38%;
+  left: 14%;
+  outline: 10px dashed white;
+}
+.big {
+  height: 100px !important;
+  width: 100px !important;
+}
+.hovera:hover {
+  outline: 10px red solid;
+}
+.selected {
+  outline: 10px white solid;
+  width: 50px !important;
+  height: 50px !important;
+  margin: 10px 10px 6px 10px !important;
+}
+.selected:not(:first-child) {
+  margin: 10px 10px 6px 6px !important;
+}
+.place {
+  text-align: center;
+}
+.bg3 {
+  background-color: #3f9d3795;
+}
+.bg2 {
+  background-color: #8b4513;
+}
+.bg1 {
+  background-color: #b98f71;
+}
+.bod {
+  background-color: #141e28;
+  white-space: nowrap;
+  color: #ffffff;
+
+  margin-left: 0px;
+  margin-top: 0px;
+  margin-right: 0px;
+  margin-bottom: 0px;
+}
+.tools {
+  margin: 10px;
+}
+a {
+  color: #ffffff;
+}
+a:hover {
+  color: #ffffff;
+}
+div {
+  margin: 0px;
+  display: inline-block;
+}
+.row {
+  display: block;
+}
+.sprite {
+  background-image: url("../img/tileset_1024.png");
+  background-size: 600% 200%; /* 6x2 sprites so 600% 200% */
+  margin-bottom: -4px;
+  width: 70px;
+  height: 70px;
+  cursor: grab;
+}
+.sprite:not(:first-child) {
+  margin-left: -4px;
+}
+.rook-black {
+  background-position: -0% -0%;
+}
+.knight-black {
+  background-position: -100% -0%;
+}
+.bishop-black {
+  background-position: -200% -0%;
+}
+.queen-black {
+  background-position: -300% -0%;
+}
+.king-black {
+  background-position: -400% -0%;
+}
+.pawn-black {
+  background-position: -500% -0%;
+}
+.rook-white {
+  background-position: -0% -100%;
+}
+.knight-white {
+  background-position: -100% -100%;
+}
+.bishop-white {
+  background-position: -200% -100%;
+}
+.queen-white {
+  background-position: -300% -100%;
+}
+.king-white {
+  background-position: -400% -100%;
+}
+.pawn-white {
+  background-position: -500% -100%;
+}
+.blank {
+  background-image: none;
+  cursor: initial;
+}

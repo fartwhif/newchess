@@ -1,0 +1,7 @@
+node_modules/
+dist/
+client/node_modules/
+client/build/
+generated/
+.env
+*.log

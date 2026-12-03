@@ -204,12 +204,37 @@ function colorsForGame(sides: string, gameNo: number, seed: string): Record<Seat
   return { 0: base, 1: base === "white" ? "black" : "white" };
 }
 
-/** The series rules, which live in the table row and nowhere else. */
+/** The series rules and the one per-seat display knob, in the table row and nowhere else. */
 interface TableConfig {
   format: string;
   seriesLen: number;
   sides: string;
   clock: { wMs: number; bMs: number } | null;
+  /**
+   * `hints[seat]` is whether that seat's legal-target dots are painted: `false` means
+   * the seat plays sighted-blind, the handicap the owner asked for as "a per player
+   * handicap option when setting up the table". It is a PAINT decision, not a legality
+   * decision, and the reason it cannot be a redaction is the click path: a move is
+   * accepted only if the pair the player clicked is in `legalTargets`, so clearing the
+   * list would leave a sighted-blind player unable to move at all rather than unable to
+   * be told where to move. The list therefore still travels to that seat (chess has no
+   * hidden information to protect anyway), and what the flag governs is the client's
+   * marker - which is why the flag itself is in the projection for both seats to see: a
+   * handicap one player cannot see is not a handicap, it is a bug.
+   */
+  hints: [boolean, boolean];
+}
+
+/**
+ * Both seats' knobs from whatever the row (or a create body) holds. Read leniently:
+ * only an explicit `false` turns a seat's dots off - not a missing key (a row written
+ * before this knob existed), not `null`, not the empty string a form might send - so
+ * every shape that is not an opt-in keeps the behaviour this build shipped with.
+ */
+function hintsOf(v: unknown): [boolean, boolean] {
+  const a = Array.isArray(v) ? v : [];
+  const on = (x: unknown): boolean => x !== false && x !== "false";
+  return [on(a[0]), on(a[1])];
 }
 
 function configOf(table: {
@@ -235,6 +260,10 @@ function configOf(table: {
       table.clockWMs !== null && table.clockBMs !== null
         ? { wMs: table.clockWMs, bMs: table.clockBMs }
         : null,
+    // A row written before this knob existed has no `hints` key, and reads as both
+    // seats sighted: the default IS the shipped behaviour, so an old table's board
+    // must not change under a player who never asked for anything.
+    hints: hintsOf(fromJson.hints),
   };
 }
 
@@ -543,9 +572,12 @@ export class TableActor {
       }
       const myName = clampName(input.name);
       if (!myName) {
-        throw new CommandError("bad_name", "your name is what a new table needs - the table name is optional");
+        throw new CommandError("bad_name", "set your player name - the table name is optional");
       }
       const tableName = clampName(input.tableName) || "Table";
+      // Read with the same leniency the stored row gets: an absent or half-filled
+      // body means "no handicap requested", never "play blind".
+      const hints = hintsOf(input.hints);
       const colorSeed = encodeCode("invite");
       // Four codes, one per kind the two-seat table needs. The Invite is
       // single-use and the claimer is minted their own Resume, so the link that
@@ -564,7 +596,7 @@ export class TableActor {
         name: tableName,
         gameId: input.game,
         variant: input.variant,
-        config: { format, seriesLen, sides },
+        config: { format, seriesLen, sides, hints },
         status: "lobby",
         format,
         seriesLen,
@@ -589,6 +621,7 @@ export class TableActor {
             seriesLen,
             sides,
             clocks: clock ? { w: Math.trunc(clock.wMs), b: Math.trunc(clock.bMs) } : null,
+            hints,
             seatNames: [myName, null],
             expiresAt: nowMs() + TABLE_TTL_MS,
           },
@@ -647,6 +680,7 @@ export class TableActor {
         seriesLen: st.cfg.seriesLen,
         sides: st.cfg.sides,
         clocks: st.cfg.clock,
+        hints: st.cfg.hints,
         seat,
         seatNames: st.seats.map((s) => s.displayName),
         myRole: row.kind === "watch" ? "watcher" : "player",
@@ -1762,6 +1796,7 @@ export class TableActor {
         seriesLen: st.cfg.seriesLen,
         sides: st.cfg.sides,
         clocks: st.cfg.clock,
+        hints: st.cfg.hints,
         gameNo,
         games: st.env.games,
         wins: w,
@@ -1817,7 +1852,15 @@ export class TableActor {
         state = foldOne(st.module, state, e);
       }
       const view = st.module.view(state, role, seat);
-      return { seq: at, projection: { ...view, table: (full.table as Record<string, unknown> | undefined) ?? null, seq: at } };
+      // `myRole` is an actor-level fact, not a game fact, so the module's `view`
+      // does not carry it - which used to make a folded point a DIFFERENT SHAPE
+      // from the head it was scrubbed away from (`myRole: undefined`). The client
+      // reads `myRole` to decide whether it is sitting in a chair at all
+      // (`board.ts` gates clicks on it, `view.ts` paints the seat panel from it),
+      // so a player's scrub lost the very identity the bearer was sent to
+      // establish. A scrubbed projection and a live one must differ only in the
+      // point in the log they describe.
+      return { seq: at, projection: { ...view, myRole: role, table: (full.table as Record<string, unknown> | undefined) ?? null, seq: at } };
     });
   }
 
@@ -1845,19 +1888,62 @@ export class TableActor {
   }
 
   /**
+   * The perspective a `/w/<watch>/view` read is answered with.
+   *
+   * A scrub has always been folded as a watcher, because the link it travels on
+   * is public. That is right for a spectator and wrong for the player doing the
+   * scrubbing: the board's flip, the status sentence, whose legal-target dots
+   * appear and which seat is "you" are all seat facts, so a player replaying
+   * their own game watched it from the other side, read "spectator" while sitting
+   * in the chair, and kept that borrowed orientation after the replay ended - the
+   * projection they landed on was the watcher's, and the flip follows `myColor`.
+   *
+   * So the bearer on this route chooses the *perspective*, and nothing else. The
+   * watch code is still the only door: nothing here requires a credential, the
+   * response stays `no-cache`, and a session that does not resolve at this table
+   * (`unknown_token`, `expired_token`) is answered as the watcher rather than as
+   * a refusal - a take-over or a run-out idle window must not break the replay,
+   * when the identical read already works for anybody holding the link. A token
+   * from another table cannot borrow a seat here either: `sessionFor` is the
+   * table's own, so the wrong table's credential buys the watcher's view.
+   *
+   * A live session IS refreshed by this read, the way every authenticated read
+   * refreshes it (`sessionFor` stamps `lastSeenAt`, which is also the presence
+   * evidence `absentSinceFor` reads). The table's sliding TTL is not touched:
+   * only a command extends it, so a spectator cannot keep a table alive and a
+   * player scrubbing their own log is present by definition.
+   */
+  async viewerFor(token: string): Promise<{ role: "player" | "watcher"; seat: SeatOrNone }> {
+    if (!token) {
+      return { role: "watcher", seat: null };
+    }
+    let session: store.SessionRow | null = null;
+    try {
+      session = await this.enqueue("viewer", () => this.sessionFor(token));
+    } catch (e) {
+      if (e instanceof CommandError && (e.code === "unknown_token" || e.code === "expired_token")) {
+        return { role: "watcher", seat: null };
+      }
+      throw e;
+    }
+    return { role: asRole(session.role), seat: asSeat(session.seat) };
+  }
+
+  /**
    * `viewAt` with the game resolved: `g` is absent on a watch link, and the
    *  game a viewer means is the one being played now.
    */
   async viewAtRequested(
     seq: number,
     gameNo: number | null,
+    who: { role: "player" | "watcher"; seat: SeatOrNone },
   ): Promise<{ seq: number; projection: Record<string, unknown> }> {
     const game =
       gameNo ?? (await this.enqueue("currentGame", async () => (await this.load()).env.gameNo));
     if (game === 0) {
       throw new CommandError("bad_command", "nothing has been played on this table yet");
     }
-    return await this.viewAt(seq, game, "watcher", null);
+    return await this.viewAt(seq, game, who.role, who.seat);
   }
 
   /** Which codes this principal may see: never one they do not already hold. */
@@ -2246,6 +2332,8 @@ export interface Preview {
   seriesLen: number;
   sides: string;
   clocks: { wMs: number; bMs: number } | null;
+  /** Per-seat target-dot display, so the door can say what a table plays like. */
+  hints: [boolean, boolean];
   seat: SeatOrNone;
   seatNames: (string | null)[];
   myRole: "player" | "watcher";
@@ -2262,6 +2350,8 @@ export interface CreateInput {
   clock?: { wMs: number; bMs: number } | null;
   name?: string;
   tableName?: string;
+  /** Per-seat display handicap, `[this seat, the other seat]`; anything but `false` leaves the dots on. */
+  hints?: unknown;
 }
 
 // ---------------------------------------------------------------- registry

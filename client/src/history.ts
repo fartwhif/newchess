@@ -296,7 +296,16 @@ export class HistoryPanel {
   /**
    * Show the board as it was at `seq`. The server folds it (`/view?seq=`), so a
    * scrub is a projection like any other and a panel cannot tell it apart from a
-   * live one except by the bar that says so.
+   * live one except by the bar that says so - and by the `true` that tells
+   * `main.ts` this is a past point, which is what stops a click on the scrubbed
+   * board from becoming a move against the head.
+   *
+   * The read carries this tab's own bearer, because WHO is asking is a fact about
+   * the answer: colour (and therefore which way the board is flipped), the status
+   * sentence and whose legal-target dots are painted are all seat facts, and in a
+   * series with alternating sides the colour a seat held in the scrubbed game is a
+   * fact about that game, so only the server's fold of it can name it. A spectator
+   * has only a watch code, so their scrub is the public view, exactly as before.
    */
   private async scrubTo(seq: number): Promise<void> {
     if (this.imported) {
@@ -311,11 +320,10 @@ export class HistoryPanel {
     this.busy = true;
     try {
       const clamped = Math.max(1, Math.min(seq, this.head || seq));
-      const res = await viewAt(this.watchCode, clamped, this.gameNo);
+      const res = await viewAt(this.watchCode, clamped, this.gameNo, this.client.session()?.token);
       if (res.ok === true && res.projection) {
         this.index = clamped;
-        this.client.applyProjection(res.projection as Projection);
-        this.paint();
+        this.client.applyProjection(res.projection as Projection, clamped < this.head);
       } else if (res.code) {
         const err = res as { code?: string; message?: string };
         this.client.note(err.message ?? "there is nothing at that point in the log", "error");

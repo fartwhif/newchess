@@ -30,6 +30,22 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
   reasoning
   are `docs/spec-gap.md` #8). A name is a label the server clamps and never
   deduplicates, so this is a convenience with no authority behind it.
+- Legal move dots are a **per-seat** knob: the *New table* card asks separately
+  about you and about the other seat, and a seat set up sighted-blind looks at a bare
+  board while still being handed the full `legalTargets` list - the withheld thing is
+  the map, never the legs (`hints` in `docs/protocol.md`; `hintsShownFor` in
+  `client/src/types.ts` gates the paint, `board.ts` still reads the whole list). The
+  handicap is stated on the invite preview, and a blind seat is badged on its own row
+  in the panel both chairs read - that seat alone would only notice a bare board if it
+  already knew what it was missing.
+- The auto player has four personalities - `blind`, `greedy`, `cautious`, `flashy` -
+  as a ranking over the targets the server offered it (`client/src/personality.ts`).
+  `blind`, the option the box preselects, is the uniform-over-legal-targets pick this
+  build shipped with until now, so a game recorded at a seed still replays the same.
+  A personality may rank only what a target already states (`captures`, `ep`, `castle`,
+  `promotes`, and the piece names the PUBLIC board shows at its two squares): it can
+  invent no move, and no option claims to prefer a check, because `legalTargets`
+  carries no check field.
 
 ## Transports
 
@@ -48,7 +64,7 @@ with an empty body.
 |`GET /api/version`|none|`{ok, version, games}`|
 |`GET /w/<watch>`|code in the path|the HTML door, with an `og:title` unfurl|
 |`GET /w/<watch>/events`|code in the path|the log range `?from&to`, or a file|
-|`GET /w/<watch>/view`|code in the path|a projection folded to `?seq=`|
+|`GET /w/<watch>/view`|code in the path, token optional|that projection folded to `?seq=`, as the bearer sees it|
 |`GET /w/<watch>/stream`|code in the path|SSE: one JSON frame per event|
 |`WS /api/ws`|first frame body|a `session` frame, then one frame per event|
 |anything else|n/a|`404 {ok:false, code:"unknown_path"}`|
@@ -285,7 +301,12 @@ says why - never a silent pass.
   is byte-identical to the worktree's, and the shipped bundle holds the
   table-name generator the page's *shuffle* button calls - so a client change
   that was never rebuilt cannot ship as a stale bundle that still matches its
-  own digest.
+  own digest. The same pairing is demanded of every control added since: each
+  `#id` in the markup (the two dots boxes, the bot's style dropdown) must be
+  named by the bundle that wires it, the css must carry the rule the markup's
+  class needs, and the three build-free client checks (`check:codes`,
+  `check:names`, `check:bot` - the last one against the shipped bundle) must
+  pass on this tree.
 - **2 sqlite.** All the M1 tables exist, WAL is on, and the row counts say the
   app is using them: four codes and two seats per table.
 - **3 tunnel.** `wg0` has received traffic, read from machine-format byte
@@ -298,6 +319,11 @@ says why - never a silent pass.
   and a create with no player name is `bad_name` naming *that* field, in the
   server's own words and the shipped bundle's alike (the door answers a blank
   name box locally, so both halves must say the same thing about the same box).
+  The dots knob is round-tripped through the BAKED server - `[false,true]`,
+  a missing field, `null` and `[false]` each answering the documented pair, the
+  handicap reaching the preview, the second chair's projection and the next
+  move's ack - and the preview's field list is enumerated name by name, because
+  a preview that stopped naming a knob is a surprise spent on a code.
 - **5 transport.** The bearer header is the only proof of a session; the 256 KB
   ceiling is refused without echoing the body; an `enter` failure never puts
   the code it was given back on the wire; everything under `/api/` is
@@ -312,7 +338,9 @@ says why - never a silent pass.
   head-reaching one is `no-cache` and `?download` is a file; the SSE stream
   replays everything after `Last-Event-ID` and ends with a snapshot naming the
   head; ACME answers before the redirect; the gateway's access log holds none
-  of the private codes the run minted.
+  of the private codes the run minted; and a replay read over the gateway folds
+  as its bearer (seat colour, status sentence) or as the public view without
+  one, with `Vary: Authorization` on the answer naming the header it depended on.
 - **8 races.** 20 concurrent moves off one head: one `200`, nineteen `409`, one
   `game.move` row, one command row. Two racers on one invite: one claimer and
   one `already claimed`. A week of silence lets the present seat claim the
@@ -339,17 +367,23 @@ image - the image copies `public/` and never compiles `client/`, so a client
 change is always a host build first.
 
 The client tree also carries framework-free checks that need no build step and no
-test framework. Two of them run against `client/src` straight from source (Node
+test framework. Three of them run against `client/src` straight from source (Node
 strips the types on the way in), so they must pass on a tree webpack has never
 built: `npm run check:codes` (the code format and the QR encoder, against the
-vectors the server suite pins) and `npm run check:names` (the table-name
+vectors the server suite pins), `npm run check:names` (the table-name
 generator: the two 100-word lists, the two-byte index mapping over all 65 536 values
 per index, the tag alphabet, and the 48-character limit read out of `src/actors.ts`
-rather than restated). Loading the
+rather than restated) and `npm run check:bot` (the auto player's four
+personalities: each style's ranking and promotion read against this server's own
+coordinate-SAN spellings, the seeded pick being uniform and consuming exactly one
+number per turn so a recorded seed still replays, and every dropdown label in
+`index.html` compared with the blurb in `personality.ts` it is built from - the
+last comparison reading the SHIPPED bundle, which is what ties these checks to the
+bytes a browser gets). Loading the
 sources that way means a module in `client/src` must not import a sibling by a
 `.js` specifier Node cannot resolve - which is why `names.ts` spells the code
 alphabet itself instead of importing `codes.js`, with `check-names.mjs` asserting
-the two spellings agree. The third, `npm run check:session`, needs a live server
+the two spellings agree. The fourth, `npm run check:session`, needs a live server
 URL instead of a build, because what it proves is server behaviour the client
 assumes.
 

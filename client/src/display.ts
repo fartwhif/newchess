@@ -61,11 +61,21 @@ class Square {
     }
   }
 
-  /** `kind` is `""` (nothing), `"dot"`, or `"dot-capture"` for a target that takes. */
+  /**
+   * Put the target marker in state `kind`: `""` (no target), `"dot"` (a quiet
+   * target) or `"dot-capture"` (a target that takes).
+   *
+   * `show` is the marker the stylesheet paints on, and it has to be its own token.
+   * The hidden state used to be `dot` and the shown one `dot dot`, but a class list
+   * is a SET - an element holding `dot` once and one holding it twice are the same
+   * element to a selector, and the compound `.dot.dot` is just `.dot` written twice.
+   * So the rule meant "this square is a target" also matched every square that is
+   * not one, and a lobby with no legal moves painted 64 dots.
+   */
   showDot(kind: string): void {
     if (kind !== this.dotClass) {
       this.dotClass = kind;
-      this.dot.className = kind ? `dot ${kind}` : "dot";
+      this.dot.className = kind ? `dot show ${kind}` : "dot";
     }
   }
 
@@ -180,15 +190,24 @@ export class BoardView {
    * Paint `projection.board` and lay the legal-target dots over it. The targets
    * are the server's own legality list, so the dots are exactly what a click may
    * send; this file never works out for itself whether a move is legal.
+   *
+   * `showDots` is the per-seat display knob (`hintsShownFor` in `types.ts`), and it
+   * gates the PAINT only. It lives here rather than as a trimmed target list in
+   * `board.ts` because that same list is what the click path reads (`mayMoveFrom`,
+   * `aimed`): handing the sighted-blind seat an empty list would take away its
+   * ability to move at all, not just the hint of where to move.
    */
   render(
     board: Record<string, string>,
     targets: { from: string; to: string; captures: boolean }[],
     marks: { selected: string | null; lastMove: { from: string; to: string } | null; checkSquare: string | null },
+    showDots: boolean,
   ): void {
     const dots = new Map<string, string>();
-    for (const t of targets) {
-      dots.set(t.to, t.captures ? "dot-capture" : "dot");
+    if (showDots) {
+      for (const t of targets) {
+        dots.set(t.to, t.captures ? "dot-capture" : "dot");
+      }
     }
     for (const name of SQUARES) {
       const sq = this.squares.get(name);

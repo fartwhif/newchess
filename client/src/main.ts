@@ -202,17 +202,38 @@ class Page implements Client {
   }
 
   /**
-   * Adopt a projection some other module fetched itself (a scrub, an imported
-   * recording). A scrubbed projection carries no `codes` - the server's `viewAt`
-   * does not include them - so the codes this tab already holds are carried over:
-   * a code is a property of the session, not of the point in the log being shown.
+   * Adopt a projection a panel fetched itself, and say whether it shows a past
+   * point: `pastPoint` is what raises the scrub flag, so the flag follows the
+   * board instead of being a second fact each caller has to remember to set. A
+   * projection folded from the log is a scrub; a command ack's is the head.
+   *
+   * Nothing else is carried over except `codes`, which a scrub read never returns
+   * (`viewAt` answers no credentials) and which belong to the session, not to the
+   * point in the log being shown.
+   *
+   * The perspective is NOT carried, on purpose. The scrub read carries this tab's
+   * own bearer (`history.scrubTo`), so the server folds it with this seat's colour
+   * and this seat's status sentence - and in a series with alternating sides, the
+   * colour the fold names is the one this seat held in THAT game, which a carry
+   * from the live belief could not know. When the server answers as a watcher
+   * anyway, it is because this tab's credential no longer resolves at this table -
+   * taken over, rotated, or run out its idle window - and a tab in that state
+   * genuinely is not sitting in the chair, so "spectator" and white-below are the
+   * honest report rather than a lie to polish.
+   *
+   * `scrub` is the reason the flag matters: while a past point is on screen a click
+   * must not become a move (it would be played against the head, not the shown
+   * position), a head refresh must not overwrite the scrubbed board, the move list
+   * must not slide its own cursor out from under the slider, and *Live* must exist
+   * as the way back.
    */
-  applyProjection(p: Projection): void {
+  applyProjection(p: Projection, pastPoint = false): void {
     const carry = this.belief;
     const next: Projection = { ...p };
     if (next.codes === undefined && carry?.codes) {
       next.codes = carry.codes;
     }
+    this.scrub = pastPoint;
     this.belief = next;
     this.render();
   }
@@ -1024,10 +1045,18 @@ class Page implements Client {
     if (seedInput instanceof HTMLInputElement && !seedInput.value) {
       seedInput.value = String(seed >>> 0);
     }
+    // The personality is read when the bot is seated, not on every move, so one bot
+    // runs one personality for its whole life and the line beside the button can
+    // quote it. A select the page never shipped (a stale cached bundle) reads as
+    // `blind` inside the bot, which is the behaviour every recorded seed predates
+    // personalities under.
+    const styleSelect = byId("inpBotStyle");
+    const style = styleSelect instanceof HTMLSelectElement ? styleSelect.value : "blind";
     const bot = new Bot({
       code: invite.code,
       name,
       seed,
+      style,
       onNote: (message, kind) => this.note(message, kind),
       onStatus: () => this.paintShell(p, this.info?.watchCode ?? null),
       transport: {

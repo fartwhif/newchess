@@ -640,12 +640,13 @@ test("create refuses a name it cannot print, a clock it cannot run and a game it
   assert.equal(noName.status, 400);
   assert.equal(failureOf(noName), "bad_name");
   // The sentence has to name WHICH name. The New table card prefills the table name and
-  // never the player's, so a message that just says "a name" reads as a complaint about the
-  // box that was full - which is what this refusal used to say. `scripts/verify.sh` §4
-  // requires the shipped client bundle to carry this same sentence, so the door that answers
-  // an empty box locally and the server that answers a name clamping to nothing cannot drift
-  // into giving one problem two different excuses.
-  assert.match(noName.json.message, /your name/, noName.json.message);
+  // ships the player's own prefilled too, so a message that just says "a name" - or that
+  // talks about what a *table* needs - reads as a complaint about the box that was full,
+  // which is exactly what this refusal used to say. `scripts/verify.sh` §4 requires the
+  // shipped client bundle to carry this same sentence, so the door that answers an empty
+  // box locally and the server that answers a name clamping to nothing cannot drift into
+  // giving one problem two different excuses.
+  assert.match(noName.json.message, /set your player name/, noName.json.message);
   // Spaces are the same refusal: `clampName` blanks them, so a player who typed nothing but
   // spaces must not seat themselves as a name nobody can print.
   const blankName = await api("POST", "/api/create", { body: { name: "   ", tableName: "Spaces" } });
@@ -657,6 +658,77 @@ test("create refuses a name it cannot print, a clock it cannot run and a game it
   const badGame = await api("POST", "/api/create", { body: { name: "Matt", game: "checkers" } });
   assert.equal(badGame.status, 409, badGame.text);
   assert.equal(failureOf(badGame), "unknown_variant");
+});
+
+// The per-seat legal-move-dots knob. It is a PAINT decision, and the test below is
+// the proof of that claim rather than a restatement of it: the seat whose box was
+// unchecked still gets its full `legalTargets`, because a move is accepted only when
+// the pair clicked is IN that list (`src/chess/module.ts`), so emptying it would leave
+// the sighted-blind seat unable to move at all instead of unable to be shown where to
+// move. And the flag travels to BOTH seats, because a handicap one player cannot see is
+// not a handicap.
+test("hints are per seat, travel to both chairs, and never touch legality", async () => {
+  // The default: a create that says nothing about dots.
+  const plain = await newTable();
+  assert.deepEqual(plain.projection.table.hints, [true, true], "a new table shows both seats their dots");
+  // The opt-in, spelled the way the door spells it: `[this seat, the other seat]`.
+  // `sides: "fixed"` so the seat the body names IS the white below: the play-out
+  // below plays white's opening from `blind.token`, and under the default
+  // `alternate` the colour draw is seeded per table, so seat 0 might have been
+  // handed black and `e2e4` would answer 409 for a reason that has nothing to do
+  // with dots.
+  const blind = await newTable({ hints: [false, true], sides: "fixed" });
+  assert.deepEqual(blind.projection.table.hints, [false, true], "seat 0 was set up without its dots");
+  const watch = codeOf(blind.projection, "watch");
+  // The knob is on the door's preview as well: an invitee is about to sit into it,
+  // and the preview is the last side-effect-free look before the code is spent.
+  const preview = await api("POST", "/api/resolve", { body: { code: codeOf(blind.projection, "invite") } });
+  assert.deepEqual(preview.json.preview.hints, [false, true], "the preview carries the setup");
+  const dana = await enterAs(codeOf(blind.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  assert.deepEqual(
+    dana.json.projection.table.hints,
+    [false, true],
+    "the second chair sees the SAME knob and BOTH values, not only its own",
+  );
+  // A row written before this knob existed: no `hints` key in its stored config at
+  // all. `rawTable` writes the config by hand, which is exactly that shape, so an old
+  // table must not acquire a handicap nobody asked for.
+  const legacyId = await rawTable({ status: "live" });
+  assert.equal(JSON.parse((await store.loadTable(legacyId)).table.config).hints, undefined, "the fixture's row has no hints key");
+  const legacy = await enterAs(await rawCode(legacyId, "resume", 0), "Matt");
+  assert.equal(legacy.status, 200, legacy.text);
+  assert.deepEqual(legacy.json.projection.table.hints, [true, true], "an old table reads as no handicap");
+  // Play the blind table out to a position where white is to move (ply 2, after
+  // black's reply), so the seat whose dots are off is the seat with a live list.
+  const ply = async (token, from, to, label) => {
+    const res = await send(blind.tableId, token, { type: "move", gameNo: 1, from, to }, { label });
+    assert.equal(res.status, 200, `${label}: ${res.text}`);
+    return res;
+  };
+  await ply(blind.token, "e2", "e4", "whiteopens");
+  await ply(dana.json.token, "e7", "e5", "blackreplies");
+  const head = (await api("GET", `/w/${watch}/events?g=1`)).json.head;
+  const read = (token) => api("GET", `/w/${watch}/view?seq=${head}&g=1`, { token });
+  const seat0 = (await read(blind.token)).json.projection;
+  const seat1 = (await read(dana.json.token)).json.projection;
+  assert.equal(seat0.mySeat, 0, "the bearer chose the perspective");
+  assert.deepEqual(seat0.table.hints, [false, true], "and the fold still names the handicap");
+  assert.deepEqual(seat1.table.hints, [false, true], "in the same two values for the other chair");
+  assert.equal(seat0.turn, "white");
+  assert.ok(
+    Array.isArray(seat0.legalTargets) && seat0.legalTargets.length > 0,
+    "the sighted-blind seat still receives its legal targets - only the paint is withheld",
+  );
+  assert.equal(
+    seat0.legalTargets.length,
+    (await read(undefined)).json.projection.legalTargets.length,
+    "its list is the same list a spectator is handed, not a shortened one",
+  );
+  // And the blind seat can still MOVE: nothing on the command path reads the knob.
+  const play = await ply(blind.token, "g1", "f3", "blindseatdevelops");
+  assert.equal(play.json.projection.ply, 3, "its move landed");
+  assert.deepEqual(play.json.projection.table.hints, [false, true], "and it is still told about its own setup");
 });
 
 test("resolve previews every kind and spends nothing", async () => {
@@ -1229,6 +1301,91 @@ test("the view route folds to a past seq, and a torn checkpoint is bad_state", a
   const restored = await api("GET", `/w/${p.watch}/view?seq=${head - 1}&g=1`);
   assert.equal(restored.status, 200, restored.text);
   assert.equal(restored.json.projection.ply, 1, "and the same read works once the row is readable");
+});
+
+// The replay read a player asked for. `GET /w/<watch>/view?seq=` used to fold
+// every read as a spectator, so a player scrubbing their own game watched it from
+// the other side of the board: `myColor: null` (no flip, so a black player's
+// board turned white-below and STAYED that way after the replay), `status:
+// "spectator"` while sitting in the chair, and the legal-target dots of whichever
+// colour was to move rather than their own. The bearer is now what says WHOSE view
+// of that point to fold - and it is still advisory: the watch code in the path is
+// the only door, so a credential that does not resolve here must degrade to the
+// public view rather than refuse a read that already works for anybody holding the
+// link.
+test("a replay is folded as whoever asks: the seat's own colour, a stranger's public view", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]] });
+  const head = (await api("GET", `/w/${p.watch}/events?g=1`)).json.head;
+  // Ply 1: white has played, black is to move. That is the point where the three
+  // seat facts a replay is judged on all differ between the two chairs: whose
+  // colour is below, what the status line says, and who gets the dots.
+  const back = head - 1;
+  const at = (token) => api("GET", `/w/${p.watch}/view?seq=${back}&g=1`, { token });
+  const as = async (label, token) => {
+    const res = await at(token);
+    assert.equal(res.status, 200, `${label}: ${res.text}`);
+    assert.equal(res.json.projection.ply, 1, `${label} folded to the point it was asked for`);
+    return { label, proj: res.json.projection, headers: res.headers };
+  };
+  const publicView = await at(undefined);
+  assert.equal(publicView.status, 200, publicView.text);
+  const watcher = await as("anybody holding the link", undefined);
+  assert.equal(watcher.proj.myRole, "watcher");
+  assert.equal(watcher.proj.myColor, null, "a spectator has no colour to flip for");
+  assert.equal(watcher.proj.mySeat, null, "and no seat to be told they are in");
+  assert.equal(watcher.proj.status, "spectator");
+  const seatOwn = await as("seat 1's own read", p.dana);
+  assert.equal(seatOwn.proj.mySeat, 1, "the bearer says who is asking");
+  assert.equal(seatOwn.proj.myColor, "black", "and this seat held black in this game");
+  assert.equal(seatOwn.proj.status, "black to move", "its status sentence is its own, not spectator");
+  assert.equal(seatOwn.proj.turn, "black", "while the position itself is the same position");
+  const otherSeat = await as("seat 0's own read", p.matt);
+  assert.equal(otherSeat.proj.myColor, "white", "the other chair flips the other way");
+  assert.equal(otherSeat.proj.status, "black to move", "and its sentence names the mover, not itself");
+  // Whose dots appear is a seat fact too, and the fold answers it: black is to
+  // move at this point, so black's scrub carries the target list and white's does
+  // not. A spectator keeps seeing the mover's dots, exactly as they do live.
+  const hasDots = (proj) => Array.isArray(proj.legalTargets) && proj.legalTargets.length > 0;
+  assert.ok(hasDots(watcher.proj), "a spectator is shown the mover's targets, as always");
+  assert.ok(hasDots(seatOwn.proj), "the player to move is shown their own");
+  assert.ok(!hasDots(otherSeat.proj), "and a player who is not to move is not");
+  // Two readers of ONE url get different bodies, so the url alone cannot be the
+  // cache key: the header the answer depended on has to be named.
+  for (const read of [publicView, watcher, seatOwn, otherSeat]) {
+    assert.match(String(read.headers.vary ?? ""), /authorization/i, "a bearer-dependent answer must carry Vary");
+    assert.equal(read.headers["cache-control"], "no-cache", "and must never be served from a cache");
+  }
+  // A credential from ANOTHER table cannot borrow a seat here (it resolves to no
+  // session at this table) and a dead one says nothing - both degrade to the
+  // public view instead of refusing, so presenting a bearer is never riskier than
+  // presenting none.
+  const elsewhere = await rawTable({ status: "live" });
+  await rawSession(elsewhere, "a-token-that-belongs-to-another-table", { role: "player", seat: 0 });
+  const foreign = await as("another table's credential", "a-token-that-belongs-to-another-table");
+  assert.equal(foreign.proj.myColor, null, "a foreign token buys no seat here");
+  assert.equal(foreign.proj.myRole, "watcher");
+  await rawSession(p.id, "a-seat-zero-token-that-has-gone-idle", {
+    role: "player",
+    seat: 0,
+    idleExpiresAt: Date.now() - 1000,
+  });
+  const dead = await as("a token that ran out its idle window", "a-seat-zero-token-that-has-gone-idle");
+  assert.equal(dead.proj.myColor, null, "a dead credential folds as a spectator too");
+  assert.equal(dead.proj.status, "spectator");
+  // A watch code is a session as well, and holding it says "spectator": folding it
+  // as its own reader changes nothing about the answer.
+  const watched = await enterAs(p.watch);
+  assert.equal(watched.status, 200, watched.text);
+  const viaWatch = await as("its own watch code's session", watched.json.token);
+  assert.equal(viaWatch.proj.myRole, "watcher", "a watch session has no seat");
+  assert.equal(viaWatch.proj.myColor, null);
+  // Presenting a credential here is a read, not activity: a player replaying their
+  // own game must not keep the table alive, which is the spectator rule.
+  const before = (await store.loadTable(p.id)).table;
+  await at(p.dana);
+  const after = (await store.loadTable(p.id)).table;
+  assert.equal(Number(after.lastPlayerAt), Number(before.lastPlayerAt), "a replay read is not a player action");
+  assert.equal(Number(after.expiresAt), Number(before.expiresAt), "and never extends a table");
 });
 
 test("a watcher's hello catches up without a socket, and codes guard the door", async () => {

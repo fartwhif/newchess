@@ -13,7 +13,7 @@
 // is refused `bad_promotion`, so the picker must answer before the command leaves.
 
 import { PromotionPicker } from "./promotion.js";
-import { boardOf, checkedKingSquare, targetsOf, type Client, type Projection } from "./types.js";
+import { boardOf, checkedKingSquare, hintsShownFor, targetsOf, type Client, type Projection } from "./types.js";
 import { BoardView } from "./display.js";
 
 /** What a click on a square is an answer to. */
@@ -44,6 +44,12 @@ export class BoardController {
    * Render one projection: pieces, the server's dots, and the three highlights.
    * The flip is a seat view, not a server fact - black's chair reads the board
    * from rank 1 up - so it follows `myColor`, and a watcher keeps white below.
+   *
+   * The dots are the only part of a projection a seat may be denied: `hintsShownFor`
+   * is `table.hints[mySeat]`, so a seat set up to play sighted-blind looks at an
+   * empty board. The click path below still reads the FULL `targetsOf` list, so the
+   * knob costs that seat its map, not its legs: a piece it cannot see targeted is
+   * still selectable by clicking the piece then the square, which is the whole point.
    */
   render(p: Projection): void {
     const last = p.lastMove && typeof p.lastMove === "object" ? { from: p.lastMove.from, to: p.lastMove.to } : null;
@@ -51,7 +57,7 @@ export class BoardController {
       selected: this.selected,
       lastMove: last,
       checkSquare: checkedKingSquare(p),
-    });
+    }, hintsShownFor(p));
     this.view.setFlipped(p.myColor === "black");
   }
 

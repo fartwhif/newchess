@@ -47,11 +47,12 @@ export interface DoorHooks {
  * spells the server's own: the door answers this one locally (an empty box is
  * answerable from the box), and a player who gets past the local check with a name
  * that clamps to nothing must not meet a different sentence for the same problem.
- * It names WHICH name, because the card prefills the table name and never the
- * player's - the old wording read as a complaint about the box that was full.
+ * It names the box by its label - "your name", the one above the table-name box -
+ * because the card prefills the TABLE name and used to answer this with a sentence
+ * about a table, which landed on the one box the visitor had found filled in.
  * `scripts/verify.sh` §4 compares this literal with the server's answer.
  */
-const NO_PLAYER_NAME = "your name is what a new table needs - the table name is optional";
+const NO_PLAYER_NAME = "set your player name - the table name is optional";
 
 /** The sentences the door shows for the server's failure names. */
 function doorMessage(code: string, message: string): string {
@@ -252,6 +253,14 @@ export class Door {
       lines.push(`${describeSeries(preview)} - kept ${preview.expiresInDays} more days after the last move`);
       lines.push("this is a resume code: it takes the seat it belongs to");
     }
+    // A handicap is news, so it gets its own line rather than riding inside the
+    // series description: an invitee is about to sit into a table whose setup may
+    // hide their own move dots, and this preview is their last look before they
+    // spend the code.
+    const handicap = describeHandicap(preview);
+    if (handicap !== null) {
+      lines.push(handicap);
+    }
     for (const line of lines) {
       this.previewBox.appendChild(make("p", "previewLine", line));
     }
@@ -344,6 +353,15 @@ export class Door {
       const minutes = Math.max(1, Math.trunc(Number(value("inpClockMinutes")) || 10));
       clock = { wMs: minutes * 60_000, bMs: minutes * 60_000 };
     }
+    // The per-seat knobs, read as checkbox state in the order the boxes sit in the
+    // form: `[this seat, the other seat]`. A seat's dots are on unless its box was
+    // unchecked - the same rule the server reads the body by (`hintsOf` in
+    // `src/actors.ts`), so a form and an API body cannot mean different things.
+    const checked = (id: string): boolean => {
+      const el = byId(id);
+      return el instanceof HTMLInputElement ? el.checked !== false : true;
+    };
+    const hints: [boolean, boolean] = [checked("inpHintMe"), checked("inpHintOther")];
     const variant = value("inpVariant") || "chess:standard";
     const [game, variantName] = variant.includes(":") ? variant.split(":") : ["chess", variant];
     this.busy = true;
@@ -357,6 +375,7 @@ export class Door {
         clock,
         name,
         tableName: value("inpTableName").trim() || undefined,
+        hints,
       });
       if (isApiError(res)) {
         hooks.onStatus(doorMessage(res.code, res.message), "error");
@@ -384,6 +403,32 @@ function describeSeries(preview: Preview): string {
         : "fixed colours";
   const clock = preview.clocks ? ` - ${Math.round(preview.clocks.wMs / 60_000)} minutes each` : " - no clock";
   return `${format} - ${sides}${clock}`;
+}
+
+/**
+ * What the per-seat display knobs say about this table, or null when they say
+ * nothing a visitor needs to hear (both seats keep their dots, which is every
+ * table's setup before the knob existed).
+ *
+ * Seat A/B are the labels the rest of the preview uses. When the seat this code
+ * leads to is the blind one, the sentence says "you", because what an invitee
+ * needs to know is whether THEIR board will be bare.
+ */
+function describeHandicap(preview: Preview): string | null {
+  const hints = Array.isArray(preview.hints) ? preview.hints : [];
+  const blind = [0, 1].filter((seat) => hints[seat] === false);
+  if (blind.length === 0) {
+    return null;
+  }
+  const mine = preview.seat === 0 || preview.seat === 1 ? preview.seat : null;
+  const label = (seat: number): string => `seat ${seat === 0 ? "A" : "B"}`;
+  if (mine !== null && blind.includes(mine)) {
+    const others = blind.filter((seat) => seat !== mine).map(label);
+    const stillSee = others.length > 0 ? ` - ${others.join(" and ")} still sees them` : "";
+    return `you will play without the legal move dots${stillSee} - that is how this table was set up`;
+  }
+  const names = blind.map(label);
+  return `${names.join(" and ")} play${names.length === 1 ? "s" : ""} without the legal move dots - that is how this table was set up`;
 }
 
 function on(id: string, fn: () => void): void {

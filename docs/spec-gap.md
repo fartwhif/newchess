@@ -108,6 +108,15 @@ auditable per table rather than locked inside a serialized value, at the cost of
 a column per knob a future game might want. Accepted for a platform whose whole
 job is reading those knobs on every command.
 
+One knob has since joined the blob rather than the column list, and it is the right
+kind of knob to put there: `hints` (`[seat 0, seat 1]`, who gets the legal move
+dots) is read once per projection by `hintsOf` in `src/actors.ts`, is never
+filtered on, and means nothing to a game the platform has not met yet - a column
+would buy indexability nothing while making the migration that adds it mandatory
+for every deployment. The colour-draw seed already sat in this blob for the same
+reason. The line to keep: anything a *command* is decided on (`format`,
+`seriesLen`, `sides`, the clocks) stays a column.
+
 **8. The New table card prefills a table name; the spec leaves the field blank.**
 table-spec section 3 lists "optional table name" among what the form asks for and
 says nothing about its starting state. This build never shows it empty: opening the
@@ -137,17 +146,65 @@ each getting 655 or 656 of them, both bytes load-bearing, byte order pinned by h
 the separation of index and tag bytes, the alphabet and the length by enumeration;
 `scripts/verify.sh` §1 asserts the generator is actually inside the shipped bundle.
 
-The same prefill is why the create refusal names *which* name it wants. `actors.ts:546`
-answers a missing player name with "your name is what a new table needs - the table name is
-optional", and the card's own blank-box check reuses that exact sentence and puts the cursor in
+The same prefill is why the create refusal names *which* name it wants. `actors.ts`
+answers a missing player name with "set your player name - the table name is optional",
+and the card's own blank-box check reuses that exact sentence and puts the cursor in
 `#inpMyName` (`client/src/door.ts`, `NO_PLAYER_NAME`/`focusField`). It used to read as a
-complaint about the wrong box: the card said "a table needs a name to sit down with" while the
-server's create refusal said "creating a table needs a name to sit down with" and the door
-relabelled every `bad_name` - create and seat-claim alike - as "a player needs a name to sit
-down with", so a visitor who had just found the table-name box filled in was told the table
-lacked one. `scripts/verify.sh` §4 compares the server's live message with the sentence in the
-shipped bundle, which is the only thing that keeps the door's local answer and the server's
-answer the same words for the same empty box.
+complaint about the wrong box: the card said "a table needs a name to sit down with" while
+the server's create refusal said "creating a table needs a name to sit down with" and the
+door relabelled every `bad_name` - create and seat-claim alike - as "a player needs a name
+to sit down with", so a visitor who had just found the table-name box filled in was told the
+table lacked one. `scripts/verify.sh` §4 compares the server's live message with the
+sentence in the shipped bundle, which is the only thing that keeps the door's local answer
+and the server's answer the same words for the same empty box.
+
+**9. The player-name box ships prefilled with `player`; the spec leaves it blank.**
+table-spec section 3 asks the form for "a name to sit down with" and says nothing about a
+starting value. The box is the one the create refusal exists to police, so the build puts a
+default in it - the word for what the field is - and the player types over it. The default is
+the HTML's, never the server's: `actors.ts` still refuses a name that clamps to nothing
+(`:544-547`), so a raw API caller or a cleared box meets the honest refusal instead of a name
+invented on their behalf, and the protocol's documented 400 `bad_name` for a create with no
+name stands. Why a default at all: the card already prefills the *table* name from the
+generator, so leaving only the seat's own field empty made the one field the table cannot be
+created without look like the one field that did not matter.
+
+**10. Legal move dots are a per-seat handicap; neither spec mentions dots.**
+table-spec section 3 lists the fields the *New table* card asks for, and the painted
+legal-target list - what this build shows a player about where a picked piece may go
+- is a client affordance the specs never describe, so there was no spec sentence to
+amend when it became a knob. Two boxes, because the decision is per seat, and both
+start checked, because "no handicap" is what every table built before this existed
+means. The knob is deliberately a DISPLAY fact only: the projection still carries
+that seat's full `legalTargets`, because a move is accepted on the pair clicked being
+IN the list, so withholding the list would take away the seat's ability to move
+rather than its map. The value is read leniently in one direction (`hintsOf`: only an
+explicit `false` blinds a seat) so a log written before the key existed keeps the
+behaviour its players chose, and it travels to BOTH chairs and onto the invite
+preview, because a handicap one chair cannot see is a setup the other would have to
+explain out loud.
+
+**11. The auto player ranks the server's targets; the specs never describe it.**
+The `auto` seat is inherited from the 2023 client this repository began in, and
+neither spec mentions an auto player (tournament-spec's "seed" is bracket seeding).
+Until this build it had one behaviour: uniform over `legalTargets`. It now has four
+personalities, which deviates only in the sense that the specs are silent - what is
+worth recording is the LIMIT a personality is held to, because that is the limit a
+reader must not relax: a style may rank only facts a target already carries
+(`captures`, `ep`, `castle`, `promotes`, its own coordinate spelling, and the piece
+names the PUBLIC board states at its two squares). It may not generate a move, filter
+an illegal one, or claim to see a check - `legalTargets` has no `check` field (the
+verdict exists only on the `game.move` payload) and coordinate SAN carries no mate
+symbol, so no option promises one. Two consequences a reader would otherwise assume:
+the ranking never reaches the wire (the bot sends the same `move` a click sends, so a
+style changes no wire shape and no other client can tell one from another), and
+`blind` - the option the box preselects - IS the pre-existing uniform pick, drawing
+exactly one number per turn, so a game recorded at a seed replays the same after the
+change. `scripts/verify.sh` §1 runs `client/scripts/check-bot.mjs`, which asserts each
+ranking, the promotion read against THIS server's spellings (the wire names the
+arriving piece by the first letter of its wire name, so a knight promotion is `e7e8K`
+and not SAN's `e8=N`), and each dropdown label against the blurb in `personality.ts`
+it is generated from.
 
 ## Open questions the specs left, and the answer this build took
 

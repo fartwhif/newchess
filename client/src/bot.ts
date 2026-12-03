@@ -5,14 +5,23 @@
 // page write a board. None of that survives, because the server now owns the
 // rules. What is left is better: a bot is *just another client*. It claims the
 // empty chair with the invite code, exactly as a human arriving from a share link
-// does; it asks the server for its seat's legal targets; it picks one at random;
-// it sends it through the same idempotent command path a human click uses. The
+// does; it asks the server for its seat's legal targets; it picks one of them; it
+// sends it through the same idempotent command path a human click uses. The
 // server's legality is what makes its moves legal, so two browsers with one bot
 // each is a real game, and this file never contains a chess rule.
 //
-// The random choice is a seeded PRNG rather than `Math.random`: with the same seed
-// and the same server, the same game comes out, which is what makes a bug report
-// about "the bot did something odd" reproducible instead of a coin flip.
+// The picking lives in `personality.ts` and not here, because the ranking is the
+// part worth testing and it needs no socket to test. Which style is in play
+// changes only the ORDER of the server's own target list; this file still holds no
+// rule, still cannot name a square the server did not offer, and its moves go
+// through the same command a click sends.
+//
+// The choice is a seeded PRNG rather than `Math.random`: with the same seed, the
+// same style and the same server, the same game comes out, which is what makes a
+// bug report about "the bot did something odd" reproducible instead of a coin
+// flip. `blind` - the default - draws its one number over the whole target list in
+// exactly the expression this file used before personalities existed, so an old
+// seed replays an old game.
 //
 // It holds its own session on its own socket. The human's tab does not lend it a
 // projection and does not care about its token; the bot's `mySeat`, its colour and
@@ -21,7 +30,8 @@
 // them per principal.
 
 import { newCmdId } from "./cmd.js";
-import { codesOf, colorOfSeat, decodeSession, tableOf, targetsOf, type Projection, type SeatOrNone, type Side } from "./types.js";
+import { asStyle, chooseTarget, promotionLetter, STYLE_BLURB, type BotStyle } from "./personality.js";
+import { boardOf, codesOf, colorOfSeat, decodeSession, tableOf, targetsOf, type Projection, type SeatOrNone, type Side } from "./types.js";
 import { streamIdFromLabel, tableStreamId } from "./types.js";
 import type { Frame, FrameKind } from "./ws.js";
 
@@ -49,11 +59,17 @@ export interface BotTransport {
 }
 
 export interface BotOptions {
-  /** The invite code that opens the empty seat. */
+  /** The invite code that opens the empty chair. */
   code: string;
   name: string;
   /** The PRNG seed: the same seed plays the same game. */
   seed: number;
+  /**
+   * How to order the server's target list. Omitted (or anything the page could not
+   * recognise) is `blind`, which is the pick this build shipped with before
+   * personalities existed - so an old seed with no style still replays the old game.
+   */
+  style?: string;
   transport: BotTransport;
   onNote(message: string, kind: "error" | "info"): void;
   /** Called whenever the state behind the status line changed. */
@@ -98,11 +114,13 @@ export class Bot {
   private readyFor = 0;
   private timers: number[] = [];
   private readonly seed: number;
+  private readonly style: BotStyle;
   private readonly opts: BotOptions;
 
   constructor(opts: BotOptions) {
     this.opts = opts;
     this.seed = opts.seed >>> 0;
+    this.style = asStyle(opts.style);
     this.next = rng(this.seed);
   }
 
@@ -135,20 +153,25 @@ export class Bot {
     if (this.stopped) {
       return "auto is off";
     }
+    // The style belongs on every line after the seat is known, including the
+    // connecting one: a person who set the bot to `greedy` and sees it behaving
+    // oddly needs to know which rule it is being told to follow, and the seed is
+    // only worth quoting alongside it (same seed AND same style replays a game).
+    const plays = ` - ${this.style} (${STYLE_BLURB[this.style]})`;
     if (!this.belief || !this.token) {
-      return `auto: ${this.connection}`;
+      return `auto: ${this.connection}${plays}`;
     }
     const p = this.belief;
     const t = tableOf(p);
     const seatName = this.mySeat === 0 ? "A" : this.mySeat === 1 ? "B" : "?";
     const played = Number(p.ply ?? 0);
     if (t.seriesResult || p.result) {
-      return `auto in seat ${seatName}${this.color ? ` (${this.color})` : ""} - ${typeof p.status === "string" ? p.status : "over"}`;
+      return `auto in seat ${seatName}${this.color ? ` (${this.color})` : ""}${plays} - ${typeof p.status === "string" ? p.status : "over"}`;
     }
     if (t.intermission) {
-      return `auto in seat ${seatName}${this.color ? ` (${this.color})` : ""} - between games`;
+      return `auto in seat ${seatName}${this.color ? ` (${this.color})` : ""}${plays} - between games`;
     }
-    return `auto is sitting in seat ${seatName}${this.color ? ` (${this.color})` : ""} - ${played} move${played === 1 ? "" : "s"} played - seed ${this.seed}`;
+    return `auto is sitting in seat ${seatName}${this.color ? ` (${this.color})` : ""}${plays} - ${played} move${played === 1 ? "" : "s"} played - seed ${this.seed}`;
   }
 
   /** The frame that registers the socket: `enter` once, then `hello` forever. */
@@ -326,19 +349,28 @@ export class Bot {
       // and the push that changes that also wakes this bot up again.
       return;
     }
-    const chosen = targets[Math.floor(this.next() * targets.length) % targets.length];
+    // The one place a personality is applied. `boardOf(p)` is the PUBLIC board, all
+    // a ranking is allowed to look at, and the result is by construction an element
+    // of `targets` - the server's own legality list for this seat - so a style can
+    // reorder the menu and cannot add a dish. `blind` scores every target equal, so
+    // this draws the same single number over the same list that this file used
+    // before personalities existed: an old seed still replays the old game.
+    const chosen = chooseTarget(targets, this.next, this.style, boardOf(p));
     if (!chosen) {
       return;
     }
     const fields: Record<string, unknown> = { from: chosen.from, to: chosen.to };
     if (chosen.promotes === true) {
-      // Four targets share a from/to, and the piece is the one the chosen
-      // target's own SAN names, so the uniform pick over targets is also a
-      // uniform pick over the four pieces - and `promoteTo` is what the server
-      // demands before it will accept the ply at all.
-      const eq = chosen.san.indexOf("=");
-      const piece = eq >= 0 ? chosen.san.slice(eq + 1, eq + 2).toLowerCase() : "q";
-      fields.promoteTo = "qrbn".includes(piece) ? piece : "q";
+      // Four targets share one from/to and differ only in the piece that arrives,
+      // which each one's own SAN names (`a7a8Q`, with no `=` - see `promotionLetter`
+      // in `personality.ts`). The piece sent here must be the piece the CHOSEN
+      // target named, or the ply played is not the ply picked. Under `blind` all four
+      // score equal, so this is a uniform pick over the four pieces; a ranked style
+      // prices the arriving piece (`materialGain`), so `greedy` and `flashy` promote
+      // to a queen, which is the personality doing its job rather than a bug. The
+      // old code looked for an `=` the server's SAN never contains, so it answered
+      // queen whatever was chosen.
+      fields.promoteTo = promotionLetter(chosen.san);
     }
     this.later(() => {
       if (!this.stopped && !this.pendingMove) {

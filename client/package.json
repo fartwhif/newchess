@@ -7,7 +7,8 @@
     "build": "npx tsc -p tsconfig.json && npx webpack --config webpack.config.js --mode production",
     "check:codes": "node scripts/check-codes.mjs",
     "check:names": "node scripts/check-names.mjs",
-    "check:session": "node scripts/check-session.mjs"
+    "check:session": "node scripts/check-session.mjs",
+    "check:bot": "node scripts/check-bot.mjs"
   },
   "dependencies": {
     "webpack": "5.75.0",

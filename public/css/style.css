@@ -18,8 +18,15 @@
   /* The coordinate-label gutter, separate from the tile so a small screen can
      shrink the labels without shrinking them to nothing. */
   --gutter: 24px;
+  /* The two square colours, and nothing else. Both are used ONLY by the board
+     (`#board`'s pre-paint fill and `.sq-light`/`.sq-dark`), which is why they are
+     two values and not one light-and-dark pair borrowed from the page palette:
+     the page's ink is the navy below, and changing a board colour must not move
+     the ink with it. The tileset's sprites are transparent outside the piece, so
+     whatever sits behind them shows through the corners - a square's own
+     background-color, never the page's. */
   --light: #b98f71;
-  --dark: #141e28;
+  --dark: #8b4513;
   --ink: #141e28;
   --panel: #f4efe8;
   --line: #c9bda9;
@@ -123,6 +130,27 @@ form {
 .nameRow > .btn {
   flex: 0 0 auto;
   margin: 0;
+}
+/* The two legal-move-dots boxes share one row, because they are one decision with
+   two answers and two grid cells would read as two unrelated settings. The inner
+   labels are NOT `.field`s: `.field` is uppercase 0.85rem with a 12px bottom margin,
+   which is the shape of a labelled setting, and these are the two ANSWERS to the
+   label above them. `flex-wrap` is what drops the second box to a new line in a
+   narrow column instead of pushing it out of it. */
+.hintRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 4px;
+}
+
+.hintBox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.95rem;
 }
 
 /* The code box is where a pasted credential lands, so it reads at a glance. */
@@ -354,7 +382,15 @@ form {
 }
 
 /* The server's legal-target list, painted as dots. A capture is a ring so the
-   difference is visible without reading a caption. */
+   difference is visible without reading a caption.
+
+   `.dot` alone is a square with NO target, and must stay invisible: the marker
+   element exists on all 64 squares for its whole life (see `Square.showDot`), so
+   "has a marker element" says nothing. `show` is the token that means "this
+   square is in the server's legal-target list", which is why both paint rules
+   demand it. Do not write the paint rule as `.dot.dot`: a class list is a SET, so
+   the compound is `.dot` twice and matches every square, targets and empties
+   alike. */
 .dot {
   position: absolute;
   inset: 0;
@@ -367,11 +403,11 @@ form {
   pointer-events: none;
 }
 
-.sq .dot.dot {
+.sq .dot.show {
   display: block;
 }
 
-.sq .dot.dot-capture {
+.sq .dot.show.dot-capture {
   display: block;
   width: 78%;
   height: 78%;

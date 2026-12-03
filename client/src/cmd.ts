@@ -182,6 +182,8 @@ export interface CreateFields {
   clock: { wMs: number; bMs: number } | null;
   name: string;
   tableName?: string;
+  /** Per-seat legal move dots, `[this seat, the other seat]`. Omitted means both seats see them. */
+  hints?: [boolean, boolean];
 }
 
 /**
@@ -229,10 +231,25 @@ export function sendCmd(
   );
 }
 
-/** A past point in the log, folded by the server: rewind and replay scrub. */
-export function viewAt(watchCode: string, seq: number, gameNo: number | null): Promise<ApiResponse> {
+/**
+ * A past point in the log, folded by the server: rewind and replay scrub.
+ *
+ * The watch code in the path is the door; the bearer is what says WHOSE view of
+ * that point to fold. A spectator's read is the public board, and a seated
+ * player's is their own - colour, status sentence and whose legal-target dots
+ * appear are all seat facts, so a black player scrubbing without their own
+ * credential watches the game from the other side of the board. A bearer that no
+ * longer resolves at this table is answered as a watcher, never as a refusal (see
+ * `TableActor.viewerFor`), so passing one is never riskier than not passing one.
+ */
+export function viewAt(
+  watchCode: string,
+  seq: number,
+  gameNo: number | null,
+  token?: string,
+): Promise<ApiResponse> {
   const g = gameNo && gameNo > 0 ? `&g=${gameNo}` : "";
-  return getJson(`/w/${watchCode}/view?seq=${seq}${g}`, { retry: true });
+  return getJson(`/w/${watchCode}/view?seq=${seq}${g}`, { retry: true, token });
 }
 
 /** An event range. Below the head the server marks it `immutable`. */

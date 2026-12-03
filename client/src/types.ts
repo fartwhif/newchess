@@ -87,6 +87,15 @@ export interface TableInfo {
   expiresInDays: number;
   serverTime: number;
   headline: string;
+  /**
+   * Per-seat legal-target dots, `[seat 0, seat 1]`: `false` means that seat's board
+   * paints none. A paint knob, not a legality knob - `legalTargets` arrives in full
+   * whatever this says, because a move is accepted only if the pair clicked is IN
+   * that list, so hiding the list from a seat would leave it unable to move at all.
+   * Both seats can read it: a handicap neither player can see is not a handicap.
+   * Absent on a projection written before the knob existed, which means on.
+   */
+  hints: boolean[];
 }
 
 /** One code the server let this principal see, already filtered server-side. */
@@ -142,6 +151,8 @@ export interface Preview {
   seriesLen: number;
   sides: string;
   clocks: { wMs: number; bMs: number } | null;
+  /** Per-seat legal move dots, `[seat A, seat B]`: what the setup chose, shown on the door. */
+  hints: boolean[];
   seat: SeatOrNone;
   seatNames: (string | null)[];
   myRole: Role;
@@ -186,15 +197,18 @@ export type CommandOutcome =
  * `main.ts` implements this and nothing implements `main.ts`.
  *
  * `applyProjection` is how a panel says "render this" after fetching one itself
- * (a scrub, a rotate ack); `scrubbing` is how the board knows a click must not
- * become a move while a replay is on screen; `markCopied` is how the share panel
- * reports that the resume code is safely in the clipboard.
+ * (a scrub, a rotate ack); its second argument says whether what was fetched is a
+ * PAST point, which is what raises the scrub flag - so a panel that folds a log
+ * range says `true` and a panel that adopts a command ack says nothing.
+ * `scrubbing` is how the board knows a click must not become a move while a replay
+ * is on screen; `markCopied` is how the share panel reports that the resume code is
+ * safely in the clipboard.
  */
 export interface Client {
   projection(): Projection | null;
   session(): SessionInfo | null;
   command(type: string, fields?: Record<string, unknown>): Promise<CommandOutcome>;
-  applyProjection(p: Projection): void;
+  applyProjection(p: Projection, pastPoint?: boolean): void;
   note(message: string, kind?: "error" | "info"): void;
   /** True while a panel renders a past point instead of the head. */
   scrubbing(): boolean;
@@ -236,6 +250,9 @@ export function tableOf(p: Projection): TableInfo {
     seatPresent: [false, false],
     steppedAway: [false, false],
     absentSince: [null, null],
+    // Both seats sighted: this stub stands for "the server said nothing about the
+    // table", and the only sane reading of that is no handicap.
+    hints: [true, true],
     abandonAfterMs: 7 * 86_400_000,
     expiresAt: 0,
     expiresInDays: 0,
@@ -295,6 +312,33 @@ export function colorOfSeat(p: Projection, seat: Seat): Side | null {
   }
   const c = (map as Record<string, unknown>)[String(seat)];
   return c === "white" || c === "black" ? c : null;
+}
+/**
+ * Whether `seat`'s legal-target dots are painted at this table.
+ *
+ * The read is lenient on purpose: only an explicit `false` turns a seat's dots off.
+ * A projection with no `hints` key (one folded from a log written before the knob
+ * existed) reads as on, which is the behaviour every table in the library was built
+ * with. This is the client's mirror of `hintsOf` in `src/actors.ts`.
+ */
+export function hintsForSeat(p: Projection, seat: Seat): boolean {
+  const hints = tableOf(p).hints;
+  return !Array.isArray(hints) || hints[seat] !== false;
+}
+
+/**
+ * Whether the board this tab is rendering should paint legal-target dots.
+ *
+ * A spectator has no seat, so they keep seeing the mover's dots exactly as before:
+ * the knob is about who is handicapped, not about what a replay shows. A seated
+ * player gets their own seat's flag.
+ */
+export function hintsShownFor(p: Projection): boolean {
+  const seat = seatOf(p);
+  if (seat === null || p.myRole !== "player") {
+    return true;
+  }
+  return hintsForSeat(p, seat);
 }
 
 /** The square holding the side to move's king, for the check highlight. */

@@ -461,6 +461,84 @@ for t in 64 128 256 512 1024; do [ -f "public/img/tileset_$t.png" ] || bad "publ
 [ -f public/favicon.ico ] || bad "public/favicon.ico missing"
 [ ! -e public/index.js ] || bad "the retired public/index.js is still shipped"
 ok "css/, the five tilesets and the favicon are shipped"
+# The legal-target marker is a two-sided contract: `Square.showDot` writes a `show`
+# token into the marker's class list, and the stylesheet paints only on that token.
+# It used to be one-sided in appearance and broken in fact - the hidden state was
+# `dot` and the shown state `dot dot`, but a class list is a SET, so `.dot.dot` is
+# `.dot` written twice and every one of the 64 squares matched "this square is a
+# legal target": a lobby with zero targets painted 64 green dots over the pieces.
+# So both halves are named here, and the redundant spelling is banned outright: a
+# stylesheet that paints on `.dot.dot` re-creates the bug no matter what the bundle
+# writes, and a bundle that stops writing `show` hides every target.
+grep -q '^\.sq \.dot\.show {' public/css/style.css \
+  || bad "style.css has no \".sq .dot.show\" paint rule: nothing says when a legal-target marker is visible"
+grep -q 'dot show ' "public/$BUNDLE" \
+  || bad "the shipped bundle never writes the show token: the stylesheet's paint rule would match no square"
+# Anchored at column 0 on purpose: the only `.dot.dot` the file may contain is the
+# one inside the comment above, and a comment line is indented or opens with /*.
+if grep -nE '^\.sq \.dot\.dot\b|^\.dot\.dot\b' public/css/style.css; then
+  bad "style.css paints a dot on the compound .dot.dot, which CSS reads as .dot twice and matches every square"
+fi
+ok "the legal-target marker is painted on a token only a target square carries, in css and in the bundle"
+# The per-seat dots boxes and the bot's style dropdown are two-sided for the same reason
+# #btnShuffleName is: markup whose handler is missing is a dead control, a handler whose markup is
+# missing is the same failure from the other side, and the image copies `public/` without ever
+# compiling `client/` - so what the SHIPPED bundle does with an id is what the browser gets,
+# whatever the source tree says.
+for id in inpHintMe inpHintOther; do
+  grep -qE "id=\"$id\" type=\"checkbox\" checked" public/index.html \
+    || bad "index.html has no checked #$id box: the dots knob either does not exist or starts blind"
+  grep -q "$id" "public/$BUNDLE" \
+    || bad "the shipped bundle never names #$id: the dots checkbox in index.html is dead markup"
+done
+# The knob has to leave the page. `hints:` in a create body is the wire half of the two boxes;
+# `hints:[!0,!0]` is the client's own default for a projection that carries no key - a log folded
+# from before the knob existed - so a bundle that stopped defaulting would take the dots away from
+# tables nobody set up blind.
+grep -q 'hints:' "public/$BUNDLE" \
+  || bad "the shipped bundle never sends a hints field: the checkboxes set nothing on the wire"
+grep -q 'hints:\[!0,!0\]' "public/$BUNDLE" \
+  || bad "the shipped bundle no longer defaults a keyless projection to both-seats-sighted: an old table would lose its dots"
+# The flag has to gate the PAINT, and the shipped bundle is the only copy of the
+# instruction "paint nothing" a reader can check: the target map the board paints from
+# is built under a guard, and that guard is unique in the bundle (three `new Map`s
+# ship, one of them conditionally filled), so a refactor that moved the knob onto the
+# LIST rather than the paint would fail here rather than quietly take away a
+# sighted-blind seat's ability to click a move at all.
+grep -qF 'new Map;if(' "public/$BUNDLE" \
+  || bad "the shipped bundle fills its target map unconditionally: the dots knob now hides moves, not hints"
+# The badge is the OTHER chair's only way to learn a seat was set up blind (that seat
+# just sees a bare board and has nothing to compare it with), so it is a two-sided
+# claim like every other control here: the sentence has to exist in the bundle that
+# paints it.
+grep -qF 'no move dots' "public/$BUNDLE" \
+  || bad "the shipped bundle never paints the handicap badge: the blind seat's board is bare and nobody can say why"
+grep -q '^\.hintBox {' public/css/style.css \
+  || bad "style.css has no .hintBox rule: the two checkboxes ship unstyled under a capitalised label"
+for id in blind greedy cautious flashy; do
+  grep -qE "value=\"$id\"" public/index.html || bad "index.html offers no $id bot style"
+  grep -q "\"$id\"" "public/$BUNDLE" \
+    || bad "the shipped bundle never names the $id style: that dropdown option selects nothing"
+done
+grep -q 'inpBotStyle' "public/$BUNDLE" \
+  || bad "the shipped bundle never names #inpBotStyle: the style dropdown in index.html is dead markup"
+ok "the dots boxes and the style dropdown ship as markup the bundle reads, with the knob on the wire"
+# The build-free client checks are gates here, not conventions: check-codes (the code format and
+# the QR encoder), check-names (the name generator) and check-bot (the seeded chooser, each
+# personality's promotion read, the dropdown labels against the blurbs they come from) run straight
+# from `client/src` on type stripping, so they owe this tree no build. A self-check nobody runs is a
+# self-check that has quietly stopped asserting. check-bot is the one that reads the SHIPPED bundle,
+# which is what ties the three of them to the bytes a browser actually gets. check:session stays
+# manual: it needs a server URL, and this container publishes no host port.
+if command -v node >/dev/null 2>&1; then
+  for check in codes names bot; do
+    CLINT=$(node "client/scripts/check-$check.mjs" 2>&1) \
+      || { printf '%s\n' "$CLINT" | tail -25; bad "client/scripts/check-$check.mjs failed"; }
+  done
+  ok "the three build-free client checks pass on this tree (codes, names, bot - bot against $BUNDLE)"
+else
+  skip "no node on this host: the build-free client checks (codes, names, bot) could not be run"
+fi
 # The shipped about.html advertises the docs as clickable links ("the design and the wire
 # protocol live in the repository"). A link the server does not answer is worse than a page that
 # never claimed it, so every ./docs/... that SHIPPED page points at must exist in the tree the
@@ -577,7 +655,9 @@ console.log(`live=${live} tombs=${tombs} seats=${seats} events=${events} series=
 ok "every live table's rows are in tables/codes/seats/events/sessions, and a dead table holds no seats or log"
 
 PREV=$(post /api/resolve "{\"code\":\"$WATCH\"}")
-for f in kind tableId name status game variant format seriesLen sides clocks seat seatNames myRole expiresInDays headline; do
+# `hints` joins this list because a preview is the last side-effect-free look an invitee gets before
+# spending a code on a table that might make them play blind.
+for f in kind tableId name status game variant format seriesLen sides clocks hints seat seatNames myRole expiresInDays headline; do
   # The fields live under `.preview` (the answer's top level is `{ok, preview}`), so the test
   # has to ask the preview object: `jq -e has("kind")` on the body reads the envelope, where
   # every one of those names is missing. `has` is true for a present null, which is what
@@ -596,23 +676,76 @@ for pair in "invite $INVITE" "resume $RESUME" "organizer $ORG"; do
 done
 ok "resolve previews invite, resume and organizer codes as their own kinds"
 
-# Which name a create wants, and who else says it. The New table card prefills the
-# TABLE name and never the player's, so the old sentence ("a table needs a name to sit
-# down with") landed on the one box the visitor had already found filled in. The gate is
-# the wording itself, plus the fact that the client says the same thing: `client/src/door.ts`
-# answers a blank "your name" box locally - no request, no rate-limit token - so a player
-# can meet the door's sentence and the server's sentence for one problem, and two different
-# excuses for one problem is the confusing part. Comparing the server's live answer with the
-# shipped bundle is what catches the drift; grepping a hardcoded copy in both would only
-# prove the two literals were edited together.
+# Which name a create wants, and who else says it. The New table card prefills the TABLE
+# name from the generator and ships the player's own box prefilled with `player`, so the old
+# sentence ("a table needs a name to sit down with") landed on the one box the visitor had
+# already found filled in and read as a complaint about the table. The gate is the wording
+# itself, plus the fact that the client says the same thing: `client/src/door.ts` answers a
+# blank "your name" box locally - no request, no rate-limit token - so a player can meet the
+# door's sentence and the server's sentence for one problem, and two different excuses for one
+# problem is the confusing part. Comparing the server's live answer with the shipped bundle is
+# what catches the drift; grepping a hardcoded copy in both would only prove the two literals
+# were edited together.
 NAMELESS=$(post /api/create '{"game":"chess","variant":"standard","tableName":"Only a table name"}')
 [ "$(printf '%s' "$NAMELESS" | jqr .code)" = bad_name ] \
   || bad "a create with a table name and no player name answered $(printf '%s' "$NAMELESS" | jqr .code), want bad_name"
 NMSG=$(printf '%s' "$NAMELESS" | jqr .message)
-case "$NMSG" in *"your name"*) : ;; *) bad "the create refusal reads '$NMSG', which does not name the player's own field" ;; esac
+case "$NMSG" in *"player name"*) : ;; *) bad "the create refusal reads '$NMSG', which does not name the player's own field" ;; esac
+case "$NMSG" in *"a table needs"*) bad "the create refusal reads '$NMSG', which blames the table while naming the player's box" ;; esac
 grep -qF "$NMSG" "public/$BUNDLE" \
   || bad "the shipped bundle's blank-name refusal is not the server's sentence ('$NMSG'): the door and the server give one problem two different excuses"
-ok "a create with no player name is bad_name naming that field, in the server's words and the bundle's"
+# The box the refusal names arrives filled in, so the refusal is met by typing a name rather
+# than by noticing an empty field. The server keeps refusing an empty name (`actors.ts`), so
+# this default belongs to the page and is checked against the page.
+grep -qE 'id="inpMyName"[^>]*value="player"' public/index.html \
+  || bad "index.html does not prefill #inpMyName with a name, so the create refusal lands on an empty box"
+ok "a create with no player name is bad_name naming that field, in the server's words and the bundle's, and the box ships filled"
+# The dots knob answered by the BAKED server. `test/api.test.js` proves the logic on the host tree;
+# what that cannot prove is that the image's `dist/` has it - the image is built from `src`, so an
+# image older than the knob answers a `[false,true]` body with `[true,true]`, which shows up to a
+# player as dots they unchecked and cannot get rid of. The round trip is the door's own: create with
+# seat A's box off, preview the invite, claim it.
+HT=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Dots","hints":[false,true]}')
+HTID=$(printf '%s' "$HT" | jqr .tableId); HTOK=$(printf '%s' "$HT" | jqr .token)
+HTH=$(printf '%s' "$HT" | jqr -c .projection.table.hints)
+[ "$HTH" = "[false,true]" ] \
+  || bad "a create with hints [false,true] answered $HTH: the image's dist does not read the knob ($HT)"
+HIV=$(printf '%s' "$HT" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+HP=$(post /api/resolve "{\"code\":\"$HIV\"}")
+[ "$(printf '%s' "$HP" | jqr -c .preview.hints)" = "[false,true]" ] \
+  || bad "the invite preview says $(printf '%s' "$HP" | jqr -c .preview.hints): the invitee is about to sit into a handicap nobody showed them"
+HC=$(post /api/enter "{\"code\":\"$HIV\",\"name\":\"Dana\"}")
+HC1=$(printf '%s' "$HC" | jqr .token)
+[ "$(printf '%s' "$HC" | jqr -c .projection.table.hints)" = "[false,true]" ] \
+  || bad "the second chair sees $(printf '%s' "$HC" | jqr -c .projection.table.hints): both seats must see the SAME knob and BOTH values, or the handicap is invisible to the player who set it"
+# Shapes that are not an opt-in must not blind anybody: dots-on is the behaviour this build shipped
+# with before the knob existed, so only an explicit false turns a seat off.
+HD=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots default"}' | jqr -c .projection.table.hints)
+[ "$HD" = "[true,true]" ] || bad "a create with no hints field answered $HD, want [true,true]"
+HN=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots null","hints":null}' | jqr -c .projection.table.hints)
+[ "$HN" = "[true,true]" ] || bad "hints:null answered $HN, want [true,true]"
+HS=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots short","hints":[false]}' | jqr -c .projection.table.hints)
+[ "$HS" = "[false,true]" ] || bad "hints:[false] answered $HS, want [false,true] - a missing second entry is not that seat opting in"
+# The knob is paint and not legality, and this is the proof of that claim rather than a restatement:
+# a move is accepted only if the pair clicked is IN `legalTargets`, so shortening that list would
+# leave the sighted-blind seat unable to move at all. Play out to a position where the blind seat
+# (seat 0, white under sides=fixed) is to move, read its own fold, then move.
+HW=$(printf '%s' "$HT" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
+post /api/cmd/"$HTID" '{"type":"move","from":"e2","to":"e4","cmdId":"dots-000001"}' "$HTOK" >/dev/null
+post /api/cmd/"$HTID" '{"type":"move","from":"e7","to":"e5","cmdId":"dots-000002"}' "$HC1" >/dev/null
+HHEAD=$(body "http://127.0.0.1/w/$HW/events?g=1" | jqr .head)
+HBLIND=$(body -H "Authorization: Bearer $HTOK" "http://127.0.0.1/w/$HW/view?seq=$HHEAD&g=1")
+HPUBR=$(body "http://127.0.0.1/w/$HW/view?seq=$HHEAD&g=1")
+[ "$(printf '%s' "$HBLIND" | jqr .ok)" = true ] || bad "the blind seat's own replay read failed: $HBLIND"
+[ "$(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length')" -gt 0 ] \
+  || bad "the sighted-blind seat was handed an EMPTY target list: the knob withholds the paint, never the moves"
+[ "$(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length')" = "$(printf '%s' "$HPUBR" | jqr '.projection.legalTargets | length')" ] \
+  || bad "the blind seat's list is shorter than the spectator's ($(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length') vs $(printf '%s' "$HPUBR" | jqr '.projection.legalTargets | length')) - a redaction there deletes legal moves"
+HPLAY=$(post /api/cmd/"$HTID" '{"type":"move","from":"g1","to":"f3","cmdId":"dots-000003"}' "$HTOK")
+[ "$(printf '%s' "$HPLAY" | jqr .ok)" = true ] || bad "the sighted-blind seat could not move: $HPLAY"
+[ "$(printf '%s' "$HPLAY" | jqr -c .projection.table.hints)" = "[false,true]" ] \
+  || bad "the ack stopped naming the handicap: $(printf '%s' "$HPLAY" | jqr -c .projection.table.hints)"
+ok "the dots knob round-trips through the baked server, defaults to nobody blind, and withholds paint rather than moves"
 
 # The failure classes. A mis-typed character is `typo`; a code of a length this server never
 # issues is `length`; a character outside the alphabet is `alphabet`; a code that decodes
@@ -784,9 +917,14 @@ replay() { # <label> <clock-json> <reason> <winnerSeat> <status> <line...> -> pr
   local trio tid t0 t1 i=0 tok mv cmd last_seq="" expect_seat
   trio=$(MATENEW); tid=${trio%% *}; t0=$(printf '%s' "$trio" | awk '{print $2}'); t1=$(printf '%s' "$trio" | awk '{print $3}')
   [ -n "$t0" ] && [ -n "$t1" ] || bad "$label: could not seat two players"
+  # `$( … )`, not `{ … }`: `${printf '%04d' $i}` is no expansion at all, so bash printed "bad
+  # substitution" and aborted the whole `for` loop after the first ply - including the `bad` at the
+  # bottom of this function, so a replay that played NOTHING printed neither a PASS nor a FAIL. The
+  # four rules gates (mate/stale/three/fifty) were silently vacuous until this line was fixed; a
+  # cmdId that collapsed to `m<label>-` would also have made every ply a `replayed` ack.
   for mv in "$@"; do
     i=$((i + 1)); [ $((i % 2)) = 1 ] && tok=$t0 || tok=$t1
-    cmd="m${label}-${printf '%04d' $i}"
+    cmd="m${label}-$(printf '%04d' $i)"
     OUT=$(post /api/cmd/"$tid" "{\"type\":\"move\",\"from\":\"${mv:0:2}\",\"to\":\"${mv:2:2}\",\"cmdId\":\"$cmd\"}" "$tok")
     CODE=$(printf '%s' "$OUT" | jq -r '.ok // .code' 2>/dev/null)
     [ "$CODE" = true ] || bad "$label ply $i ($mv) was refused: $(printf '%s' "$OUT" | jq -c '{code,message}')"
@@ -889,6 +1027,64 @@ done
 CTE=$(docker exec newchess curl -s "http://127.0.0.1/w/$(printf '%s' "$CT" | jq -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)/events?g=1&from=1" | jq -r '.events[] | select(.type=="game.ended") | .payload | "\(.reason) \(.winnerSeat) \(.flagged)"')
 [ "$CTE" = "timeout 1 white" ] || bad "the game stream's game.ended says '$CTE', want 'timeout 1 white'"
 ok "timeout: the actor's own tick flags the ran-out side, awards the other seat, and writes it to the log"
+# Whose view a replay folds, end to end on a played table. The watch code in the path is the door;
+# the bearer, when one is sent, is the PERSPECTIVE. Before this, `GET /w/<watch>/view?seq=` folded
+# EVERY read as a spectator, so a player scrubbing their own game watched it from the other side of
+# the board - `myColor: null` (so a black player's board turned white-below and stayed that way
+# after the replay, because the flip follows `myColor`), `status: "spectator"` while sitting in the
+# chair, and the mover's dots rather than their own.
+PT=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Replay"}')
+PTID=$(printf '%s' "$PT" | jqr .tableId); PT0=$(printf '%s' "$PT" | jqr .token)
+PIV=$(printf '%s' "$PT" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+PW=$(printf '%s' "$PT" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
+PT1=$(printf '%s' "$(post /api/enter "{\"code\":\"$PIV\",\"name\":\"Dana\"}")" | jqr .token)
+# Both chairs play, because the point this gate judges is one ply IN: white has played and black is
+# to move. The game stream's seq 1 is `game.started`, so head-1 after ONE move folds to the START
+# position and answers "white to move" for everybody - a verdict about the wrong point in the log,
+# which is how this gate first failed while saying nothing at all about the perspective.
+post /api/cmd/"$PTID" '{"type":"move","from":"e2","to":"e4","cmdId":"replay-00001"}' "$PT0" >/dev/null
+post /api/cmd/"$PTID" '{"type":"move","from":"e7","to":"e5","cmdId":"replay-00002"}' "$PT1" >/dev/null
+PH=$(body "http://127.0.0.1/w/$PW/events?g=1" | jqr .head)
+PS=$((PH - 1))
+PTAIL=$(body "http://127.0.0.1/w/$PW/view?seq=$PS&g=1")
+POWN=$(body -H "Authorization: Bearer $PT1" "http://127.0.0.1/w/$PW/view?seq=$PS&g=1")
+POTHER=$(body -H "Authorization: Bearer $PT0" "http://127.0.0.1/w/$PW/view?seq=$PS&g=1")
+[ "$(printf '%s' "$PTAIL" | jqr .projection.myColor)" = null ] \
+  || bad "a bearer-less replay now carries a colour: a spectator has no side to flip for ($PTAIL)"
+[ "$(printf '%s' "$PTAIL" | jqr .projection.status)" = spectator ] \
+  || bad "the bearer-less replay reads $(printf '%s' "$PTAIL" | jqr .projection.status), want spectator: the public view is what a link alone buys"
+[ "$(printf '%s' "$POWN" | jqr .projection.mySeat)" = 1 ] \
+  || bad "the bearer did not choose the perspective (mySeat $(printf '%s' "$POWN" | jqr .projection.mySeat), want 1): $POWN"
+[ "$(printf '%s' "$POWN" | jqr .projection.myColor)" = black ] \
+  || bad "seat 1's own replay flips to $(printf '%s' "$POWN" | jqr .projection.myColor), want black (the colour this seat held in this game)"
+[ "$(printf '%s' "$POWN" | jqr .projection.status)" = "black to move" ] \
+  || bad "the black seat's own replay says '$(printf '%s' "$POWN" | jqr .projection.status)', want its own sentence rather than spectator"
+[ "$(printf '%s' "$POWN" | jqr .projection.myRole)" = player ] \
+  || bad "a player scrubbing their own log read $(printf '%s' "$POWN" | jqr .projection.myRole): a folded point must not cost a seat its identity"
+[ "$(printf '%s' "$POTHER" | jqr .projection.myColor)" = white ] \
+  || bad "seat 0's replay flips the wrong way ($(printf '%s' "$POTHER" | jqr .projection.myColor))"
+[ "$(printf '%s' "$POTHER" | jqr '.projection.legalTargets | length')" = 0 ] \
+  || bad "a seat that is not to move was handed a target list on its own replay: whose dots appear is a seat fact"
+[ "$(printf '%s' "$POWN" | jqr '.projection.legalTargets | length')" -gt 0 ] \
+  || bad "the seat to move got no targets on its own replay: $POWN"
+# A credential that does not resolve at this table is ADVISORY, never a refusal: the identical read
+# already works for anybody holding the link, so a take-over or an idle window that ran out must
+# degrade to the public fold instead of breaking a replay.
+PDEAD=$(body -H "Authorization: Bearer not-a-real-token-at-all" "http://127.0.0.1/w/$PW/view?seq=$PS&g=1")
+[ "$(printf '%s' "$PDEAD" | jqr .ok)" = true ] \
+  || bad "a garbage bearer on a replay answered $(printf '%s' "$PDEAD" | jqr .code), want the public fold"
+[ "$(printf '%s' "$PDEAD" | jqr .projection.myRole)" = watcher ] \
+  || bad "a garbage bearer borrowed a seat instead of reading as a watcher: $PDEAD"
+# Two readers of ONE url now get different bodies, so the url alone cannot be the cache key: the
+# header the answer depended on has to be named, or a shared cache hands one player the other's
+# board - which reads as "my board flipped for no reason".
+[ "$(hdrs "http://127.0.0.1/w/$PW/view?seq=$PS&g=1" | grep -ci '^vary: authorization')" = 1 ] \
+  || bad "the replay read carries no Vary: Authorization"
+[ "$(hdrs -H "Authorization: Bearer $PT1" "http://127.0.0.1/w/$PW/view?seq=$PS&g=1" | grep -ci '^vary: authorization')" = 1 ] \
+  || bad "the bearer'd replay is not marked Vary: Authorization"
+[ "$(hdrs "http://127.0.0.1/w/$PW/view?seq=$PS&g=1" | grep -ci '^cache-control: no-cache')" = 1 ] \
+  || bad "a replay read is not no-cache: a folded point is not a sealed range"
+ok "a replay folds as whoever asks: the seat's own colour and sentence, the public view for a stranger, and Vary names the header it depended on"
 
 # ------------------------------------------------------------------------ 7 public path
 HOST=$(sed -n 's/^CHESS_HOST=//p' .env | head -1)
@@ -938,6 +1134,39 @@ REACH=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$WATCH2/events?g=1&from=1" | grep
 DL=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$WATCH2/events?g=1&from=1&download=1" | grep -ci '^content-disposition: attachment; filename="newchess-')
 [ "$DL" = 1 ] || bad "?download must answer an attachment so a save is a link, not a clipboard dance"
 ok "a sealed events range is immutable, a head-reaching one is no-cache, and ?download is a file"
+# The bearer that chooses a replay's perspective has to survive the gateway. nginx forwards
+# Authorization unless something clears it, and a `proxy_set_header Authorization ""` anywhere in
+# the chain would answer BOTH players the public fold - which a player reads as "the board flipped
+# and it will not come back", not as a stripped header. Same three reads §6 makes against the
+# container, made over the public host instead. Only the watch code goes in a URL here; the invite
+# and the two tokens travel in bodies, so the no-code-in-the-access-log sweep below stays honest.
+GWCRE=$(curl -s -m 20 -X POST -H 'Content-Type: application/json' \
+  --data-binary '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Gateway replay"}' "$PUB/api/create")
+GWID=$(printf '%s' "$GWCRE" | jqr .tableId); GW0=$(printf '%s' "$GWCRE" | jqr .token)
+GWIV=$(printf '%s' "$GWCRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+GWW=$(printf '%s' "$GWCRE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
+GW1=$(curl -s -m 20 -X POST -H 'Content-Type: application/json' --data-binary "{\"code\":\"$GWIV\",\"name\":\"Dana\"}" "$PUB/api/enter" | jqr .token)
+# One ply in, as §6 has it: the fold judged here is the point where black is to move.
+curl -s -m 20 -o /dev/null -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $GW0" \
+  --data-binary '{"type":"move","from":"e2","to":"e4","cmdId":"gwreplay-01"}' "$PUB/api/cmd/$GWID"
+curl -s -m 20 -o /dev/null -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $GW1" \
+  --data-binary '{"type":"move","from":"e7","to":"e5","cmdId":"gwreplay-02"}' "$PUB/api/cmd/$GWID"
+GWH=$(curl -s -m 20 "$PUB/w/$GWW/events?g=1" | jqr .head)
+GWS=$((GWH - 1))
+GWBLACK=$(curl -s -m 20 -H "Authorization: Bearer $GW1" "$PUB/w/$GWW/view?seq=$GWS&g=1")
+GWWHITE=$(curl -s -m 20 -H "Authorization: Bearer $GW0" "$PUB/w/$GWW/view?seq=$GWS&g=1")
+GWNONE=$(curl -s -m 20 "$PUB/w/$GWW/view?seq=$GWS&g=1")
+[ "$(printf '%s' "$GWBLACK" | jqr .projection.myColor)" = black ] \
+  || bad "over the public host seat 1's replay reads myColor $(printf '%s' "$GWBLACK" | jqr .projection.myColor): the gateway is not carrying the bearer, so both players get the public fold"
+[ "$(printf '%s' "$GWBLACK" | jqr .projection.myRole)" = player ] \
+  || bad "over the public host the replay answered a seated player as $(printf '%s' "$GWBLACK" | jqr .projection.myRole)"
+[ "$(printf '%s' "$GWWHITE" | jqr .projection.myColor)" = white ] \
+  || bad "over the public host the two chairs read alike (seat 0 got $(printf '%s' "$GWWHITE" | jqr .projection.myColor)): the perspective was flattened between the browser and the actor"
+[ "$(printf '%s' "$GWNONE" | jqr .projection.myColor)" = null ] \
+  || bad "the bearer-less public replay carries a colour: a watch link alone must still buy the public view"
+[ "$(curl -s -m 20 -D- -o /dev/null -H "Authorization: Bearer $GW1" "$PUB/w/$GWW/view?seq=$GWS&g=1" | grep -ci '^vary: authorization')" = 1 ] \
+  || bad "the public replay carries no Vary: Authorization - a cache between a browser and this app would serve one player the other's board"
+ok "the gateway carries the bearer a replay's perspective is chosen by, and a link alone still gets the public fold"
 SSEOUT=$(docker exec newchess node /tmp/vz/sse.mjs 2>&1)
 [ $? = 0 ] || { echo "$SSEOUT" | tail -12; bad "the SSE contract broke"; }
 ok "$(printf '%s' "$SSEOUT" | tail -1)"

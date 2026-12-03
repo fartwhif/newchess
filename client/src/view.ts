@@ -16,7 +16,7 @@
 // drift, because it re-reads the same two fields every second.
 
 import type { Client, Projection, Seat } from "./types.js";
-import { colorOfSeat, freeSeatOf, runningClock, tableOf } from "./types.js";
+import { colorOfSeat, freeSeatOf, hintsForSeat, runningClock, tableOf } from "./types.js";
 import { byId, clear, formatAway, formatClock, make, replaceText, setText, show } from "./display.js";
 
 /** Seconds a watcher may hold their own view back, from `watch.ts`'s selector. */
@@ -167,6 +167,13 @@ export class SidePanel {
       }
       if (ready[seat] && name !== null) {
         row.appendChild(make("span", "badge", "ready"));
+      }
+      // A handicap has to be visible to BOTH players, not only to the one it applies
+      // to: a seat that cannot see its own dots has no way to notice the board is
+      // bare, and the other player is the one who can say so. The badge names the
+      // setup rather than the player, so it reads the same from either chair.
+      if (name !== null && !hintsForSeat(p, seat)) {
+        row.appendChild(make("span", "badge", "no move dots"));
       }
       row.appendChild(state);
       if (p.mySeat === seat) {

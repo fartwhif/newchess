@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.09e77c57.js"></script>
+	<script defer src="/main.bd545265.js"></script>
 </head>
 
 <body>
@@ -46,7 +46,13 @@
 							</select>
 						</label>
 						<label class="field" for="inpMyName">your name
-							<input class="inp" id="inpMyName" type="text" maxlength="48" autocomplete="nickname">
+							<!-- Prefilled, because this is the box a new table is refused for leaving
+							     empty and the identity of a seat has no better default than the word for
+							     what it is. The table-name box below gets a *suggested* name from the
+							     generator; this one is a person's label, so it ships fixed and is typed
+							     over. Clearing it is still refused - see NO_PLAYER_NAME in
+							     `client/src/door.ts`, which says the same thing the server says. -->
+							<input class="inp" id="inpMyName" type="text" maxlength="48" autocomplete="nickname" value="player">
 						</label>
 						<label class="field" for="inpFormat">series
 							<select class="inp" id="inpFormat">
@@ -71,6 +77,22 @@
 								<input class="inp" id="inpTableName" type="text" maxlength="48" placeholder="Table">
 								<button class="btn" id="btnShuffleName" type="button" title="another suggested name">shuffle</button>
 							</span>
+						</div>
+						<div class="field">
+							<!-- The per-seat handicap. Two boxes because the knob is per seat, and
+							     both checked because "no handicap" is what every table shipped with
+							     before this existed. Unchecking one hides THAT seat's legal-target dots
+							     and nothing else: the server still answers that seat with its full
+							     target list, because a move is accepted only if the pair clicked is IN
+							     the list, so an emptied list would take away the seat's ability to move
+							     rather than its map. `client/src/door.ts` sends the boxes as
+							     `hints: [you, the other seat]`. -->
+							<label for="inpHintMe">legal move dots
+								<span class="hintRow">
+									<label class="hintBox" for="inpHintMe"><input id="inpHintMe" type="checkbox" checked> you</label>
+									<label class="hintBox" for="inpHintOther"><input id="inpHintOther" type="checkbox" checked> the other seat</label>
+								</span>
+							</label>
 						</div>
 						<label class="field" for="inpClock">
 							<input id="inpClock" type="checkbox"> use a clock
@@ -118,6 +140,27 @@
 					</label>
 					<label class="field" for="inpSeed">seed (same seed, same game)
 						<input class="inp" id="inpSeed" type="text" maxlength="24">
+					</label>
+					<label class="field" for="inpBotStyle">auto player plays
+						<!-- The bot's personality, and why the default is named `blind`:
+						     uniform-over-legal-targets is the only behaviour this build shipped with
+						     until now, so the option the box preselects has to say so. Every option is
+						     a ranking over the facts the server states about a target (its `captures`,
+						     `ep`, `castle` and `promotes` flags, the promotion piece its own SAN names)
+						     plus the piece names the PUBLIC board states at its two squares. Nothing
+						     here can rank a move by check: `legalTargets` carries no check field and the
+						     coordinate SAN carries no mate symbol, so no option promises one. No option
+						     adds a chess rule, and the bot still picks only from its seat's
+						     legalTargets. The style never travels to the server, so it changes no wire
+						     shape. Each label is `<id> - ` plus the style's own blurb, spelled the same way the
+						     status line spells it (`STYLE_BLURB` in `client/src/personality.ts`), because a
+						     dropdown that paraphrases is a second opinion about the same bot. -->
+						<select class="inp" id="inpBotStyle">
+							<option value="blind" selected>blind - a random legal move</option>
+							<option value="greedy">greedy - takes when it profits</option>
+							<option value="cautious">cautious - quiet moves first, castles when it may</option>
+							<option value="flashy">flashy - promotions, then captures, whatever it costs</option>
+						</select>
 					</label>
 					<button class="btn" id="btnAuto" type="button">seat the auto player</button>
 					<p id="botNote"></p>

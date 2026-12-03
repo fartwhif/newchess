@@ -407,6 +407,10 @@ export function createApp(publicDir: string): AppHandle {
             : null,
         name: b.name === undefined ? undefined : String(b.name),
         tableName: b.tableName === undefined ? undefined : String(b.tableName),
+        // Raw on purpose: `hintsOf` in the actor is the one place that decides what a
+        // value means, so a body cannot mean one thing to the route and another to the
+        // row it lands in.
+        hints: b.hints,
       });
       send(res, 200, { ok: true, ...session, tableId: actor.tableId });
     }),
@@ -538,7 +542,13 @@ export function createApp(publicDir: string): AppHandle {
     }),
   );
 
-  /** Rewind and replay: a projection folded to a past seq, server-side. */
+  /**
+   * Rewind and replay: a projection folded to a past seq, server-side.
+   *
+   * The watch code in the path is the door and the bearer, when one is sent, is
+   * the *perspective* - see `TableActor.viewerFor`. A spectator's read is the
+   * public view; a seated player's read is their own.
+   */
   router.get(
     "/w/:code/view",
     route(async (req, res) => {
@@ -546,7 +556,16 @@ export function createApp(publicDir: string): AppHandle {
       await actor.assertDoor(req.params.code);
       const seq = Number(req.query.seq ?? 0);
       const gameNo = Number(req.query.g ?? 0);
-      const resolved = await actor.viewAtRequested(seq, Number.isInteger(gameNo) && gameNo > 0 ? gameNo : null);
+      const resolved = await actor.viewAtRequested(
+        seq,
+        Number.isInteger(gameNo) && gameNo > 0 ? gameNo : null,
+        await actor.viewerFor(bearer(req)),
+      );
+      // `no-cache` alone is not enough now that the answer depends on the bearer:
+      // two readers of ONE url get different bodies (seat 0 sees white below, seat
+      // 1 sees black below), so a cache that keys on the url alone would hand one
+      // player the other's board. `Vary` names the header the answer was chosen by.
+      res.setHeader("Vary", "Authorization");
       res.setHeader("Cache-Control", "no-cache");
       send(res, 200, { ok: true, ...resolved });
     }),

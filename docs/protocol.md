@@ -216,8 +216,8 @@ it is rate-limited in the `enter` class.
 |route|body|
 |---|---|
 |`POST /api/create`|`{game,variant,format,seriesLen?,sides?,`|
-||`clock?,name,tableName?}` - makes a table and|
-||seats the creator at seat 0|
+||`clock?,name,tableName?,hints?}` - makes a|
+||table and seats the creator at seat 0|
 |`POST /api/resolve`|`{code}` - side-effect-free preview|
 |`POST /api/enter`|`{code,name?,lastSeq?}` - the only route|
 ||body carrying a code|
@@ -239,7 +239,8 @@ work:
 |---|---|
 |`GET /w/<code>`|the HTML door plus `og:` unfurl tags|
 |`GET /w/<code>/events?g&from&to[&download]`|a stored range of one stream|
-|`GET /w/<code>/view?seq&g`|a projection folded to a past seq|
+|`GET /w/<code>/view?seq&g`|a projection folded to a past seq,|
+||in the perspective of whoever bears a token|
 |`GET /w/<code>/stream`|SSE for the table stream, or `?g=N` for one game's|
 
 Every other kind in a `/w/` path is refused 400 `bad_command` ("only a watch
@@ -258,6 +259,21 @@ to `alternate` when a value is outside the known set (`single` / `bestOf` /
 48-character clamp empties (a name of only spaces), is 400 `bad_name` whose message
 names that field - `tableName` is optional and its absence is never an error, so the
 refusal must not read as a complaint about the table-name box.
+
+`hints` is the per-seat legal-move-dots handicap, `[seat 0, seat 1]`: whose board
+paints the target dots. `hintsOf` (`src/actors.ts`) is the one reader, and it is
+lenient in one direction only - an absent field, `null`, a short array or a value
+that is not an array all mean `[true, true]`, while an entry counts as sighted-blind
+only when it is an explicit `false`. So `{"hints":[false]}` means seat 0 blind and
+seat 1 sighted, and omitting the key means nobody is handicapped, which is what every
+table created before the knob existed means too. It is a DISPLAY fact, never a
+legality fact: the projection still carries that seat's full `legalTargets`, and a
+move is accepted on the pair clicked being in the list, so an emptied list would
+remove the seat's ability to move rather than its map (measured both ways in
+`test/api.test.js`; `scripts/verify.sh` §4 re-asks the shapes through the baked
+server). The value reaches BOTH chairs identically - seat 1 reads the same two
+booleans the creator set - and it rides on `table.created`, every ack and every
+preview, so an invitee sees a handicap before spending the code.
 
 ### Commands
 
@@ -386,7 +402,7 @@ are `(streamId, seq, ts, actor, type, payload)`; `actor` is `server` or
 |type|stream|actor|payload|
 |---|---|---|---|
 |`table.created`|table|server|`tableId, name, game, variant,`|
-||||`format, seriesLen, sides, clocks,`|
+||||`format, seriesLen, sides, clocks, hints,`|
 ||||`seatNames, expiresAt`|
 |`seat.claimed`|table|server|`seat, displayName`|
 |`seat.ready`|table|seat N|`seat`|
@@ -573,6 +589,7 @@ which is also the server's evidence that a seat is present (see section 8).
 |the door and `/events` at or above the head|`no-cache`|
 |`/events` with `to` below the head|`public, max-age=31536000,`|
 ||`immutable`|
+|`/w/<watch>/view?seq=` (a replay read)|`no-cache` plus `Vary: Authorization`|
 |`/main.<content-hash>.js`|`public, max-age=31536000, immutable`|
 |other static|`public, max-age=0` (express's default, measured)|
 
@@ -585,6 +602,18 @@ replay scrub is a sequence of immutable below-head reads plus
 stack. `?download` returns the same JSON as an attachment
 (`Content-Disposition: attachment; filename="newchess-<tableId>.json"`), pretty
 printed with a 1-space indent, and is `no-cache`.
+
+`Vary` on the replay read is not decoration: ONE url now has two answers. Seat 0
+sees white below and seat 1 sees black below, because `myColor` (and the status
+sentence, and whose dots get painted) follows whoever bears a token - and in a
+series with `sides: alternate` the colour a seat held in the scrubbed game is a
+fact about THAT game, which only the server's fold of it can name. A cache that
+keyed on the url alone would hand one player the other's board. A read with no
+bearer is answered as a watcher, and `viewerFor` answers a bearer that no longer
+resolves at this table as a watcher too, so passing a token is never riskier than
+not passing one and a dead session never turns a replay into a refusal. Measured
+over the gateway both ways in `scripts/verify.sh` §7: with the bearer the fold names
+the seat's own colour, without it it names none.
 
 ## 7. Rate limits and guess odds
 

@@ -1,158 +1,1088 @@
-import { Input } from './input';
-import 'jquery';
-import { Display } from './display';
-import { Board, HIT_RESULT } from './board';
-import { Matrix, ORIENTATION } from './matrix';
-import { Defaults } from './defaults';
-import { Promotion } from './promotion';
-import { MainUtil } from './mainutil';
-import { Automation } from './automation';
-import { Util } from './util';
-import { Pawn } from './pieces/pawn';
+// The page: the route, the two transports, and the one belief every panel renders.
+//
+// Routing first, in the order the credential discipline requires.
+//
+// `GET /w/<watchCode>` is the only server route that puts a credential in a URL,
+// and the server answers it with this same page plus unfurl metadata. A path of
+// that shape therefore means *watch*: no `enter`, no token, nothing in storage, an
+// SSE stream authorized by the public code alone.
+//
+// A fragment (`#code=...`) means *this link was meant to seat somebody*: the code
+// comes out of the fragment, the fragment is stripped from the history entry at
+// once (a resume code must never live in `location`), and the door runs its
+// preview so the player presses one verb instead of retyping.
+//
+// A session token in `sessionStorage` - the one item this client stores - means
+// *come back where you were*: `hello` with the last seq this tab applied per
+// stream, which is how a reload, a laptop waking, or a container restart resumes
+// without duplicating a single event.
+//
+// Otherwise, the front door.
+//
+// One belief, many sources. The projection a session response carries, the one a
+// command ack carries, a fold of a committed `game.move` payload (so an opponent's
+// ply paints the moment its push lands), and a server-folded projection from
+// `/w/<code>/view?seq=` (a scrub) all arrive at the same field, and every panel
+// renders that one object. The fold is a *recording*, not a re-derivation: it
+// applies what the payload says the move did and never decides legality. After a
+// fold an authoritative projection is asked for - `ping` for a seated player,
+// `view?seq=` for a watcher - because `status` is a sentence the server composes,
+// and `legalTargets` is the one thing an event payload does not carry.
 
-$(function () {
-  (<any>document).jquery = $;
-  const input = new Input();
-  const display = new Display();
-  const board = new Board();
-  const defaults = new Defaults();
-  const orientation = ORIENTATION.TOP;
+import { BoardController } from "./board.js";
+import { Bot } from "./bot.js";
+import { enterCode, fetchGames, hello, isApiError, newCmdId, sendCmd, streamUrl, viewAt, wsUrl } from "./cmd.js";
+import { decodeAnyCode, explainCode, isWatchCode, normCode } from "./codes.js";
+import { BoardView, byId, replaceText, setText, show } from "./display.js";
+import { Door, fillVariants, setDoorStatus, type DoorResult } from "./door.js";
+import { HistoryPanel, foldEventInto } from "./history.js";
+import { PromotionPicker } from "./promotion.js";
+import { SharePanel } from "./share.js";
+import { openStream, type StreamHandle } from "./sse.js";
+import { SidePanel } from "./view.js";
+import { WatchDelay } from "./watch.js";
+import { connectSocket, type Frame, type WsSession } from "./ws.js";
+import {
+  codesOf,
+  decodeSession,
+  freeSeatOf,
+  streamIdFor,
+  streamIdFromLabel,
+  tableOf,
+  tableStreamId,
+  type Client,
+  type CommandOutcome,
+  type Projection,
+  type Seat,
+  type SessionInfo,
+  type SessionPayload,
+  type StreamEvent,
+} from "./types.js";
 
-  const promotion = new Promotion(input, display, board);
-  const mainUtil = new MainUtil(input, display, board, promotion);
-  const automation = new Automation(input, display, board, mainUtil, promotion);
+/** The one item this client stores: where to get back to, plus its proof. */
+interface Stored {
+  token: string;
+  tableId: string;
+  /** `watch` for a spectator: no token, the code in the address is the door. */
+  kind: "resume" | "watch";
+  /** The code this tab holds, kept so a takeover or an expiry is one press to undo. */
+  code: string | null;
+}
 
-  defaults.piece.subscribe((pieceData) => {
-    input.wire(pieceData.coords);
-    board.set(pieceData.coords, pieceData.type);
-  });
-  defaults.completed.subscribe(() => {
-    board.reorient(orientation);
-    board.state.itterate((wPiece) => {
-      let coords = Util.NumericToCoords(wPiece.nCoords);
-      display.setPiece(coords, wPiece.piece.type);
-    });
-    display.recolor(orientation);
-  });
+const STORE_KEY = "newchess";
 
-  input.handler.subscribe((coords) => {
-
-    let hit = board.hitTest(coords);
-    switch (hit) {
-      case HIT_RESULT.SELECT:
-        board.select(coords, true);
-        display.select(coords, true);
-        let selectedPiece = board.state.findOne(a => a.selected);
-        display.setSelectedText(selectedPiece.coords + " " + selectedPiece.type);
-        break;
-      case HIT_RESULT.DESELECT:
-        board.select(coords, false);
-        //board.interrupt(display);
-        display.select(coords, false);
-        display.setSelectedText("");
-        break;
-      case HIT_RESULT.MOVE:
-        mainUtil.move(
-          coords,
-          true
-        ).subscribe((rrom) => {
-          if (rrom.didMove) {
-            display.setSelectedText("");
-          }
-          if (rrom.canMove && !rrom.didMove) {
-            mainUtil.rf = true;
-          } else {
-            let piece = board.state.get(coords);
-            if (piece instanceof Pawn) {
-              piece.promotionTest(board);
-              if (piece.promotion) {
-                promotion.promote(
-                  piece.coords,
-                  piece.color,
-                  false
-                ).subscribe((code) => {
-                  if (code == 1) {
-                    mainUtil.rf = true;
-                  }
-                });
-              }
-            }
-          }
-        });
-        break;
+function loadStored(): Stored | null {
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(STORE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
     }
-  });
+    const s = parsed as Record<string, unknown>;
+    if (typeof s.token !== "string" || typeof s.tableId !== "string") {
+      return null;
+    }
+    return {
+      token: s.token,
+      tableId: s.tableId,
+      kind: s.kind === "watch" ? "watch" : "resume",
+      code: typeof s.code === "string" ? s.code : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
-  //defaults.roll();
-  // console.log(board.state.asOrientation(Matrix.Orientation.Top));
-  // console.log(board.state.asOrientation(Matrix.Orientation.Bottom));
-  // console.log(board.state.asOrientation(Matrix.Orientation.Left));
-  // console.log(board.state.asOrientation(Matrix.Orientation.Right));
+/** `table.expired` is the one push the server sends with a `tableId` in it. */
+function expiredFrame(frame: Frame): string | null {
+  if (frame.type !== "table.expired") {
+    return null;
+  }
+  const payload = (frame.payload ?? {}) as Record<string, unknown>;
+  return typeof payload.tableId === "string" ? payload.tableId : "";
+}
 
-  $("#btnReset").click(() => {
-    Util.wrReset().subscribe(() => { });
-  });
-  $("#btnAbout").click(() => {
-    window.location.href = "./about.php";
-  });
+class Page implements Client {
+  private readonly board: BoardView;
+  private readonly picker: PromotionPicker;
+  private readonly boardCtl: BoardController;
+  private readonly panel: SidePanel;
+  private readonly share: SharePanel;
+  private readonly history: HistoryPanel;
+  private readonly delay: WatchDelay;
+  private readonly door: Door;
 
-  $("#btnFullscreen").click(() => {
-    display.toggleFullscreen();
-  });
+  private belief: Projection | null = null;
+  private info: SessionInfo | null = null;
+  /** Highest seq applied per stream, which is what `hello {lastSeen}` resumes from. */
+  private lastSeen: Record<string, number> = {};
+  private socket: WsSession | null = null;
+  /** The game number the socket's handshake named, so a new game re-registers. */
+  private wsGame = -1;
+  private sse: StreamHandle[] = [];
+  private sseGame = -1;
+  private scrub = false;
+  /** Has this tab's resume code ever been copied? Drives the leave-the-tab nag. */
+  private resumeCopied = false;
+  private bot: Bot | null = null;
+  private botSocket: WsSession | null = null;
+  private refreshTimer: number | undefined = undefined;
+  private booted = false;
+  private doorHooks = {
+    onEnter: (result: DoorResult) => {
+      this.startSession(result);
+    },
+    onStatus: (message: string, kind: "error" | "info") => setDoorStatus(message, kind),
+  };
 
-  defaults.blank();
+  constructor() {
+    this.board = new BoardView("board", "boardLabels");
+    this.picker = new PromotionPicker("promotionPicker", "pickSquares");
+    this.panel = new SidePanel(this);
+    this.share = new SharePanel(this);
+    this.history = new HistoryPanel(this);
+    this.delay = new WatchDelay("delaySelect");
+    this.boardCtl = new BoardController(this, this.board, this.picker);
+    this.door = new Door(this.doorHooks);
+  }
 
-  var refresh = () => {
-    if (automation.automating && !mainUtil.rf) {
-      setTimeout(refresh, 1000);
+  // ------------------------------------------------------------- Client impl
+
+  projection(): Projection | null {
+    return this.belief;
+  }
+
+  session(): SessionInfo | null {
+    return this.info;
+  }
+
+  scrubbing(): boolean {
+    return this.scrub;
+  }
+
+  markCopied(): void {
+    this.resumeCopied = true;
+  }
+
+  followHead(): void {
+    this.scrub = false;
+    this.render();
+    // A scrub replaced the belief with a projection the server folded to a past
+    // seq, so coming back to live is not a repaint of what is already in hand: the
+    // head projection has to be re-read, or *Live* leaves the scrubbed board under
+    // a seq line that says head.
+    this.refreshAuthoritative();
+  }
+
+  note(message: string, kind: "error" | "info" = "info"): void {
+    const el = byId("noteLine");
+    if (!el) {
       return;
     }
-    Util.wrCurrent().subscribe((curStageId) => {
-      if (board.history[board.history.length - 1] != curStageId.data) {
-        mainUtil.GetBoard().subscribe(() => {
-          //itterate and test for promo
-          let promoting = false;
-          board.state.itterate((wPiece) => {
-            if (!promoting && wPiece.piece instanceof Pawn) {
-              // piece.promotionTest(self.board);
-              if (wPiece.piece.promotion) {
-                promoting = true;
-                promotion.pickCancel();
-                promotion.promote(
-                  wPiece.piece.coords,
-                  wPiece.piece.color,
-                  false
-                ).subscribe((code) => {
-                  // setTimeout(refresh, 1000);
-                });
-              }
-            }
-          });
-          setTimeout(refresh, 1000);
-          // if (!promoting) {
-          //   setTimeout(refresh, 1000);
-          // }
-        });
+    replaceText(el, message);
+    el.classList.toggle("error", kind === "error");
+    show("noteLine", message.length > 0);
+    if (kind === "error") {
+      // A refusal is worth reading, not worth wearing: it clears itself unless
+      // something newer has already replaced it.
+      window.setTimeout(() => {
+        if (el.textContent === message) {
+          show("noteLine", false);
+        }
+      }, 9000);
+    }
+  }
+
+  /**
+   * Adopt a projection some other module fetched itself (a scrub, an imported
+   * recording). A scrubbed projection carries no `codes` - the server's `viewAt`
+   * does not include them - so the codes this tab already holds are carried over:
+   * a code is a property of the session, not of the point in the log being shown.
+   */
+  applyProjection(p: Projection): void {
+    const carry = this.belief;
+    const next: Projection = { ...p };
+    if (next.codes === undefined && carry?.codes) {
+      next.codes = carry.codes;
+    }
+    this.belief = next;
+    this.render();
+  }
+
+  /**
+   * One command, over whichever transport is live, with a `cmdId` a retry reuses.
+   *
+   * The socket is preferred when it is open: no extra round trip and no second
+   * HTTP request. A socket that dies between the click and the answer is not a
+   * failure, it is the HTTP fallback's cue, and because the id travels on both
+   * paths the server's idempotency makes them indistinguishable in the log: a
+   * command that was committed before the socket died comes back with its
+   * original ack and `replayed`, not as a second event.
+   */
+  async command(type: string, fields: Record<string, unknown> = {}): Promise<CommandOutcome> {
+    const info = this.info;
+    if (!info) {
+      return { ok: false, code: "unknown_token", message: "this tab has no session at that table" };
+    }
+    const cmdId = newCmdId();
+    const socket = this.socket;
+    if (socket && socket.open) {
+      try {
+        const frame = await socket.request({ type, ...fields }, cmdId);
+        if (frame.ok === true) {
+          const projection = frame.projection as Projection | undefined;
+          if (projection) {
+            this.scrub = false;
+            this.belief = projection;
+            this.render();
+          }
+          if (frame.replayed === true) {
+            this.note("that was already applied - the answer was replayed, nothing new was written", "info");
+          }
+          return { ok: true, projection: projection ?? this.belief ?? {}, replayed: frame.replayed === true };
+        }
+        return {
+          ok: false,
+          code: typeof frame.code === "string" ? frame.code : "bad_command",
+          message: typeof frame.message === "string" ? frame.message : "the server refused that",
+        };
+      } catch {
+        // Fall through to HTTP with the same `cmdId`.
+      }
+    }
+    const res = await sendCmd(info.tableId, info.token, type, fields, cmdId);
+    if (res.ok !== true) {
+      return { ok: false, code: res.code, message: res.message };
+    }
+    const projection = res.projection as Projection;
+    this.scrub = false;
+    this.belief = projection;
+    this.render();
+    return { ok: true, projection, replayed: res.replayed === true };
+  }
+
+  // ---------------------------------------------------------------- rendering
+
+  private render(): void {
+    const p = this.belief;
+    if (!p) {
+      return;
+    }
+    this.boardCtl.render(p);
+    this.panel.render(p);
+    this.share.render(p);
+    const codes = codesOf(p);
+    const watch = codes.find((c) => c.kind === "watch")?.code ?? this.info?.watchCode ?? null;
+    if (this.info && this.info.watchCode !== watch) {
+      this.info = { ...this.info, watchCode: watch };
+    }
+    const gameNo = tableOf(p).gameNo;
+    this.history.setSource(watch, gameNo);
+    this.history.renderFrom(p);
+    this.paintShell(p, watch);
+    this.trackStreams(gameNo);
+  }
+
+  /**
+   * The screen furniture the panels do not own: which pane is up, the delay
+   * selector, the `auto` affordance, and the connection line's second half (the
+   * first half is the transports reporting their own state).
+   */
+  private paintShell(p: Projection, watchCode: string | null): void {
+    const watching = this.info === null || this.info.role === "watcher";
+    // A watcher's screen says so structurally, not only by which buttons are
+    // missing, so a spectator cannot mistake their tab for a seat.
+    document.body.classList.toggle("watching", watching);
+    show("watchControls", watching && watchCode !== null);
+    const held = this.delay.pending();
+    setText(
+      "delayLine",
+      held > 0 ? `held back ${this.delay.getSeconds()}s - ${held} event${held === 1 ? "" : "s"} waiting` : "",
+    );
+    const t = tableOf(p);
+    const openSeat = freeSeatOf(p);
+    const running = this.bot !== null;
+    const canAuto = openSeat !== null && t.seriesResult === null && watchCode !== null;
+    show("autoRow", running || canAuto || openSeat !== null);
+    show("btnAuto", running || canAuto);
+    const btn = byId("btnAuto");
+    if (btn) {
+      replaceText(btn, running ? "stop auto" : "seat the auto player");
+    }
+    const note = byId("botNote");
+    if (note) {
+      replaceText(note, this.bot ? this.bot.statusLine() : openSeat !== null && !running ? "no one is sitting in that chair" : "");
+    }
+  }
+
+  // ---------------------------------------------------------------- transports
+
+  /**
+   * A socket cannot change the streams it follows after its handshake, so when the
+   * table starts another game the only way to follow that game's move stream is a
+   * fresh handshake naming it. That is the whole reason `reopen` exists.
+   */
+  private trackStreams(gameNo: number): void {
+    const info = this.info;
+    if (!info) {
+      return;
+    }
+    if (info.role === "player") {
+      if (this.socket && gameNo !== this.wsGame) {
+        this.wsGame = gameNo;
+        this.socket.reopen();
+      }
+      return;
+    }
+    const watch = info.watchCode;
+    if (watch && this.sse.length > 0 && gameNo !== this.sseGame) {
+      this.openWatchStreams(watch);
+    }
+  }
+
+  /** The handshake: this identity, the streams it wants, and where it stopped reading. */
+  private firstFrame(): Frame {
+    const info = this.info;
+    if (!info) {
+      return { type: "ping" };
+    }
+    const streams = this.streamsWanted();
+    const lastSeen: Record<string, number> = {
+      [tableStreamId(info.tableId)]: this.lastSeen[tableStreamId(info.tableId)] ?? 0,
+    };
+    for (const gameNo of streams) {
+      const id = streamIdFor(info.tableId, gameNo);
+      lastSeen[id] = this.lastSeen[id] ?? 0;
+    }
+    return { type: "hello", token: info.token, tableId: info.tableId, streams, lastSeen };
+  }
+
+  private streamsWanted(): number[] {
+    const gameNo = this.belief ? tableOf(this.belief).gameNo : 0;
+    return gameNo > 0 ? [gameNo] : [];
+  }
+
+  private openSocket(): void {
+    this.wsGame = this.belief ? tableOf(this.belief).gameNo : 0;
+    this.socket = connectSocket(wsUrl(), () => this.firstFrame(), {
+      onFrame: (frame, kind) => {
+        if (kind === "session") {
+          const session = decodeSession(frame);
+          if (session) {
+            this.adoptSession(session, null, true);
+          }
+          return;
+        }
+        if (kind === "reply") {
+          // An ack nobody was waiting for (it arrived after a reconnect): its
+          // projection is still the freshest belief available.
+          const projection = frame.projection as Projection | undefined;
+          if (projection) {
+            this.belief = projection;
+            this.render();
+          }
+          return;
+        }
+        this.onPush(frame);
+      },
+      onStatus: (text) => setText("connectionLine", text),
+    });
+    // A heartbeat is not only presence: `ping` answers with the current head and
+    // its projection, so a quiet board still refreshes, and the gateway's read
+    // timeout stays off.
+    window.setInterval(() => {
+      if (this.socket?.open) {
+        this.socket.send({ type: "ping" });
+      }
+    }, 25_000);
+  }
+
+  private openWatchStreams(watchCode: string): void {
+    for (const handle of this.sse) {
+      handle.close();
+    }
+    this.sse = [];
+    this.sseGame = this.belief ? tableOf(this.belief).gameNo : 0;
+    this.sse.push(
+      openStream(streamUrl(watchCode, null), {
+        onEvent: (ev) => this.onWatchEvent(ev, "table"),
+        onSnapshot: (seq, projection) => this.onSnapshot(seq, projection),
+        onDropped: () => this.refreshAuthoritative(),
+        onStatus: (text) => setText("connectionLine", text),
+      }),
+    );
+    if (this.sseGame > 0) {
+      const gameNo = this.sseGame;
+      this.sse.push(
+        openStream(streamUrl(watchCode, gameNo), {
+          onEvent: (ev) => this.onWatchEvent(ev, `game:${gameNo}`),
+          onSnapshot: (seq, projection) => this.onSnapshot(seq, projection, gameNo),
+          onDropped: () => this.refreshAuthoritative(),
+          onStatus: () => {},
+        }),
+      );
+    }
+  }
+
+  // -------------------------------------------------------------- event intake
+
+  /**
+   * The SSE stream's terminal frame: the head, with the projection that matches
+   * it. It is authoritative, so it replaces whatever the folds had assembled.
+   */
+  private onSnapshot(seq: number, projection: Record<string, unknown>, gameNo?: number): void {
+    const p = projection as Projection;
+    const tableId = tableOf(p).tableId || this.info?.tableId || "";
+    const streamId = gameNo ? streamIdFor(tableId, gameNo) : tableStreamId(tableId);
+    this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, seq);
+    const carry = this.belief;
+    this.belief = { ...p, codes: p.codes ?? carry?.codes, seq: seq };
+    this.render();
+  }
+
+  private onWatchEvent(ev: StreamEvent, label: string): void {
+    const tableId = this.info?.tableId ?? "";
+    const streamId = streamIdFromLabel(tableId, ev.stream ?? label, this.sseGame);
+    // A watcher's screen is the one place the delay selector applies: an event
+    // arrives when the server committed it, and this tab decides when it is shown.
+    this.delay.schedule(() => this.applyEvent(ev, streamId), ev.seq);
+  }
+
+  private onPush(frame: Frame): void {
+    const type = typeof frame.type === "string" ? frame.type : "";
+    const payload = (frame.payload ?? {}) as Record<string, unknown>;
+    if (type === "session.taken") {
+      this.onTaken(payload);
+      return;
+    }
+    if (type === "stream.dropped") {
+      // The server stopped feeding this socket because it could not drain. The
+      // answer is the same as a reconnect's: re-register, and the handshake's
+      // `lastSeen` replays exactly what was missed.
+      this.note("this tab fell behind the log and re-registered", "info");
+      this.socket?.reopen();
+      return;
+    }
+    const expired = expiredFrame(frame);
+    if (expired !== null) {
+      if (expired === (this.info?.tableId ?? "") || expired === "") {
+        this.note("that table has expired - its log is gone", "error");
+        // Nothing left to come back to: the table is a tombstone, its token was
+        // killed with it, and a reload should open the door rather than replay a
+        // doomed `hello`.
+        this.forget();
+        this.closeTransports();
+      }
+      return;
+    }
+    const info = this.info;
+    if (!info) {
+      return;
+    }
+    const label = typeof frame.stream === "string" ? frame.stream : "table";
+    const gameNo = this.belief ? tableOf(this.belief).gameNo : 0;
+    const streamId = streamIdFromLabel(info.tableId, label, gameNo);
+    this.applyEvent(
+      {
+        seq: Number(frame.seq ?? 0),
+        ts: Number(frame.ts ?? 0),
+        actor: typeof frame.actor === "string" ? frame.actor : "",
+        type,
+        payload,
+        stream: label,
+      },
+      streamId,
+    );
+  }
+
+  /**
+   * Apply one committed event.
+   *
+   * A seq already applied is dropped (a resume's tail and a live push can overlap
+   * by exactly one), and the event is folded into the belief so the board is
+   * instant rather than one round trip late. What a fold cannot do is compose the
+   * server's sentences (`status`, the score, who is present) or supply
+   * `legalTargets`, so an authoritative projection is requested after the fold,
+   * coalesced because starting a game writes several events at once and one read
+   * answers all of them.
+   */
+  private applyEvent(ev: StreamEvent, streamId: string): void {
+    const seen = this.lastSeen[streamId] ?? 0;
+    if (ev.seq <= seen) {
+      return;
+    }
+    this.lastSeen[streamId] = ev.seq;
+    // The log is offered to the move list whatever the screen is doing; only the
+    // board follows the delay and the scrub.
+    this.history.noteEvent(ev);
+    if (this.belief) {
+      this.belief = streamId === tableStreamId(this.info?.tableId ?? "") ? this.foldTable(this.belief, ev) : foldEventInto(this.belief, ev);
+      if (!this.scrub) {
+        this.render();
+      }
+    }
+    this.refreshAuthoritative();
+  }
+
+  /**
+   * Fold a table-stream event. A fold needs a rule the payload does not state
+   * ("both seats are ready now"), so rather than invent it this keeps the belief
+   * and only records the facts the payload does name; the authoritative refresh
+   * then replaces the whole thing with what the server actually believes.
+   */
+  private foldTable(p: Projection, ev: StreamEvent): Projection {
+    switch (ev.type) {
+      case "table.created":
+      case "seat.claimed":
+      case "seat.left":
+      case "seat.ready":
+      case "presence.joined":
+      case "presence.left":
+      case "game.started":
+      case "game.ended":
+      case "intermission.started":
+      case "table.finished":
+      case "proposal.opened":
+      case "proposal.resolved":
+      case "code.rotated":
+      case "table.expired":
+        return p;
+      default:
+        return p;
+    }
+  }
+
+  /** Ask for the head, coalesced across a burst of events. */
+  private refreshAuthoritative(): void {
+    window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => {
+      this.refreshTimer = undefined;
+      void this.refreshNow();
+    }, 250);
+  }
+
+  private async refreshNow(): Promise<void> {
+    if (this.scrub) {
+      // A scrub is reading a past point on purpose; the head can wait for *live*.
+      return;
+    }
+    const info = this.info;
+    if (!info) {
+      return;
+    }
+    if (info.role === "player") {
+      const socket = this.socket;
+      if (!socket?.open) {
+        return;
+      }
+      try {
+        const frame = await socket.request({ type: "ping" }, newCmdId(), 12_000);
+        const projection = frame.projection as Projection | undefined;
+        if (projection && !this.scrub) {
+          const carry = this.belief;
+          this.belief = { ...projection, codes: projection.codes ?? carry?.codes };
+          this.render();
+        }
+      } catch {
+        // The socket is gone; its reconnect's session frame refreshes instead.
+      }
+      return;
+    }
+    const watch = info.watchCode;
+    const gameNo = this.belief ? tableOf(this.belief).gameNo : 0;
+    if (!watch || gameNo === 0) {
+      return;
+    }
+    // The seq to ask for is the game stream's own head, which this tab knows
+    // because it is following that stream; `min(seq, head)` on the server makes
+    // an off-by-one arrival harmless.
+    const at = Math.max(1, this.lastSeen[streamIdFor(info.tableId, gameNo)] ?? 1);
+    const res = await viewAt(watch, at, gameNo);
+    if (res.ok === true && res.projection && !this.scrub) {
+      const projection = res.projection as Projection;
+      const carry = this.belief;
+      this.belief = { ...projection, codes: projection.codes ?? carry?.codes };
+      this.render();
+    }
+  }
+
+  /**
+   * A `session.taken` frame: this tab stopped being the live session for its seat,
+   * because somebody else arrived with the same code, because the seat was
+   * vacated, or because the code was rotated. The first two come with a *Take
+   * back* affordance, because the seat can be reclaimed with the code this tab
+   * already holds; a rotation does not, because the code that would have taken it
+   * back is the very thing that was retired.
+   */
+  private onTaken(payload: Record<string, unknown>): void {
+    const seat = payload.seat === 0 || payload.seat === 1 ? (payload.seat as Seat) : null;
+    const seatName = seat === 0 ? "A" : seat === 1 ? "B" : "the";
+    const rotated = payload.rotated === true;
+    const left = payload.left === true;
+    const holdsCode = this.info?.code != null;
+    const line = byId("takeBackLine");
+    if (line) {
+      replaceText(
+        line,
+        rotated
+          ? "that code was rotated, so this tab's session is retired - a fresh link is needed"
+          : left
+            ? `seat ${seatName} was vacated${holdsCode ? " - press take back to sit down again" : ""}`
+            : `somebody else took seat ${seatName} with the same code${holdsCode ? " - press take back to take it back" : ""}`,
+      );
+    }
+    show("takeBackRow", true);
+    const btn = byId("btnTakeBack");
+    if (btn) {
+      show("btnTakeBack", !rotated && holdsCode);
+      btn.onclick = () => {
+        const code = this.info?.code;
+        if (!code) {
+          return;
+        }
+        show("takeBackRow", false);
+        void this.reEnter(code);
+      };
+    }
+  }
+
+  // ------------------------------------------------------------------ session
+
+  /**
+   * Adopt a session from any source: enter, create, hello, or a socket frame.
+   *
+   * Two things every entry does that no caller can be trusted to remember, both
+   * done here because this is the one place the four paths meet.
+   *
+   * (1) The token in this payload is a NEW proof. The server mints a fresh token
+   *     per entry and a player entry kills that seat's older session rows, so an
+   *     `enter`'s token is already dead once a `hello` has answered - which is why
+   *     a socket handshake uses the newest one and why the newest one must
+   *     overwrite `sessionStorage` right here. A tab that stored the first token
+   *     and lived on the socket's would reload into a 401 for a proof the server
+   *     threw away.
+   *
+   * (2) A resume code is re-read, not remembered. Only a claim reveals a code, so
+   *     `hello` answers with `code: null`, and a rotation retires the code this tab
+   *     has been carrying. `projection.codes` is the server's own list of the codes
+   *     this principal may see, so it is where a resumed tab finds its current one.
+   *
+   * `fromOwnSocket` says which transport the payload arrived on, and it is what
+   * keeps this from looping: since every entry mints a token, a session frame from
+   * the socket this tab already holds must not read as "a different session, so
+   * open another socket". It is the same session, with newer proof.
+   */
+  private adoptSession(session: SessionPayload, heldCode: string | null, fromOwnSocket = false): void {
+    const watch = codesOf(session.projection).find((c) => c.kind === "watch")?.code ?? null;
+    const seat = session.seat;
+    const mine = session.role === "player" && seat !== null
+      ? codesOf(session.projection).find((c) => c.kind === "resume" && c.seat === seat)?.code ?? null
+      : null;
+    const held = session.code ?? heldCode ?? mine;
+    this.info = {
+      token: session.token,
+      tableId: session.tableId,
+      role: session.role,
+      seat: session.seat,
+      code: held,
+      watchCode: watch,
+    };
+    // The tail rows are offered to the move list, not folded into the belief: the
+    // projection this session carries is already the head those rows produced.
+    for (const [streamId, tail] of Object.entries(session.tails)) {
+      this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, tail.seq);
+      for (const ev of tail.events) {
+        this.history.noteEvent({ ...ev, stream: ev.stream ?? (streamId.startsWith("t:") ? "table" : undefined) });
+      }
+    }
+    this.belief = session.projection;
+    this.scrub = false;
+    if (session.role === "player") {
+      for (const handle of this.sse) {
+        handle.close();
+      }
+      this.sse = [];
+      // A session frame from the socket in hand needs a new socket only if the
+      // stream list changed, i.e. a game has started since it registered.
+      if (fromOwnSocket && this.socket) {
+        this.trackStreams(tableOf(session.projection).gameNo);
       } else {
-        setTimeout(refresh, 1000);
+        if (this.socket) {
+          this.socket.close();
+        }
+        this.openSocket();
+      }
+    } else if (watch) {
+      if (this.socket) {
+        this.socket.close();
+        this.socket = null;
+      }
+      this.openWatchStreams(watch);
+    }
+    this.persist(
+      session.token,
+      session.tableId,
+      session.role === "player" ? "resume" : "watch",
+      session.role === "player" ? held : watch,
+    );
+    this.render();
+    if (session.role === "player" && held && !this.resumeCopied) {
+      this.note("copy your resume code now - it is the only way back into this seat", "info");
+    }
+  }
+
+  private startSession(result: DoorResult): void {
+    const session = decodeSession(result.session);
+    if (!session) {
+      setDoorStatus("the server answered with something that is not a session", "error");
+      return;
+    }
+    setDoorStatus("", "info");
+    // `adoptSession` stores the token and the code it just read out of the
+    // projection; nothing here needs to store them a second time.
+    show("doorPane", false);
+    show("appPane", true);
+    this.adoptSession(session, result.code);
+  }
+
+  /**
+   * Store the session, and nothing else. One key, one value: the token (the
+   * proof), the tableId (an address, not a credential), and the code this
+   * principal holds - which is kept so a reload or a takeover can be answered
+   * without asking the user to find the paste again.
+   */
+  private persist(token: string, tableId: string, kind: "resume" | "watch", code: string | null): void {
+    const item: Stored = { token, tableId, kind, code };
+    try {
+      sessionStorage.setItem(STORE_KEY, JSON.stringify(item));
+    } catch {
+      this.note("this browser will not store the session, so a reload will ask for the code again", "info");
+    }
+  }
+
+  private forget(): void {
+    try {
+      sessionStorage.removeItem(STORE_KEY);
+    } catch {
+      // Nothing to forget.
+    }
+  }
+
+  private closeTransports(): void {
+    if (this.socket) {
+      this.socket.close();
+      this.socket = null;
+    }
+    for (const handle of this.sse) {
+      handle.close();
+    }
+    this.sse = [];
+  }
+
+  /** Re-enter with a code this tab already holds: the *Take back* path. */
+  private async reEnter(code: string): Promise<void> {
+    const res = await enterCode(code);
+    const session = decodeSession(res);
+    if (!session) {
+      this.note(
+        typeof res === "object" && "message" in res
+          ? String((res as { message?: string }).message ?? "that code no longer opens the seat")
+          : "that code no longer opens the seat",
+        "error",
+      );
+      return;
+    }
+    // `adoptSession` stores the fresh proof this `enter` answered with.
+    this.adoptSession(session, code);
+    this.note("you are back in the seat", "info");
+  }
+
+  // -------------------------------------------------------------------- boot
+
+  boot(): void {
+    if (this.booted) {
+      return;
+    }
+    this.booted = true;
+    void this.fillGames();
+    window.addEventListener("beforeunload", (ev: BeforeUnloadEvent) => {
+      // In-memory only, on purpose: the nag is about *this* tab's unsaved code. A
+      // browser that persisted the flag would keep nagging about a code the user
+      // copied an hour ago.
+      const info = this.info;
+      if (info && info.role === "player" && info.code && !this.resumeCopied) {
+        ev.preventDefault();
+        ev.returnValue = "";
       }
     });
-  };
-  setTimeout(refresh, 50);
-  $("#btnAuto").click(() => {
-    automation.automating = true;
-    setTimeout(automation.automate, 100);
-  });
-  $("#btnDev1").click(() => {
-    promotion.pick(
-      "white",
-      false
-    ).subscribe((pickResult) => {
-      if (pickResult.code == 2) {
-        console.log("pick cancelled");
-      } else if (pickResult.code == 0) {
-        console.log("you picked a " + pickResult.type);
+    const watchMatch = /^\/w\/([^/]+)$/.exec(location.pathname);
+    if (watchMatch) {
+      this.bootWatchPath(watchMatch[1]);
+      return;
+    }
+    const fragment = /[#&]code=([^&]+)/.exec(location.hash || "");
+    if (fragment) {
+      this.bootFragment(fragment[1]);
+      return;
+    }
+    const stored = loadStored();
+    if (stored) {
+      void this.bootStored(stored);
+      return;
+    }
+    show("doorPane", true);
+    show("appPane", false);
+    this.door.show("door");
+  }
+
+  /** The watch door: no enter, no token, nothing stored, an SSE stream. */
+  private bootWatchPath(raw: string): void {
+    const canon = normCode(raw);
+    if (isWatchCode(canon)) {
+      show("doorPane", false);
+      show("appPane", true);
+      this.info = { token: "", tableId: "", role: "watcher", seat: null, code: null, watchCode: canon };
+      setText("connectionLine", "listening");
+      this.openWatchStreams(canon);
+      return;
+    }
+    // Only a watch code may appear in a URL, so a longer code that arrived in a
+    // path is somebody's paste that missed the box. The door is where that gets
+    // said, with the paste still in hand.
+    show("doorPane", true);
+    show("appPane", false);
+    this.door.show("door");
+    this.door.setCode(raw);
+    const explained = explainCode(raw);
+    setDoorStatus(
+      explained
+        ? `${explained.message} - and only a 7-character watch link belongs in an address, so paste it here`
+        : "only a watch link belongs in an address - paste this code into the box instead",
+      "error",
+    );
+  }
+
+  /** A fragment link: strip the fragment first, then preview, then let them press. */
+  private bootFragment(raw: string): void {
+    const decoded = decodeAnyCode(raw);
+    const code = decoded.ok === true ? decoded.canon : normCode(raw);
+    history.replaceState(null, "", location.pathname + location.search);
+    show("doorPane", true);
+    show("appPane", false);
+    this.door.show("door");
+    this.door.setCode(code);
+    const explained = explainCode(code);
+    if (explained) {
+      setDoorStatus(explained.message, "error");
+      return;
+    }
+    // A link is a promise, not a claim: the preview is shown and the verb is left
+    // to the player, because an invite into an empty seat needs a name and this
+    // file is not entitled to invent one.
+    void this.door.previewThenWait(this.doorHooks);
+  }
+
+  /**
+   * The resume path: a token proves the session, so `hello` first. A token that no
+   * longer works (idle-expired, or killed by a rotation) is not a dead end - the
+   * door comes back with the code this tab holds still filled in, and coming back
+   * is one press.
+   */
+  private async bootStored(stored: Stored): Promise<void> {
+    show("doorPane", false);
+    show("appPane", true);
+    this.resumeCopied = true;
+    if (stored.kind === "watch" && stored.code) {
+      this.info = { token: "", tableId: stored.tableId, role: "watcher", seat: null, code: null, watchCode: stored.code };
+      setText("connectionLine", "listening");
+      this.openWatchStreams(stored.code);
+      return;
+    }
+    // No token means the last attempt already learned this one is dead. The code
+    // is still in hand, so go straight back to the door instead of asking twice.
+    if (stored.token === "") {
+      this.backToDoor(stored.code, "that session has ended");
+      return;
+    }
+    this.info = {
+      token: stored.token,
+      tableId: stored.tableId,
+      role: "player",
+      seat: null,
+      code: stored.code,
+      watchCode: null,
+    };
+    const res = await hello(stored.tableId, stored.token, {});
+    const session = decodeSession(res);
+    if (session) {
+      this.adoptSession(session, stored.code);
+      return;
+    }
+    const why = "message" in res ? String(res.message ?? "that session has expired") : "that session has expired";
+    const code = "code" in res ? String(res.code) : "";
+    if (code === "unknown_token" || code === "expired_token" || code === "expired") {
+      // Drop the proof, keep the credential. The code is what takes the seat back;
+      // the token only ever proved this tab already had it, and the next `enter`
+      // mints a new one, so nothing is lost but the shortcut - which is why the
+      // stored item is rewritten rather than removed.
+      this.persist("", stored.tableId, "resume", stored.code);
+      this.backToDoor(stored.code, why);
+      return;
+    }
+    this.backToDoor(stored.code, "message" in res ? String(res.message ?? "that table could not be reached") : "that table could not be reached");
+  }
+
+  /** The door again, with the code this tab holds still filled into the box. */
+  private backToDoor(code: string | null, message: string): void {
+    this.closeTransports();
+    this.info = null;
+    this.belief = null;
+    show("appPane", false);
+    show("doorPane", true);
+    this.door.show("door");
+    if (code) {
+      this.door.setCode(code);
+    }
+    setDoorStatus(
+      code
+        ? `${message} - your code is filled in below, press sit down to come back`
+        : `${message}, and this tab no longer holds a code for that table`,
+      "error",
+    );
+  }
+
+  /**
+   * *New table*'s game/variant selects, filled from the server's own registry. A
+   * failed read leaves the options the page ships with, because the page must be
+   * usable before this answer arrives and nothing here is worth blocking on.
+   */
+  private async fillGames(): Promise<void> {
+    const res = await fetchGames();
+    if (isApiError(res) || !Array.isArray(res.games)) {
+      return;
+    }
+    fillVariants(res.games as { id: string; variants: Record<string, string> }[]);
+  }
+
+  // ------------------------------------------------------------------ the bot
+
+  /**
+   * The `auto` button. The bot claims the empty chair with the invite code, which
+   * is what a human arriving from a share link uses too, and then plays only the
+   * targets the server listed for its own seat - so it is the server's legality
+   * that makes its moves legal, and two browsers with one bot each is a real game.
+   *
+   * The bot needs no rules of its own and no projection of the human's: it opens
+   * its own socket, gets its own session, and its seat's targets arrive in the
+   * projection its own `ping` answers with.
+   */
+  async toggleAuto(): Promise<void> {
+    const running = this.bot;
+    if (running) {
+      running.stop();
+      this.bot = null;
+      if (this.botSocket) {
+        this.botSocket.close();
+        this.botSocket = null;
       }
+      this.render();
+      return;
+    }
+    const p = this.belief;
+    if (!p) {
+      return;
+    }
+    const open = freeSeatOf(p);
+    if (open === null) {
+      this.note("both seats are taken, so there is nothing for auto to claim", "info");
+      return;
+    }
+    if (tableOf(p).seriesResult !== null) {
+      this.note("the series is over", "info");
+      return;
+    }
+    // `projection.codes` carries the invite for every seat except the one it
+    // opens, so a seated player can read the link they are meant to paste - and a
+    // tab that is not holding it (a watcher, or a second device) cannot seat one.
+    const invite = codesOf(p).find((c) => c.kind === "invite" || c.kind === "join");
+    if (!invite) {
+      this.note("this tab is not holding the invite code, so it cannot seat a bot", "error");
+      return;
+    }
+    const nameInput = byId("inpBotName");
+    const name = nameInput instanceof HTMLInputElement && nameInput.value.trim() ? nameInput.value.trim() : "Auto";
+    const seedInput = byId("inpSeed");
+    const seed = seedInput instanceof HTMLInputElement ? seedFrom(seedInput.value) : Math.floor(Math.random() * 4294967296);
+    if (seedInput instanceof HTMLInputElement && !seedInput.value) {
+      seedInput.value = String(seed >>> 0);
+    }
+    const bot = new Bot({
+      code: invite.code,
+      name,
+      seed,
+      onNote: (message, kind) => this.note(message, kind),
+      onStatus: () => this.paintShell(p, this.info?.watchCode ?? null),
+      transport: {
+        // The bot rides the same socket helper the table client uses, and the
+        // helper builds the handshake per attempt - which is what makes the bot's
+        // reconnect a `hello` rather than a second claim of its own invite.
+        open: (handshake, onFrame, onStatus) => {
+          const socket = connectSocket(wsUrl(), handshake, { onFrame, onStatus });
+          this.botSocket = socket;
+          return {
+            send: (frame: Frame) => socket.send(frame),
+            reopen: () => socket.reopen(),
+            close: () => {
+              socket.close();
+              this.botSocket = null;
+            },
+          };
+        },
+      },
     });
-  });
+    this.bot = bot;
+    bot.start();
+    this.render();
+  }
+}
+
+/** A reproducible seed from a text box: the same seed, the same games. */
+function seedFrom(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return Math.floor(Math.random() * 4294967296);
+  }
+  const asNumber = Number(trimmed);
+  if (Number.isInteger(asNumber) && asNumber >= 0 && asNumber <= 4294967295) {
+    return asNumber >>> 0;
+  }
+  let h = 2166136261;
+  for (const ch of trimmed) {
+    h ^= ch.codePointAt(0) ?? 0;
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+const page = new Page();
+page.boot();
+
+/** The page's own affordances, as opposed to the ones the panels wire. */
+function on(id: string, fn: () => void): void {
+  const el = byId(id);
+  if (el) {
+    el.addEventListener("click", fn);
+  }
+}
+
+on("btnAuto", () => {
+  void page.toggleAuto();
 });

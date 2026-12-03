@@ -1,0 +1,426 @@
+// The shared wire shapes, plus the small accessors that get from a `Projection`
+// to them.
+//
+// The shapes are transcribed from the server (`src/chess/module.ts` `view`,
+// `src/actors.ts` `projection`, `Preview`, `Session`) rather than invented, and
+// `unknown` is deliberate at the edges: the projection is a flat object the
+// server builds field by field, so a field this file does not list is still in
+// the payload, and pretending otherwise would be the client guessing at the
+// protocol. The accessors at the bottom are the only place that guesswork is
+// allowed to happen, which is why every panel uses them instead of reading
+// `projection.table` directly.
+
+export type Seat = 0 | 1;
+export type SeatOrNone = Seat | null;
+export type Role = "player" | "watcher";
+export type Side = "white" | "black";
+
+/** One entry of `projection.legalTargets`: the move a click may send. */
+export interface LegalTarget {
+  from: string;
+  to: string;
+  san: string;
+  captures: boolean;
+  ep: boolean;
+  castle: boolean;
+  promotes: boolean;
+}
+
+/** `projection.proposals`: the game module's own offers (a draw offer). */
+export interface GameProposal {
+  proposalId: string;
+  kind: string;
+  bySeat: Seat;
+  byColor: Side;
+  openedAt: number;
+  lapsesAt: number;
+  mine: boolean;
+}
+
+/** `table.offer`: the one series-level offer, or null. */
+export interface TableOffer {
+  id: string;
+  kind: string;
+  bySeat: Seat;
+  openedAt: number;
+  mine: boolean;
+}
+
+/** `projection.result` and `table.seriesResult`. */
+export interface SeriesResult {
+  reason: string;
+  winnerSeat: SeatOrNone;
+  detail?: Record<string, unknown> | null;
+}
+
+/** A finished game on the scorecard. */
+export interface FinishedGame {
+  gameNo: number;
+  reason: string;
+  winnerSeat: SeatOrNone;
+}
+
+/** The table half of the projection. */
+export interface TableInfo {
+  tableId: string;
+  name: string;
+  game: string;
+  variant: string;
+  status: string;
+  format: string;
+  seriesLen: number;
+  sides: string;
+  clocks: { wMs: number; bMs: number } | null;
+  gameNo: number;
+  games: FinishedGame[];
+  wins: { 0: number; 1: number };
+  seriesResult: SeriesResult | null;
+  intermission: boolean;
+  offer: TableOffer | null;
+  seatNames: (string | null)[];
+  seatReady: boolean[];
+  seatPresent: boolean[];
+  steppedAway: boolean[];
+  absentSince: (number | null)[];
+  abandonAfterMs: number;
+  expiresAt: number;
+  expiresInDays: number;
+  serverTime: number;
+  headline: string;
+}
+
+/** One code the server let this principal see, already filtered server-side. */
+export interface CodeEntry {
+  kind: string;
+  code: string;
+  grouped: string;
+  seat: SeatOrNone;
+}
+
+/**
+ * The projection. The game half sits at the top level because that is what the
+ * server's `view()` emits; `table` and `codes` are added by the actor. `rotated`
+ * appears only on a `rotateCode` ack.
+ */
+export interface Projection {
+  game?: string;
+  variant?: string;
+  ply?: number;
+  turn?: Side;
+  board?: Record<string, string>;
+  castling?: string;
+  epTarget?: string | null;
+  halfmove?: number;
+  fullmove?: number;
+  check?: boolean;
+  legalTargets?: LegalTarget[];
+  clocks?: { w: number; b: number } | null;
+  clockAtMs?: number;
+  seatColor?: { 0: Side; 1: Side };
+  mySeat?: SeatOrNone;
+  myColor?: Side | null;
+  status?: string;
+  proposals?: GameProposal[];
+  result?: SeriesResult | null;
+  lastMove?: { from: string; to: string; san: string; ply: number } | null;
+  seq?: number;
+  myRole?: Role;
+  table?: TableInfo;
+  codes?: CodeEntry[];
+  rotated?: { kind: string; code: string; grouped: string };
+}
+
+/** The `resolve` preview. */
+export interface Preview {
+  kind: string;
+  tableId: string;
+  name: string;
+  status: string;
+  game: string;
+  variant: string;
+  format: string;
+  seriesLen: number;
+  sides: string;
+  clocks: { wMs: number; bMs: number } | null;
+  seat: SeatOrNone;
+  seatNames: (string | null)[];
+  myRole: Role;
+  expiresInDays: number;
+  headline: string;
+}
+
+/** One row of an event stream, as SSE or a WS push delivers it. */
+export interface StreamEvent {
+  seq: number;
+  ts: number;
+  actor: string;
+  type: string;
+  payload: Record<string, unknown>;
+  /** Which stream the row came from (`"table"` or `"game:<n>"`), when named. */
+  stream?: string;
+}
+
+/** Where this tab stands: a session, and the code it holds for sharing. */
+export interface SessionInfo {
+  token: string;
+  tableId: string;
+  role: Role;
+  seat: SeatOrNone;
+  /** The code this principal may bookmark (a resume code for a seated player). */
+  code: string | null;
+  /** The watch code, from `projection.codes`, which every principal is shown. */
+  watchCode: string | null;
+}
+
+/** One command's answer, in the form every panel needs to branch on. */
+export type CommandOutcome =
+  | { ok: true; projection: Projection; replayed?: boolean }
+  | { ok: false; code: string; message: string };
+
+/**
+ * The one interface a panel uses to talk to the page.
+ *
+ * Keeping it here rather than importing `main.ts` into every module is what lets
+ * `door.ts`, `board.ts`, `share.ts`, `history.ts`, `watch.ts` and `bot.ts` be
+ * built against the same contract, and it keeps the dependency one way:
+ * `main.ts` implements this and nothing implements `main.ts`.
+ *
+ * `applyProjection` is how a panel says "render this" after fetching one itself
+ * (a scrub, a rotate ack); `scrubbing` is how the board knows a click must not
+ * become a move while a replay is on screen; `markCopied` is how the share panel
+ * reports that the resume code is safely in the clipboard.
+ */
+export interface Client {
+  projection(): Projection | null;
+  session(): SessionInfo | null;
+  command(type: string, fields?: Record<string, unknown>): Promise<CommandOutcome>;
+  applyProjection(p: Projection): void;
+  note(message: string, kind?: "error" | "info"): void;
+  /** True while a panel renders a past point instead of the head. */
+  scrubbing(): boolean;
+  markCopied(): void;
+  /** Live head again after a scrub. */
+  followHead(): void;
+}
+
+// --------------------------------------------------------------- accessors
+//
+// A projection arrives as JSON, so every read is a narrowing read. These are the
+// only places that do that narrowing, so a panel's code says what the protocol
+// says and a field the server renamed shows up here, once.
+
+/** `p.table`, with the one default a lobby-only table needs. */
+export function tableOf(p: Projection): TableInfo {
+  const t = p.table;
+  if (t && typeof t === "object") {
+    return t;
+  }
+  return {
+    tableId: "",
+    name: "Table",
+    game: "chess",
+    variant: "standard",
+    status: "lobby",
+    format: "single",
+    seriesLen: 1,
+    sides: "alternate",
+    clocks: null,
+    gameNo: 0,
+    games: [],
+    wins: { 0: 0, 1: 0 },
+    seriesResult: null,
+    intermission: false,
+    offer: null,
+    seatNames: [null, null],
+    seatReady: [false, false],
+    seatPresent: [false, false],
+    steppedAway: [false, false],
+    absentSince: [null, null],
+    abandonAfterMs: 7 * 86_400_000,
+    expiresAt: 0,
+    expiresInDays: 0,
+    serverTime: Date.now(),
+    headline: "Table",
+  };
+}
+
+export function boardOf(p: Projection): Record<string, string> {
+  return typeof p.board === "object" && p.board !== null ? p.board : {};
+}
+
+export function targetsOf(p: Projection): LegalTarget[] {
+  return Array.isArray(p.legalTargets) ? p.legalTargets : [];
+}
+
+export function codesOf(p: Projection): CodeEntry[] {
+  return Array.isArray(p.codes) ? p.codes : [];
+}
+
+export function seatOf(p: Projection): SeatOrNone {
+  return p.mySeat === 0 || p.mySeat === 1 ? p.mySeat : null;
+}
+
+export function isSeated(p: Projection): boolean {
+  return seatOf(p) !== null && p.myRole === "player";
+}
+
+/** The seat that has no name yet, or null when both chairs are taken. */
+export function freeSeatOf(p: Projection): SeatOrNone {
+  const names = tableOf(p).seatNames;
+  return names[0] === null ? 0 : names[1] === null ? 1 : null;
+}
+
+/** The clock still running, in ms left, or null when no clock is running. */
+export function runningClock(
+  p: Projection,
+  nowMs: number,
+): { side: Side; ms: number; w: number; b: number } | null {
+  const clocks = p.clocks;
+  const at = Number(p.clockAtMs) || 0;
+  const turn = p.turn;
+  if (!clocks || !at || !turn || p.result) {
+    return null;
+  }
+  const elapsed = Math.max(0, nowMs - at);
+  const w = clocks.w - (turn === "white" ? elapsed : 0);
+  const b = clocks.b - (turn === "black" ? elapsed : 0);
+  return { side: turn, ms: Math.max(0, turn === "white" ? w : b), w: Math.max(0, w), b: Math.max(0, b) };
+}
+
+/** The colour a seat is playing in the current game, or null. */
+export function colorOfSeat(p: Projection, seat: Seat): Side | null {
+  const map = p.seatColor;
+  if (!map || typeof map !== "object") {
+    return null;
+  }
+  const c = (map as Record<string, unknown>)[String(seat)];
+  return c === "white" || c === "black" ? c : null;
+}
+
+/** The square holding the side to move's king, for the check highlight. */
+export function checkedKingSquare(p: Projection): string | null {
+  if (p.check !== true || !p.turn) {
+    return null;
+  }
+  const board = boardOf(p);
+  const wire = `king-${p.turn}`;
+  for (const name of Object.keys(board)) {
+    if (board[name] === wire) {
+      return name;
+    }
+  }
+  return null;
+}
+
+/** The stream a table's own log is called, in the server's spelling. */
+export function tableStreamId(tableId: string): string {
+  return `t:${tableId}`;
+}
+
+/** One game's log. `null` gameNo means the table stream. */
+export function streamIdFor(tableId: string, gameNo: number | null): string {
+  return gameNo && gameNo > 0 ? `g:${tableId}-${gameNo}` : tableStreamId(tableId);
+}
+
+/** A stream's id, from the `"table"` / `"game:<n>"` label a frame carries. */
+export function streamIdFromLabel(tableId: string, label: string | undefined, fallbackGameNo: number): string {
+  if (label === "table" || label === undefined) {
+    return tableStreamId(tableId);
+  }
+  const n = Number(label.replace("game:", ""));
+  return streamIdFor(tableId, Number.isFinite(n) && n > 0 ? n : fallbackGameNo);
+}
+
+/**
+ * What an `enter`/`hello`/`create` response carries. The server spreads the
+ * session object into the response body, so these fields sit beside `ok`.
+ */
+export interface SessionPayload {
+  token: string;
+  role: Role;
+  seat: SeatOrNone;
+  tableId: string;
+  generation: number;
+  /** The table stream's head + 1: where this principal's next event lands. */
+  seq: number;
+  projection: Projection;
+  /** The code this principal may now bookmark (null when they hold none). */
+  code: string | null;
+  groupedCode: string | null;
+  /** Catch-up per stream followed. */
+  tails: Record<string, { seq: number; events: StreamEvent[] }>;
+  /** The table stream's tail, which is also `tails[t:<id>].events`. */
+  replay: StreamEvent[];
+}
+
+function num(v: unknown, dflt: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : dflt;
+}
+
+function evList(v: unknown): StreamEvent[] {
+  if (!Array.isArray(v)) {
+    return [];
+  }
+  const out: StreamEvent[] = [];
+  for (const raw of v) {
+    if (raw === null || typeof raw !== "object") {
+      continue;
+    }
+    const e = raw as Record<string, unknown>;
+    out.push({
+      seq: num(e.seq, 0),
+      ts: num(e.ts, 0),
+      actor: typeof e.actor === "string" ? e.actor : "",
+      type: typeof e.type === "string" ? e.type : "",
+      payload: (e.payload ?? {}) as Record<string, unknown>,
+      stream: typeof e.stream === "string" ? e.stream : undefined,
+    });
+  }
+  return out;
+}
+
+/**
+ * Read a session response, or null when it is not one (a refusal, a ping, an ack).
+ *
+ * `unknown` on purpose: every entry point - `enter`, `hello`, `create`, a WS
+ * `session` frame - answers with a JSON object whose shape this function decides,
+ * and callers include a refusal, which is why the return type is nullable rather
+ * than the input type being a promise about shape.
+ */
+export function decodeSession(res: unknown): SessionPayload | null {
+  if (res === null || typeof res !== "object" || Array.isArray(res)) {
+    return null;
+  }
+  const obj = res as Record<string, unknown>;
+  if (typeof obj.token !== "string" || typeof obj.tableId !== "string") {
+    return null;
+  }
+  const tails: SessionPayload["tails"] = {};
+  const rawTails = obj.tails;
+  if (rawTails && typeof rawTails === "object") {
+    for (const [streamId, value] of Object.entries(rawTails as Record<string, unknown>)) {
+      if (value === null || typeof value !== "object") {
+        continue;
+      }
+      const tail = value as Record<string, unknown>;
+      tails[streamId] = { seq: num(tail.seq, 0), events: evList(tail.events) };
+    }
+  }
+  const replay = evList(obj.replay);
+  const tableTail = tails[tableStreamId(obj.tableId)]?.events;
+  return {
+    token: obj.token,
+    role: obj.role === "player" ? "player" : "watcher",
+    seat: obj.seat === 0 || obj.seat === 1 ? obj.seat : null,
+    tableId: obj.tableId,
+    generation: num(obj.generation, 1),
+    seq: num(obj.seq, 1),
+    projection: (obj.projection ?? {}) as Projection,
+    code: typeof obj.code === "string" ? obj.code : null,
+    groupedCode: typeof obj.groupedCode === "string" ? obj.groupedCode : null,
+    tails,
+    replay: replay.length > 0 ? replay : (tableTail ?? []),
+  };
+}
+

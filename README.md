@@ -1,109 +1,415 @@
 # newchess
 
-A browser chess game where **the browser owns every rule** and the server is a dumb,
-append-only versioned board store. Clients poll once a second for the board's current
-version id; a move that quotes a stale id is refused with `409`, so two tabs resolve the
-same way optimistic concurrency resolves it. This repository is `webchess2`'s client,
-unchanged, on a Node + Express + **Prisma/SQLite** server instead of the original PHP +
-MySQL, packaged as one container with its own WireGuard tunnel.
+A chess server where **the server owns the rules** and **the code is the
+identity**. There are no accounts, no cookies and almost no client storage: a
+table is opened by a code, every command is validated by the server's rules
+engine, and every board a browser shows is a projection the server folded out of
+an append-only event log. A one-off game is a series of length 1, so "game" and
+"match" are one object with one code path.
 
-## API
+- A **Table** has two seats, a series format (`single`, `bestOf`, `playN`), a
+  sides rule (`alternate`, `random`, `fixed`), optional clocks, and the codes
+  that open it.
+- Codes carry capability and nothing else. `watch` (7 characters) is the public
+  door; `invite` (9) sits one person down and dies on the claim; `resume` and
+  `organizer` (13) are what you keep. Format, storage and guess odds:
+  `docs/protocol.md`.
+- Client storage is the session token in `sessionStorage`, plus a per-tab
+  watcher delay. No cookies, no `localStorage`, no IndexedDB, no service
+  worker, no analytics ID.
+- A session token proves possession only. It never names a code, so no
+  credential travels in a URL again; the one code that does appear in a path is
+  the watch code, because that one is meant to be shared.
+- A second game is a directory, not a code path. `src/games/index.ts` holds the
+  registry and the module contract (`init`, `apply`, `view`, `result`, plus
+  `tick` for clocks and `fold` for snapshot hydration); `src/chess/` is the only
+  module today. The platform knows seats `0` and `1`, never colours.
 
-Everything is one endpoint: `GET|POST ./listener.php?op=…`. `Cache-Control: no-cache` is on
-every response. Empty bodies are truly empty.
+## Transports
 
-|op|method|success|failure|
-|---|---|---|---|
-|`current`|GET|`200`, body = the newest stage id as **bare text** (no quotes)|empty board table ⇒ `200` empty; DB error ⇒ `500` empty|
-|`reset`|GET|`204` empty; appends the start position under a fresh id|DB error ⇒ `500` empty|
-|`upload`|POST|`200` empty after validating the posted board. **Writes nothing.**|unparsable / invalid / oversized ⇒ `400` empty|
-|`move`|GET|`204` empty after appending a board row and a detail row|bad params ⇒ `400`; stale `fromStageId` ⇒ `409`; empty board table ⇒ `503`|
-|`board`|GET|`200`, body = `{stageId, board, detail}` JSON|empty board table ⇒ `503`|
-|anything else (or no `op`)|—|`200` with an empty body (the PHP switch fell through too)|—|
+One Express app and one WebSocket server sharing it. The retired
+`listener.php?op=...` contract is gone: an unknown path is a `404`, not a `200`
+with an empty body.
 
-`move`'s query: `to`, `type`, `from`, `from2`, `fromStageId`, `toStageId`, `ranks`.
-`GET /about.php` serves the credits page, `GET /health` answers `ok`, and `/`, `/index.js`,
-`/css/style.css`, `/img/*.png`, `/favicon.ico` and `/index.js.LICENSE.txt` are static.
-Static files are mounted **last**, which is why an unknown path is a `404` while an unknown
-`op` is a `200`.
+|route|credential|200 body|
+|---|---|---|
+|`POST /api/create`|none|a session: token, seat, projection (four codes)|
+|`POST /api/resolve`|code in the body|`{preview}`, no claim, no side effect|
+|`POST /api/enter`|code in the body|a session; an invite claim mints a Resume|
+|`POST /api/cmd/<tableId>`|token in a header|`{ok, seq, events, projection}`|
+|`POST /api/hello`|bearer token or body|a session, then a tail per stream|
+|`GET /api/health`|none|`{ok, version, actors}`|
+|`GET /api/version`|none|`{ok, version, games}`|
+|`GET /w/<watch>`|code in the path|the HTML door, with an `og:title` unfurl|
+|`GET /w/<watch>/events`|code in the path|the log range `?from&to`, or a file|
+|`GET /w/<watch>/view`|code in the path|a projection folded to `?seq=`|
+|`GET /w/<watch>/stream`|code in the path|SSE: one JSON frame per event|
+|`WS /api/ws`|first frame body|a `session` frame, then one frame per event|
+|anything else|n/a|`404 {ok:false, code:"unknown_path"}`|
 
-One verdict is deliberately **stricter** than the PHP ever was: `util.php`'s
-`validateStageId` tested `strpos($VALID_ID_CHARS, $char) < 0`, and `strpos` returns `false`
-for an absent character, which PHP compares as `false < 0` = false — so id *content* was
-never checked (measured under 7.4.33 and 8.3.37 with the shipped `constants.php` +
-`util.php` and the shipped leg conditions: `history: ["AA-AA-"]` was accepted, and
-`validateStageId("AA-AA-")` returned `true`). The port enforces the alphabet the client
-actually produces, so that body is a `400` here. Nothing the game itself can send is
-affected: the client's `makeId` alphabet is byte-identical to PHP's, and every stored
-stage id is `[A-Za-z0-9]{6}`.
+A WebSocket proves itself in the first frame body - `enter {code, name?,
+lastSeq?}` or `hello {token, lastSeen}`, the per-stream watermarks being what a
+reconnect resumes from - never in the upgrade URL, where a gateway would log
+it. A socket that names no principal is answered `unknown_token` and closed; a
+frame that is not one JSON object is refused by name and the socket stays open.
+
+**Every credential-carrying request posts it in the body.** A code in a query
+string or path lands in the gateway's access log, in browser history and in
+`Referer`, which is the exact property this model exists to protect: section 7
+of `verify.sh` reads that log after a whole scripted session and must find none
+of the codes the run minted. The door refuses every kind but `watch` in a path,
+so the rule is the server's, not the client's good intentions.
+
+Failures are `{ok:false, code, message}` and never echo the request: `enter`'s
+body *is* a claim-once credential, so an error page that quoted the request
+would put that code in the rendered DOM, in history, and in anything that logs
+the page. `src/api.ts` holds one map from failure name to status, so a client
+branches on the name and a test asserts the status without guessing: `typo`,
+`length` and `alphabet` are 400s, a dead token is 401, `claimed` and
+`not_your_seat` are 403, `illegal_move` and `not_your_turn` are 409 (the
+answer twenty racing commands get), a code that no longer opens anything is
+404, and a rate miss is a uniform 429 `rate_limited`. `docs/protocol.md`
+prints the whole map. A body past 256 KB is refused in the same shape, before
+it is parsed.
+
+Per-IP token buckets (`X-Forwarded-For` decides the address), one per verb
+class, never per table - a per-table lockout lets anybody with a watch link lock
+the real player out of their own game:
+
+|class|per minute|burst|
+|---|---|---|
+|`resolve`|10|5|
+|`enter` (and `create`)|20|5|
+|`cmd` (and `hello`)|60|20|
+
+Cache rules: `no-store` on everything under `/api/`, success or failure;
+`no-cache` on the door, on a fold and on a log range that reaches the head;
+`public, max-age=31536000, immutable` on a log range strictly below the head
+(the log is append-only, so that range can never change) and on
+`main.<hash>.js`. The hand-written `index.html`, the css and the tilesets keep
+static's own short cache: pinning them would keep serving the page that names
+the old bundle.
+
+Static is mounted ahead of the routes only so an exact file wins; `/nope` still
+404s because the router and the fallthrough follow.
+
+### Commands
+
+`POST /api/cmd/<tableId>` and the WebSocket carry the same objects. Fields may
+sit beside `type` or under `body`; `cmdId` may sit either place. Every command
+needs a `cmdId` (8-64 id characters, client-generated): a repeat of a committed
+`cmdId` returns the stored ack, sets `replayed` and writes nothing, so a client
+that lost the ack can resend safely.
+
+|verb|fields|effect|
+|---|---|---|
+|`move`|`from`, `to`, `promoteTo?`, `gameNo?`|one ply; the module owns legality|
+|`resign`|none|ends the game; the other seat wins|
+|`propose`|`kind`, `arg?`|opens an offer; lapses at 60 s or on the next move|
+|`respond`|`proposalId`, `accept`|answers an open offer|
+|`ready`|none|records readiness; the next game starts when both seats are ready|
+|`leave`|none|vacates the seat, keeps the table and its codes|
+|`rotateCode`|`kind`|a new code for that kind; the old link answers `rotated`|
+|`ping`|none|heartbeat: no event, and no slide of the table's expiry|
+
+`propose` kinds are `draw`, `takeback`, `extend`, `shorten`, `swapSides`,
+`endSeries`, `rematch` and `abandon`. The kinds a client can drive to a verdict
+today are `draw` (the one the chess module accepts), `endSeries` (needs a game in
+play) and `abandon` (needs no answer but is refused while the other seat is
+connected or has been away less than `ABANDON_DAYS`). `takeback` is refused by the
+module and `extend`/`shorten`/`swapSides` by the actor as not available in this
+build; `rematch` has an answer but is unreachable - a live table has no finished
+series and on a finished one the game-over gate replies first. `docs/protocol.md`
+§9 lists these. A player command carries a seat, so a watcher pressing a piece is
+refused `not_your_seat` and nothing is written.
 
 ## Run it
 
 ```bash
-cp .env.example .env      # fill in the WG keys, the endpoint and CHESS_HOST
+cp .env.example .env      # fill in the WG keys, CHESS_HOST, GATEWAY_SSH
+npm run build:client      # only after a change under client/
 docker compose up -d --build
 ```
 
-There are **no published host ports**: the container's HTTP server is reached only over its
-WireGuard tunnel, by the VPS reverse proxy. Debug with
-`docker exec newchess curl -s http://127.0.0.1/health`.
+There are **no published host ports**: the container's `:80` is reached only
+over its WireGuard tunnel, by the VPS reverse proxy. Debug with
+`docker exec newchess curl -s http://127.0.0.1/api/health` - `curl` is installed
+in the image precisely because there is no host port to probe, and `ps` is not.
+The container runs Node 22 and the host may run something newer: for anything
+the suite measures, the container is the truth.
 
-`.env` keys: `WG_PRIVATE_KEY`, `WG_ADDRESS`, `WG_PEER_PUBLIC_KEY`, `WG_PEER_ALLOWEDIPS`,
-`WG_PEER_ENDPOINT`, `WG_PEER_PERSISTENT_KEEPALIVE`, `DATABASE_URL`, `PORT`, `CHESS_HOST`.
-`WG_PEER_ALLOWEDIPS` must name only the hub (`…/32`): a wider mesh route would black-hole
-the LAN, and a full tunnel in the pinned routing table would black-hole the compose bridge.
+`.env` keys:
 
-`bash scripts/verify.sh` runs the end-to-end proof (bundle hashes, tunnel, the five ops,
-the exact 2 MB upload boundary, the board payload shape, 20 concurrent moves off one head,
-the public HTTPS path).
+|key|meaning|
+|---|---|
+|`WG_PRIVATE_KEY`|this peer's WireGuard key|
+|`WG_ADDRESS`|the address the hub accepts this peer at|
+|`WG_PEER_PUBLIC_KEY`|the hub's WireGuard public key|
+|`WG_PEER_ALLOWEDIPS`|must name only the hub, as a `/32`|
+|`WG_PEER_ENDPOINT`|the hub's tunnel endpoint, `host:port`|
+|`WG_PEER_PERSISTENT_KEEPALIVE`|keepalive seconds; 25 holds a NAT pin open|
+|`DATABASE_URL`|`file:/data/game.db`, no query string needed|
+|`PORT`|the container's HTTP port; 80|
+|`CHESS_HOST`|the public host name the gateway checks use|
+|`GATEWAY_SSH`|the ssh alias `verify.sh` reads the access log over|
+|`CODE_LOOKUPS_KEY`|the HMAC key behind the code lookup index|
+|`CODE_SEAL_KEY`|the AES-256-GCM key that seals stored codes|
+|`SESSION_IDLE_HOURS`|24: how long a token sits unused before it dies|
+|`TABLE_TTL_DAYS`|30: a table's expiry, sliding|
+|`ABANDON_DAYS`|7: silence a present seat may claim a series against|
+|`TOMBSTONE_DAYS`|90: how long an expired table keeps answering|
+|`WATCH_BUFFER_BYTES`|131072: how far behind a watcher may fall|
+
+`WG_PEER_ALLOWEDIPS` naming only the hub is not fussiness: the tunnel runs on a
+pinned routing table, and a route for a whole mesh or LAN placed there is looked
+up there first, so anything the tunnel does not know about - the compose bridge
+above all - is dropped instead of sent. Unset `WG_PRIVATE_KEY`,
+`WG_PEER_PUBLIC_KEY` and `WG_PEER_ENDPOINT` and the container runs plain on
+`:80` with no tunnel, which is what a local run wants.
+
+`CODE_LOOKUPS_KEY` and `CODE_SEAL_KEY` may be left unset: `entrypoint.sh`
+generates each one **onto the data volume** (`/data/code-lookups.env`,
+`/data/code-seal.env`, mode 600) on first boot and reuses it after, because a
+key that changed between boots would retire every code in the database and the
+container would come up healthy answering `unknown` for links that worked
+yesterday. Rotating either value is therefore a link-destroying event, not a
+config tweak: every code minted before it stops resolving. Set them only when
+the keys are managed outside the container. `src/codes.ts` treats a missing key
+as a startup failure rather than inventing a per-process one.
+
+The five lifetime values in `.env.example` ARE the defaults, spelled out so an
+operator sees what a bare deploy gets. Changing one is a policy decision, not
+tuning. A table's expiry slides only when a **player** acts: a watcher - or an
+attacker holding the watch link - cannot keep a table alive, and cannot lock one
+out either. Once `expiresAt` passes, the 60 s sweep deletes the table's events,
+snapshots, commands, sessions, seats and series rows, leaves the row with
+`status: expired`, and **keeps the codes**, so an old link answers `expired`
+rather than `unknown`. After `TOMBSTONE_DAYS` the codes go too and the answer
+becomes `unknown`.
 
 ## The database
 
-SQLite, one file at `/data/game.db` on the `newchess-data` volume — no DB service, no
-credentials, no dependency to wait for. The entrypoint runs `prisma db push` on every
-start, so there is no migration directory.
+SQLite, one file at `/data/game.db` on the named volume `newchess-data` - no DB
+service, no credentials, no dependency to wait for. It is never a host bind, so
+the `-wal` and `-shm` side files sit on a filesystem SQLite is happy with.
 
-`prisma/schema.prisma` mirrors the old tables' names (`board`, `boarddetail`), their 64
-square columns in `a1..h8` file-major order, `board`'s NOT-NULL and `boarddetail`'s nullable
-columns, and autoincrement `id`. It adds one thing: an index on `boarddetail.stageId`
-(`boarddetail` gains a row per move forever and is read by `stageId` on every move). It
-cannot carry the old `enum('rook-white', …)` or `varchar(254)` column types — Prisma 6 on
-SQLite rejects `@@map` on an enum value and native varchar — so the squares are plain
-`String` and the 13-name piece vocabulary is enforced in code (`src/validate.ts`).
+`prisma/schema.prisma` is the schema and `prisma db push` is the migration:
+`entrypoint.sh` runs `prisma db push --skip-generate --accept-data-loss` on
+every start, in a retry loop, before the tunnel comes up. There is no migration
+directory. `--accept-data-loss` means a wrong schema is applied rather than
+refused, so `src/db.ts` asserts the shape every query assumes before the first
+request is served: WAL on, `busy_timeout >= 5000`, each table's column count,
+the indexes the sweep and the per-table code and session lookups rely on, and
+the primary keys the credential model depends on (`codes.lookupHmac`,
+`sessions.tokenHash`, and `events (streamId, seq)`, which is what makes a seq
+collision impossible rather than unlikely). Without those guards a silent push
+failure would show up as a move answering "no such table"; with them the
+container refuses to start. WAL is something the app applies, not something
+`db push` does: a freshly pushed file reports `journal_mode=delete` and stays
+there.
 
-Concurrency: `move` reads the chain head and writes both rows inside one interactive Prisma
-transaction (SQLite: `BEGIN IMMEDIATE`, which is what does the serializing — SQLite has no
-`SELECT … FOR UPDATE`). `src/db.ts` builds the connection string itself and always appends
-`connection_limit=1`, so the process holds one connection and no request can open a second
-session mid-transaction. PHP ran those three statements with no transaction at all, which is
-how two racing moves could both append and fork the version chain. `journal_mode=WAL` and
-`busy_timeout` are applied by `src/db.ts` at startup, because `db push` alone leaves a new
-file in the `delete` rollback journal.
+|table|what it is|
+|---|---|
+|`tables`|name, game, variant, format, sides, clocks, status, seq, expiry|
+|`seats`|two rows per table; a null name is a seat anyone may claim|
+|`series`|one row per game: the module state, its stream seq, the result|
+|`events`|the append-only log; PK `(streamId, seq)`|
+|`snapshots`|a fold checkpoint every 50 events, so a rewind stays cheap|
+|`commands`|one row per accepted `cmdId`, holding the exact ack to replay|
+|`codes`|every credential, keyed by HMAC, sealed for re-display to its holder|
+|`sessions`|token hash, role, seat, code generation, idle window|
+|`outbox`|deferred work; M1 writes nothing here|
+
+A stream id is `t:<tableId>` for a table or `g:<tableId>-<gameNo>` for one game
+of it; a tableId is 8 canonical base32 characters, so no id ever contains a `-`
+and ids stay outside the code space (codes are 7, 9 and 13 characters).
+
+Concurrency, and why it changed. Each table gets an in-memory **actor**
+(`src/actors.ts`) whose command queue is a promise chain, so `seq` assignment
+and the idempotency lookup are atomic without holding a transaction open across
+an ack; idle actors are evicted after 5 minutes. The write is one
+`BEGIN IMMEDIATE` transaction, which is what serializes commits (SQLite has no
+`SELECT ... FOR UPDATE` to reach for), and it bumps the stream's counter only
+`WHERE seq =` the value the actor believed: a writer whose belief is stale
+changes 0 rows and is refused instead of appending on top of somebody else's
+event. `src/db.ts` builds the connection string itself and always appends
+`connection_limit=1`, so this process owns one connection and no request can
+pick up a second writer mid-transaction. Measured, and recorded in that file's
+comment: a rival INSERT against an open transaction waited 4 136 ms and was
+released only by rollback, and under WAL a read issued while a 700 ms
+transaction was open waited 551 ms on the capped pool against 0 ms uncapped.
+The old PHP server ran its head read and its two writes with no transaction at
+all, one handle per request, which is how two racing moves could both append
+and fork the version chain; section 8 of `verify.sh` points 20 concurrent
+moves at the actor and counts the rows.
+
+Nothing here relies on a schema constraint: every read names its parent, a
+table's actor is the only writer for its rows, and `foreign_keys` is left off
+deliberately - turning it on later would silently change what sweeping an
+expired table deletes.
+
+## Proving it
+
+Two gates, one fast and one end to end.
+
+```bash
+npm run build && npm test
+docker compose exec -T newchess node --test "test/*.test.js"
+bash scripts/verify.sh                          # or: npm run verify
+```
+
+`test/*.test.js` is CommonJS on `node:test`, requiring `dist/*` - so `npm run
+build` first. It needs no test framework and no dev dependency, which is why the
+image copies `test/` and the same suite runs on the Node the app runs on. The
+rules file prints `perft 1-4: 20 400 8902 197281`, the counts the plan requires;
+section 0 of `verify.sh` greps for that line, because a suite that silently ran
+no engine fixture would otherwise still report success.
+
+`bash scripts/verify.sh` is the end-to-end proof against the running stack. It
+reads `CHESS_HOST` and `GATEWAY_SSH` from `.env`, names no host itself, reaches
+the container with `docker exec newchess curl` (there is no host port), and ends
+with `ALL PASS`. A section it cannot run in this environment prints `SKIP` and
+says why - never a silent pass.
+
+- **0 unit suite.** The suite on the container's own Node, and the perft line
+  printed in its output.
+- **1 artifacts.** Every artifact listed in `scripts/bundle-sha256.txt` is
+  shipped and hashes as recorded, `index.html` names exactly one hashed
+  bundle, the css, tilesets and favicon are present, and the copy the image
+  serves is byte-identical to the worktree's.
+- **2 sqlite.** All the M1 tables exist, WAL is on, and the row counts say the
+  app is using them: four codes and two seats per table.
+- **3 tunnel.** `wg0` has received traffic, read from machine-format byte
+  counters; grepping the human-readable "received" form always fails on a
+  healthy tunnel.
+- **4 codes.** A new table mints watch, invite, resume and organizer at
+  7/9/13/13 check-valid characters; each kind previews as itself; `typo`,
+  `length`, `alphabet` and `unknown` are four different answers; a spent
+  invite is `claimed`, a replaced one `rotated`, an aged-out table `expired`.
+- **5 transport.** The bearer header is the only proof of a session; the 256 KB
+  ceiling is refused without echoing the body; an `enter` failure never puts
+  the code it was given back on the wire; everything under `/api/` is
+  `no-store`; unknown paths 404 and `listener.php` is dead; and the whole
+  WebSocket contract, `cmdId` replay included.
+- **6 rules.** mate, stalemate, threefold, fiftyMove, resign, agreement and
+  timeout each reach their own `game.ended{reason}` over HTTP from a scripted
+  move line, each one re-asked with its own `cmdId`.
+- **7 public path.** The public host serves the app; the bundle is immutable
+  and the css is not; the door unfurls the players with no code in the body;
+  only a watch code may appear in a URL; a sealed events range is immutable, a
+  head-reaching one is `no-cache` and `?download` is a file; the SSE stream
+  replays everything after `Last-Event-ID` and ends with a snapshot naming the
+  head; ACME answers before the redirect; the gateway's access log holds none
+  of the private codes the run minted.
+- **8 races.** 20 concurrent moves off one head: one `200`, nineteen `409`, one
+  `game.move` row, one command row. Two racers on one invite: one claimer and
+  one `already claimed`. A week of silence lets the present seat claim the
+  series.
+- **9 nginx.** The installed gateway conf carries the `$http_upgrade` to
+  `$connection_upgrade` map, 3600 s read timeouts on the WebSocket and stream
+  locations, buffering off on the stream, the ACME webroot before the 301, and
+  passes `nginx -t`.
 
 ## Rebuilding the client bundle
 
-`public/index.js` is the shipped artifact and is tracked. It is also reproducible:
+`public/main.<content-hash>.js` is the shipped artifact and is tracked.
 
 ```bash
-cd client && npm ci && npm run build    # or: npm run build:client from the root
+npm run build:client    # or: cd client && npm ci && npm run build
 ```
 
-Byte-for-byte reproducibility depends on three things, all of which are pinned here: the
-2023 `client/package-lock.json` (plus the one added `typescript` devDependency), `typescript`
-**exactly 5.0.4** (5.1+ lowers class fields differently and 5.4+ refuses the source), and
-the sources keeping their CRLF endings (`.gitattributes`'s `client/** -text`). Use `npm ci`,
-never `npm install`, which drifts webpack and changes the bundle. A faithful rebuild hashes
-the same — `scripts/verify.sh` asserts both hashes.
+It compiles `client/src` with strict modern TypeScript (`target ES2022`,
+`module es2020`, LF, no ambient Node types) and minifies it into one file whose
+name is a hash of its bytes. `public/index.html` names exactly that file and
+`scripts/bundle-sha256.txt` records its sha256, so after changing the client:
+rebuild, update the `<script>` reference and the digest line, then rebuild the
+image - the image copies `public/` and never compiles `client/`, so a client
+change is always a host build first.
 
-The server needs its own dependency tree: `@prisma/client` 6.19.3 declares
-`peerOptional typescript >= 5.1` and the client build needs exactly 5.0.4, so a single tree
-cannot satisfy both.
+This replaces the old rule that `public/index.js` had to stay byte-for-byte
+identical to the 2023 `webchess2` bundle. That rule was incompatible with the
+thing this repository was for: the shipped client owned every rule, and
+castling, en passant, verdicts, clocks, repetition, history and replay all had
+to be implemented *in it*, which a frozen output cannot contain. What a future
+editor gets instead is a digest and a suite: section 1 fails if the shipped
+bundle disagrees with the recorded digest or if `index.html` names anything
+else, and section 0 fails if the rules stop producing the published perft
+counts. A faithful rebuild hashes the same because its input is pinned: the
+client tree's own `package-lock.json`, `typescript` pinned 5.0.4, and LF
+sources (`client/**` is marked `-text` in `.gitattributes`, so git does no EOL
+conversion on checkout and the digest of a given source tree does not depend on
+the platform it was cloned on).
+
+Two dependency trees, because there are two builds. The root tree is the
+server, installed twice - once to compile `src/` and once, with `--omit=dev`,
+in the image's runtime stage: Express, `ws`, `dotenv`, `prisma` and
+`@prisma/client` both pinned 6.19.3, and `typescript` `^5.7.3` (the lockfile
+resolves 5.9.3) for `tsc -p tsconfig.json`. The client tree is webpack 5 and
+its CLI, `typescript` pinned 5.0.4, and `qrcode` as a devDependency used only
+to capture reference matrices for the hand-rolled encoder in
+`client/src/qr.ts`. Nothing installs that tree inside the image, which only
+copies the finished bundle.
+Neither tree holds jQuery, RxJS or axios any more: the transports are `fetch`,
+`WebSocket` and `EventSource`, and `display.ts` paints squares with
+`getElementById` and `classList`, so webpack's `ProvidePlugin` is gone and the
+bundle is the tree and nothing else. `npm install` in the client tree drifts
+webpack and changes the digest; `npm ci` does not.
 
 ## Deployment shape
 
-One container (`newchess-app:latest`: Express + the built client + Prisma + wg tools,
-listening on `:80`), its SQLite file on a named volume, a WireGuard peer the hub accepts at
-the address in `.env`'s `WG_ADDRESS`, and `deploy/nginx-game.conf.template` — the reverse
-proxy for the host named in `.env`, with `__CHESS_HOST__` and `__WG_APP_ADDRESS__` filled in
-at deploy time. Tracked files carry no hostname, IP or secret value; those live only in
-`.env`.
+One container (`newchess-app:latest`: Node 22, Express, the built client,
+Prisma, wireguard tools, listening on `:80`), `restart: unless-stopped`, no
+published ports, `NET_ADMIN` and `net.ipv4.conf.all.src_valid_mark=1` for the
+tunnel's fwmark policy routing, its SQLite file on the named volume, and
+json-file logs capped at three files of 10 MB. `entrypoint.sh` does its work in
+a deliberate order: read or generate the two code keys, push the schema (retry
+loop, 10 attempts), and only then bring up `wg0` - a DB failure must not leave
+a dead tunnel behind, and nothing can answer a code before the keys exist. The
+container is the WireGuard peer the hub accepts at `.env`'s `WG_ADDRESS`, and
+`wireguard/` plus `deploy/` hold the templates it and the gateway fill in.
+
+`deploy/nginx-game.conf.template` is the reverse proxy for the host named in
+`.env`, with `__CHESS_HOST__` and `__WG_APP_ADDRESS__` filled at deploy time. It
+carries `map $http_upgrade $connection_upgrade`, an exact `location = /api/ws`
+with 3600 s read and send timeouts (a quiet table is quiet on the wire; keeping
+it warm is the client's job, and 60 s would cut a long think mid-game), a stream
+location with `proxy_buffering off` (SSE is a stream of small frames, and with
+buffering on a watcher sees lag and calls it slow), a 256k body ceiling matching
+the app's, HSTS / `X-Frame-Options` / `nosniff`, and the ACME webroot location
+**before** the `:80 -> :443` 301. That order is what the certificate renewal
+depends on: this host renews with a plain webroot authenticator rather than the
+nginx plugin, so nothing injects a location for it and a lost line is a silent
+failure 60 days out. Section 7 of `verify.sh` places a real token under
+`.well-known/` and fetches it over both HTTP and HTTPS rather than trusting
+the conf.
+
+Tracked files carry no hostname, IP or secret value; those live only in `.env`,
+and the templates carry `__TOKENS__`. On the VPS: install the conf as
+`/etc/nginx/conf.d/<host>.conf`, `nginx -t`, reload, and check the renewal
+authenticator before and after.
+
+Deploy = build the tree, commit, `docker compose up -d --build`, then
+`bash scripts/verify.sh`. Roll back with `git revert` and the same rebuild: the
+event log is append-only, so the previous image reads the same tables except any
+it never knew about. The poll-era chain was archived out of the volume by
+`bash scripts/archive-chain.sh`, which checkpoints `game.db`, copies it to
+`archive/game-<utc>.db` outside the volume, prints the digest and the two lines
+that would put it back, and empties the volume - run it before the first
+new-schema container starts, because `--accept-data-loss` means the cutover
+otherwise drops the old tables at boot with nothing left to prove what it
+dropped.
+
+## Where the design lives
+
+- `docs/protocol.md` - the normative reference: the code format and its
+  check-symbol properties, the pinned encoder/HMAC/seal vectors, the route and
+  command tables, the event catalog, the three meanings of `seq`, rate limits
+  and the lifetime knobs.
+- `docs/table-spec.md` - the Table model: two seats, series formats, the three
+  quick-match codes, and the front door.
+- `docs/tournament-spec.md` - the bracket layer M2 builds on: Entrant, Match,
+  Organizer, formats, paces, the organizer console and webhooks.
+- `docs/spec-gap.md` - where the implementation deviates from those two specs,
+  and each open question with the default it took.
+- `public/about.html` - the feature tiers, and the page that links the three
+  above.

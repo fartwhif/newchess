@@ -1,154 +1,661 @@
-.side {
-  display: inline-block;
-  vertical-align: top;
+/* The newchess client's stylesheet.
+ *
+ * The board is still drawn from `img/tileset_*.png`: `.sprite` and the twelve
+ * piece classes are carried over from the 2023 sheet with their background-size
+ * and background-position values unchanged, because those numbers are a property
+ * of the tileset's own column order and not of the app. What is new is everything
+ * around the board - the door, the share panel, the seat list, the clock faces -
+ * and the layout, which is now the page's own grid rather than a stack of
+ * absolute-positioned 70px squares.
+ *
+ * The tile is one custom property. The old sheet hardcoded 70px in six places;
+ * `--tile` is what the square, the sprite, the labels, the dots and the promotion
+ * picker all size themselves from, so the board scales by changing one number.
+ */
+
+:root {
+  --tile: 70px;
+  /* The coordinate-label gutter, separate from the tile so a small screen can
+     shrink the labels without shrinking them to nothing. */
+  --gutter: 24px;
+  --light: #b98f71;
+  --dark: #141e28;
+  --ink: #141e28;
+  --panel: #f4efe8;
+  --line: #c9bda9;
+  --accent: #3f9d37;
+  --bad: #a32020;
+  --font: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
-.tools {
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  color: var(--ink);
+  background: #efe7db;
+}
+
+/* Every screen is in the page and hidden; nothing is built at run time. */
+.hidden {
+  display: none !important;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(280px, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 12px;
+}
+
+/* ----------------------------------------------------------------- the door */
+
+#doorPane,
+#newPane {
+  grid-column: 1 / -1;
+  max-width: 640px;
+  margin: 8px auto 40px;
+  padding: 22px 24px 26px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.doorTitle {
+  margin: 0 0 4px;
+  font-size: 1.5rem;
+}
+
+.doorHint {
+  margin: 0 0 18px;
+  color: #5b5347;
+}
+
+form {
+  margin: 0;
+}
+
+.field {
   display: block;
+  margin: 0 0 12px;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 
-.help {
-  margin: 10px;
-}
-
-#exhibit {
-  height: 500px;
-  display: table;
+.inp {
+  display: block;
   width: 100%;
-}
-.col {
-  padding-left: 2em;
-  padding-right: 2em;
-  font-size: 1.2em;
-  font-family: sans-serif;
-  overflow: hidden;
-  display: table-cell;
-  background: grey;
+  margin-top: 4px;
+  padding: 9px 10px;
+  font: inherit;
+  font-size: 1rem;
+  text-transform: none;
+  letter-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
 }
 
-.promotionPicker {
-  display: none;
+/* The code box is where a pasted credential lands, so it reads at a glance. */
+#inpCode {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 1.15rem;
+  letter-spacing: 0.08em;
 }
-.promotionPickerActive {
-  display: block;
-  position: fixed; /* Sit on top of the page content */
-  width: 100%; /* Full width (cover the whole page) */
-  height: 100%; /* Full height (cover the whole page) */
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: rgba(0, 0, 0, 0.5); /* Black background with opacity */
-  z-index: 2; /* Specify a stack order in case you're using a different order for other elements */
+
+.btn {
+  padding: 9px 14px;
+  margin: 0 6px 0 0;
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--ink);
+  background: #e6ddcf;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
 }
-#promotionPicker > div {
+
+.btn:hover {
+  background: #dcd2c1;
+}
+
+.btn.primary {
+  color: #fff;
+  background: var(--accent);
+  border-color: #2f7a29;
+}
+
+.btn.primary:hover {
+  background: #348a2d;
+}
+
+.btn.small {
+  padding: 4px 8px;
+  font-size: 0.8rem;
+}
+
+.btnRow,
+.previewActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+#doorStatus,
+#noteLine {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: #fff6dc;
+  border: 1px solid #d8c48a;
+}
+
+#doorStatus.error,
+#noteLine.error {
+  color: #6d1414;
+  background: #fbe4e4;
+  border-color: #d99;
+}
+
+#doorPreview {
+  margin-top: 14px;
+  padding: 12px;
+  background: #fff;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+}
+
+.previewLine {
+  margin: 0 0 6px;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 14px;
+}
+
+.note {
+  margin: 0 0 10px;
+  color: #5b5347;
+  font-size: 0.9rem;
+}
+
+/* ------------------------------------------------------------------ the board */
+
+#boardWrap {
   position: relative;
-  top: 38%;
-  left: 14%;
-  outline: 10px dashed white;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.big {
-  height: 100px !important;
-  width: 100px !important;
-}
-.hovera:hover {
-  outline: 10px red solid;
-}
-.selected {
-  outline: 10px white solid;
-  width: 50px !important;
-  height: 50px !important;
-  margin: 10px 10px 6px 10px !important;
-}
-.selected:not(:first-child) {
-  margin: 10px 10px 6px 6px !important;
-}
-.place {
-  text-align: center;
-}
-.bg3 {
-  background-color: #3f9d3795;
-}
-.bg2 {
-  background-color: #8b4513;
-}
-.bg1 {
-  background-color: #b98f71;
-}
-.bod {
-  background-color: #141e28;
-  white-space: nowrap;
-  color: #ffffff;
 
-  margin-left: 0px;
-  margin-top: 0px;
-  margin-right: 0px;
-  margin-bottom: 0px;
+/* The board and its coordinate labels. `#boardLabels` is an absolutely
+   positioned overlay so the labels sit in the gutters *outside* the 8x8 grid
+   instead of the grid reserving room for them: `#boardArea` keeps max-content
+   width, the gutters come from margins, and a flip costs no layout work. */
+#boardArea {
+  position: relative;
+  width: max-content;
+  margin: 0 0 var(--gutter) var(--gutter);
 }
-.tools {
-  margin: 10px;
+
+#boardLabels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
-a {
-  color: #ffffff;
+
+.lbl-col {
+  position: absolute;
+  top: 0;
+  left: calc(0px - var(--gutter));
+  width: var(--gutter);
+  height: calc(8 * var(--tile));
+  display: grid;
+  grid-template-rows: repeat(8, var(--tile));
 }
-a:hover {
-  color: #ffffff;
+
+.lbl-row {
+  position: absolute;
+  top: calc(8 * var(--tile));
+  left: 0;
+  width: calc(8 * var(--tile));
+  height: var(--gutter);
+  display: grid;
+  grid-template-columns: repeat(8, var(--tile));
 }
-div {
-  margin: 0px;
-  display: inline-block;
+
+.lbl {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  color: #4b4237;
 }
-.row {
-  display: block;
+
+#board {
+  width: calc(8 * var(--tile));
+  height: calc(8 * var(--tile));
+  border: 2px solid #6b5d4a;
+  background: var(--dark);
 }
+
+.sq-row {
+  display: flex;
+  height: var(--tile);
+}
+
+/* A square is a sprite box: one tile of the sheet, positioned by the class the
+   projection's wire name produces. The tileset is a 6x2 sheet, so 600% 200%
+   scales it to exactly eight columns wide per tile and two rows tall. */
+.sq {
+  position: relative;
+  flex: 0 0 var(--tile);
+  width: var(--tile);
+  height: var(--tile);
+  cursor: pointer;
+}
+
+.sq-light {
+  background-color: var(--light);
+}
+
+.sq-dark {
+  background-color: var(--dark);
+}
+
 .sprite {
   background-image: url("../img/tileset_1024.png");
-  background-size: 600% 200%; /* 6x2 sprites so 600% 200% */
-  margin-bottom: -4px;
-  width: 70px;
-  height: 70px;
-  cursor: grab;
+  background-size: 600% 200%;
 }
-.sprite:not(:first-child) {
-  margin-left: -4px;
-}
+
 .rook-black {
   background-position: -0% -0%;
 }
+
 .knight-black {
   background-position: -100% -0%;
 }
+
 .bishop-black {
   background-position: -200% -0%;
 }
+
 .queen-black {
   background-position: -300% -0%;
 }
+
 .king-black {
   background-position: -400% -0%;
 }
+
 .pawn-black {
   background-position: -500% -0%;
 }
+
 .rook-white {
   background-position: -0% -100%;
 }
+
 .knight-white {
   background-position: -100% -100%;
 }
+
 .bishop-white {
   background-position: -200% -100%;
 }
+
 .queen-white {
   background-position: -300% -100%;
 }
+
 .king-white {
   background-position: -400% -100%;
 }
+
 .pawn-white {
   background-position: -500% -100%;
 }
+
 .blank {
   background-image: none;
-  cursor: initial;
+  cursor: pointer;
+}
+
+/* The server's legal-target list, painted as dots. A capture is a ring so the
+   difference is visible without reading a caption. */
+.dot {
+  position: absolute;
+  inset: 0;
+  display: none;
+  margin: auto;
+  width: 26%;
+  height: 26%;
+  border-radius: 50%;
+  background: rgba(63, 157, 55, 0.62);
+  pointer-events: none;
+}
+
+.sq .dot.dot {
+  display: block;
+}
+
+.sq .dot.dot-capture {
+  display: block;
+  width: 78%;
+  height: 78%;
+  background: none;
+  border: 5px solid rgba(63, 157, 55, 0.62);
+}
+
+.sq-selected {
+  box-shadow: inset 0 0 0 3px var(--accent);
+}
+
+.sq-last {
+  box-shadow: inset 0 0 0 3px rgba(255, 214, 92, 0.85);
+}
+
+.sq-check {
+  box-shadow: inset 0 0 0 4px var(--bad);
+}
+
+/* The promotion picker sits over the board, at the promotion row's own height,
+   because the choice has to be made before the command goes. */
+#promotionPicker {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  padding: 10px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+}
+
+#pickSquares {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sprite.big {
+  width: calc(var(--tile) * 1.4);
+  height: calc(var(--tile) * 1.4);
+  background-size: 600% 200%;
+  cursor: pointer;
+}
+
+/* ------------------------------------------------------------------ the side */
+
+#sidePanel,
+#historyPanel,
+#sharePanel,
+#watchControls,
+#autoRow {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#headline {
+  margin: 0 0 2px;
+  font-size: 1.2rem;
+}
+
+#statusLine {
+  min-height: 1.4em;
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+#tableMeta,
+#plyLine,
+#connectionLine,
+#scoreRow,
+#delayLine,
+#botNote,
+#seqLine,
+#shareStatus {
+  color: #5b5347;
+  font-size: 0.88rem;
+}
+
+#resultRow {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  font-weight: 700;
+  background: #fff;
+  border-left: 4px solid var(--accent);
+}
+
+.seatRow,
+#offerRow,
+#intermissionRow,
+#clocks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid #e0d6c6;
+}
+
+.seatName {
+  min-width: 9ch;
+  font-weight: 600;
+}
+
+.seatState {
+  color: #6b6154;
+  font-size: 0.85rem;
+}
+
+.badge {
+  padding: 2px 7px;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: #ded4c2;
+  border-radius: 99px;
+}
+
+.badge-mine {
+  color: #fff;
+  background: var(--accent);
+}
+
+.pip {
+  padding: 1px 8px;
+  font-size: 0.75rem;
+  border-radius: 99px;
+  border: 1px solid #8a7f6f;
+}
+
+.pip-white {
+  background: #fff;
+}
+
+.pip-black {
+  color: #fff;
+  background: #1d1d1d;
+}
+
+#clockWhite,
+#clockBlack {
+  min-width: 11ch;
+  padding: 3px 8px;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 1.05rem;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+.clock-running {
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.clock-flagged {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+/* ------------------------------------------------------------------- sharing */
+
+#shareBody {
+  display: grid;
+  gap: 14px;
+}
+
+.codeRow {
+  padding: 8px 0;
+  border-bottom: 1px solid #e0d6c6;
+}
+
+.codeKind {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #5b5347;
+}
+
+.codeLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.codeValue,
+.codeLink {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.95rem;
+  word-break: break-all;
+}
+
+.codeLink {
+  color: #1c5aa8;
+}
+
+.qr {
+  margin-top: 4px;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid var(--line);
+  width: max-content;
+}
+
+.qr svg {
+  display: block;
+  width: 148px;
+  height: 148px;
+}
+
+#copyBuffer {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+/* ------------------------------------------------------------------ history */
+
+#moveList {
+  max-height: 210px;
+  margin: 8px 0;
+  overflow-y: auto;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+}
+
+.moveRow {
+  display: grid;
+  grid-template-columns: 3.5ch 1fr 1fr;
+}
+
+.moveNo {
+  color: #6b6154;
+}
+
+.moveCell {
+  padding: 2px 4px;
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.moveCell:hover {
+  background: #e3dac9;
+}
+
+.moveCell-current {
+  background: #cfe6c8;
+  font-weight: 700;
+}
+
+#seqSlider {
+  width: 100%;
+}
+
+input[type="file"] {
+  font: inherit;
+  font-size: 0.85rem;
+  max-width: 100%;
+}
+
+/* The full-width screens: a watcher's board, and a replay's. */
+body.watching #sidePanel {
+  border-left: 4px solid #6b8fb5;
+}
+
+/* Small screens and phones: one column, board first. */
+@media (max-width: 980px) {
+  main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root {
+    --tile: min(11vw, 56px);
+  }
+
+  :root {
+    --gutter: 16px;
+  }
+}
+
+/* Print and reduced motion: the board is the thing worth keeping. */
+@media print {
+  #doorPane,
+  #newPane,
+  #sharePanel,
+  #historyPanel,
+  #autoRow,
+  #watchControls,
+  .btnRow {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .moveCell {
+    transition: none;
+  }
 }

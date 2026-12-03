@@ -1,31 +1,140 @@
-<ul>
-    <li>Programmed by Matt Miller</li>
-    <li>Pieces by <a href="https://opengameart.org/content/madwares-chess-set">Madware</a></li>
-</ul>
-<pre>
-complete:
+<!doctype html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="description" content="What this server does, and what it does not do yet.">
+	<title>About New Chess</title>
+	<link rel="stylesheet" href="/css/style.css" />
+	<link rel="icon" href="/favicon.ico">
+	<style>
+		.about {
+			max-width: 46rem;
+			margin: 0 auto;
+			padding: 18px 22px 34px;
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 6px;
+		}
+
+		.about h1 {
+			margin: 0 0 6px;
+			font-size: 1.5rem;
+		}
+
+		.about h2 {
+			margin: 22px 0 6px;
+			font-size: 1.05rem;
+			text-transform: uppercase;
+			letter-spacing: 0.05em;
+			color: #5b5347;
+		}
+
+		.about p,
+		.about li {
+			line-height: 1.5;
+		}
+
+		.about ul {
+			margin: 0 0 10px;
+			padding-left: 20px;
+		}
+
+		.about pre {
+			margin: 0 0 12px;
+			font: inherit;
+			white-space: pre-wrap;
+		}
+	</style>
+</head>
+
+<body>
+	<main>
+		<section class="about">
+			<h1>New Chess</h1>
+			<p>The server owns the rules; the code is the identity. Two seats, a series
+				of games, and one append-only log per table. A move you saw land is
+				durable: it was written before it was acknowledged. Nothing you click
+				writes a board - the server decides legality and says so by name, and
+				your client only ever draws what the server reported.</p>
+
+			<h2>Complete</h2>
+			<pre>
 board
 piece movement
-3 tier, server based board synchronization
-
-todo:
 promotion
 castling
+en passant
 check, mate, and stalemate
-
-low priority todo:
-resign,draw
+resign, draw
 repetition
 50 move draw
 clocks/time
-*board outline / labels
-history
+board outline / labels
+move history
 replay
 rewind
 save/load
-
-distant todo:
 multiple simultaneous games per server
-tournaments
-accounts/player profiles
+player names
+watch link, invite link, resume code
 </pre>
+
+			<h2>Todo</h2>
+			<pre>
+tournaments (bracket formats, seeding, an organizer console)
+async and manual paces
+webhooks
+watcher chat
+accounts / player profiles
+rating
+</pre>
+
+			<h2>Not planned</h2>
+			<p>These are absent on purpose, because each one needs an identity that
+				codes do not provide, or storage that outlives the tab and this client
+				does not use.</p>
+			<pre>
+passwords and login
+push notifications
+a cross-tournament ranking or history of your own games
+multi-stage formats (a group stage then a knockout)
+</pre>
+
+			<h2>How the codes work</h2>
+			<p>A watch link (7 characters) opens the board for anybody and is the only
+				code that ever appears in an address. An invite (9) seats whoever opens
+				it first and then spends itself; whoever it seats is minted their own
+				resume code (13), which is the thing to keep. A resume code takes the
+				seat it belongs to, so a second device with the same code takes over the
+				first one's chair rather than being refused. Rotating a code retires the
+				old one and the sessions that used it.</p>
+			<p>Your browser keeps exactly one thing: this tab's session token. No
+				cookies, no local storage, no analytics identifier. A code you type is
+				posted in a request body, never put in a URL, so it does not end up in
+				browser history or in the server's access log.</p>
+
+			<h2>Read more</h2>
+			<p>The design and the wire protocol live in the repository: <a href="./docs/protocol.md">the protocol</a>,
+				<a href="./docs/table-spec.md">the table spec</a>, and <a href="./docs/tournament-spec.md">the
+					tournament spec</a>.</p>
+			<h2>What runs here</h2>
+			<p>The server is Node with a SQLite log; the client is plain TypeScript -
+				<code>fetch</code>, <code>WebSocket</code> and <code>EventSource</code>,
+				no framework. The rules are proven by a Node test suite (perft from the
+				start position, castling and en-passant positions, mate and stalemate
+				classification, threefold counting), and the shipped bundle is rebuilt
+				from this source with its hash pinned in the repository.</p>
+
+			<h2>Credits</h2>
+			<ul>
+				<li>Programmed by Matt Miller</li>
+				<li>Pieces by <a href="https://opengameart.org/content/madwares-chess-set">Madware</a></li>
+			</ul>
+			<p><a href="./index.html">back to the board</a></p>
+		</section>
+	</main>
+</body>
+
+</html>

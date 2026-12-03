@@ -1,0 +1,723 @@
+# newchess protocol
+
+The normative reference for what goes over the wire and what a credential is.
+Every line here was checked against the code (`src/codes.ts`, `src/api.ts`,
+`src/actors.ts`, `src/store.ts`, `src/chess/module.ts`) or measured against a
+scratch server run for this document; the tables in plan sections 3 and 4 are
+the design source. Where the code and the design differ, the code is described
+and the gap is listed at the end rather than smoothed over.
+
+No host name, IP or secret value appears here. `CODE_LOOKUPS_KEY`,
+`CODE_SEAL_KEY` and friends are named as `.env` keys, never as values.
+
+## 1. Code format
+
+Alphabet: Crockford base32, `0123456789ABCDEFGHJKMNPQRSTVWXYZ` - no `I`, `L`,
+`O` or `U`, so a code read aloud or copied from a screenshot cannot silently
+become a different code.
+
+Input rules (`normCode`): case-insensitive; `-`, space, tab and newline are
+separators and are dropped; `O` folds to `0`, `I` and `L` fold to `1`. Any
+other character is *left in*, because the front door runs `normCode` before it
+asks the server anything and "which character is wrong" is a different answer
+from "how long is it". `@`, `#` and `!` therefore survive into the verdict as
+an `alphabet` failure, not a `length` one.
+
+A code is data characters plus one check character. Length is fixed per kind:
+
+|kind|data chars|total|grouping|entropy|
+|---|---|---|---|---|
+|`watch`|6|7|4+3|30 bits|
+|`join` / `invite`|8|9|4+4+1|40 bits|
+|`resume` / `entrant` / `organizer`|12|13|4+4+4+1|60 bits|
+
+Every kind's entropy is `5 * data chars` exactly, so the characters carry the
+entropy with no packing slack. Generation (`encodeCode`) draws
+`ceil(bits/8)` CSPRNG bytes, masks to `bits`, emits the data symbols
+most-significant-first and appends the check character. Extra input bytes are
+ignored; too few is a `RangeError`, not a shorter code.
+
+Display grouping (`groupCode`) is naive 4-character chunks from the left with
+the remainder last, which is the format the specs' examples use and puts the
+check character last either way.
+
+### The check character
+
+```
+v(c)      = the index of c in ALPHABET
+acc(data) = (SUM over i of v(data[i]) * (2*i + 1)) mod 32
+check     = ALPHABET[acc(data)]
+```
+
+Accumulation runs left to right over the data characters only; the check
+character is compared, never folded into the sum.
+
+### What the check character buys
+
+Both properties are proven by exhaustive enumeration of the deciding
+`32 x 32` pair spaces, not sampled, and both are asserted as exact fractions in
+`test/codes.test.js`. The fractions below were re-derived in this session by
+enumerating them again against the compiled module; they are the ones in
+`src/codes.ts`'s header comment.
+
+- **A single-symbol substitution is never accepted.** Any change to a data
+  symbol moves `acc` by a nonzero amount, and changing the check character
+  alone can never match because the data (hence the required check) is
+  untouched. Enumerated over all six kinds: 0 accepted of 1984 edits, which is
+  the same property at the plan's scale of 5000 codes per kind (6 510 000
+  edits, 0 misses).
+- **An adjacent transposition is caught except in a describable residue
+  class.** Swapping positions `i-1` and `i` wholly inside the data changes
+  `acc` by `-2*dv`, where `dv` is the two symbols' index difference, so it is
+  missed exactly when `2*dv = 0 (mod 32)`, i.e. `dv` in `{0, 16}`: **32 of the
+  992 non-identical pairs at every interior site, for every kind** (5 sites in
+  a `watch` code, 7 in `join`/`invite`, 11 in the 60-bit kinds). Swapping the
+  **last data character with the check character** is missed exactly when
+  `dv = 0 (mod 32 / gcd(2n, 32))`, `n` being the data length: multiples of 8
+  for `watch`, any even difference for `join`/`invite`, multiples of 4 for
+  `resume`/`entrant`/`organizer` - **96/992 (`watch`), 480/992
+  (`join`/`invite`), 224/992 (the 60-bit kinds)**. Over all swap sites of a
+  whole code, excluding the identical-symbol no-op the sweeps skip too:
+  **256/5952 = 4.30 % (`watch`), 704/7936 = 8.87 % (`join`/`invite`), 576/11904
+  = 4.84 % (`resume` family)**.
+
+The odd multipliers are the whole point of weighting: a position-free sum
+catches every substitution just as well but catches *no* interior transposition
+(its accumulator is unchanged by any swap), so the weights buy the transposition
+class while keeping the substitution property.
+
+Consequence for a user, spelled out because it is the front door's job: a code
+whose check character does not match is reported as `typo` ("one character in
+that code is wrong, so it is a typo rather than a missing table") and *no
+request about that table is made*. A wrong length is `length`, and an
+out-of-alphabet character is `alphabet`.
+
+### Vectors
+
+These are plan section 3's vectors, re-computed against the compiled module in
+this session and identical to it. `test/codes.test.js` pins all three sets
+(canonical strings, HMACs, seals) and `client/scripts/check-codes.mjs` pins the
+canonical vectors plus the detection properties, by enumeration, with no build
+step and no test framework.
+
+```
+norm("k7m2-q9x") = K7M2Q9X        A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+fixture (kind, value) -> canonical
+  watch 0                  -> 0000-000              canon 0000000
+  watch 1                  -> 0000-01B              canon 000001B
+  watch 2^30-1 = 1073741823-> ZZZZ-ZZW              canon ZZZZZZW
+  invite 0                 -> 0000-0000-0           canon 000000000
+  invite 1                 -> 0000-0001-F           canon 00000001F
+  invite 2^40-1            -> ZZZZ-ZZZZ-0           canon ZZZZZZZZ0
+  resume 0                 -> 0000-0000-0000-0      canon 0000000000000
+  resume 1                 -> 0000-0000-0001-Q      canon 000000000001Q
+  resume 2^60-1            -> ZZZZ-ZZZZ-ZZZZ-G      canon ZZZZZZZZZZZZG
+  organizer 2^60-1         -> ZZZZ-ZZZZ-ZZZZ-G      (same as resume)
+lookups, HMAC-SHA256, key = hex 000102...1f (32 bytes), message = canonical, no hyphens:
+  0000000      be6c2aa581170feb9cee94723f0cf43625d0d773c68ffd0a6d029c9f13334507
+  000001B      00f9eef0c8f4cdc1d0452341590327fc7a136d1741f4bd791d5b3cb8a89dfa07
+  ZZZZZZW      0480f19e5bbfd234117f3cc730757c45440a5db4e0c913656970b561fa2258fa
+  000000000    127cb51337da882832d6cc19a9f5a304ce558175a864558ff81bb82dc2765a85
+  ZZZZZZZZ0    1527d26c3f4283422c7f23374abde7aeebc2f38f988bea7ffb047c4b8b80925a
+  0000000000000 bdc36016ac0f6c12cc719b92413bb86416771385e91bd90b735df358cd675727
+  000000000001Q 66ea1fa006b2e9423e71c12c2582ece5352e532d5c0b838e3e3b5b2950e5ce65
+  ZZZZZZZZZZZZG 14eb8879edfa66053d29a5c8b61f2b4c96d657865f853053588b0508f54d0726
+seal: AES-256-GCM, key as above, IV = 00*11 01 (12 bytes), AAD none, plaintext = canonical,
+      stored as base64url( iv(12) | tag(16) | ciphertext ):
+  0000000      AAAAAAAAAAAAAAABCF2EklSn_erw1rBi_2KOuCXmj8x0xAA
+  ZZZZZZZZ0    AAAAAAAAAAAAAAAB9fPWDlQ6-Bwm4BM-qDV0tU-M5aYermpEPg
+  ZZZZZZZZZZZZG AAAAAAAAAAAAAAAB2O29_5Yew99xs0REAEJ-h0-M5aYermpEVHQLY6s
+```
+
+`join:0` canonicalizes identically to `invite:0` and shares its HMAC: the lookup
+key is the canonical string alone and `kind` lives in the row, so
+`codes.lookupHmac` stays one primary key. `resume`, `entrant` and `organizer`
+are one 13-character family for the same reason.
+
+The specs' illustrative examples (`K7M2-Q9X`, `H4TP-D7R2-W`,
+`M9XQ-3TKF-72ZD-A`, `R5WD-8NHC-X2VG-4`) have the right alphabet and a length
+some code family uses, but they **fail the check** - both specs say so - so a
+door, `resolve` or `enter` against any of them answers `typo`
+(`why: "check"`), never `length` and never `unknown`. The same bodies with the
+correct check character do verify: `K7M2-Q9C`, `H4TP-D7R2-H`,
+`M9XQ-3TKF-72ZD-5`, `R5WD-8NHC-X2VG-8`. Measured with `decodeCode`,
+`decodeAnyCode` and `checkChar` against the compiled module.
+
+### Table ids
+
+A `tableId` is 8 base32 characters built by the same machinery with the check
+character omitted (`rawBase32(40 bytes masked to 40 bits)`), so it never
+contains `-` and never carries a `U`/`I`/`L`/`O` surprise for someone reading
+it back. 8 characters is nobody's code family, so an id can never resolve as a
+code. A `tableId` is case-**sensitive**: `actorForTable` requires
+`^[0-9A-Z]{8}$`, so `/api/cmd/<lowercase>` is `unknown_table`, while a *code*
+in a path is case-insensitive like all code input.
+
+## 2. How a credential is stored
+
+```
+lookupHmac = HMAC-SHA256(CODE_LOOKUPS_KEY, canonical)   -- primary key of codes
+sealedCode = AES-256-GCM(CODE_SEAL_KEY, 12-byte random IV, canonical)
+```
+
+Stored as `base64url(iv | tag | ciphertext)`; the ciphertext alone is never
+written. A DB leak therefore yields neither the codes nor the seat assignments:
+the index is keyed by a keyed HMAC, and the display copy is encrypted under a
+second key. `test/codes.test.js` also asserts the lookup key does not appear
+inside its own output, so a leaked row cannot be reversed into its code.
+
+`CODE_LOOKUPS_KEY` and `CODE_SEAL_KEY` are 32-byte hex, read once at startup by
+`loadCodeKeys`; a missing key stops the process rather than becoming a
+per-process random key, because codes minted before a restart would otherwise
+stop resolving. `entrypoint.sh` generates each one onto the data volume on
+first boot and reuses it after. Rotating either value is a link-destroying
+event, not a config tweak.
+
+A live session can re-reveal its own code: the server decrypts `sealedCode` on
+request, for the principal that holds it, and only in that principal's
+projection (`codesFor`) or entry response. A leak of one principal's projection
+leaks that principal's codes and nobody else's.
+
+Rotating a code (`rotateCode`, one of the `cmd` verbs) mints a new code of the
+same kind, retires the old row, and bumps a `generation`:
+
+- `resume` / `organizer` - the holder's own rotation, the only one that is a
+  theft response: the seat's generation goes up and every session admitted
+  under the old generation answers `expired_token` ("that seat's code has been
+  rotated"), which is why a dead tab is not answered `unknown_token`. Its
+  sockets are sent `session.taken` with `payload.rotated`.
+- `invite` - reissue by the *sharer* only (the row's `seat` names the seat up
+  for claim, so the holder is the other seat); the claimer, who has already
+  spent it, is refused `not_your_seat`.
+- `watch` - either seated player may reprint it; watcher sessions survive on
+  purpose, because the credential at risk was the link and a token never
+  travels in a URL. The old door, its log, its view and its stream all answer
+  `rotated` (404) from then on, so a bookmarked old link stops being read.
+
+A retired row admits nobody: a spend-once row that used up its claim answers
+`claimed`, a rotated `join`/`invite` answers `revoked`, a rotated
+`watch`/`resume`/`organizer` answers `rotated`. Those three are deliberately
+distinct - "somebody else got there first", "the sharer pulled the link", and
+"a new link was issued for the one you are holding" are different advice.
+
+## 3. Entry and commands
+
+### Routes
+
+`express.static` is mounted **before** the router, so an exact file in `public/`
+wins and `/nope` still 404s (`unknown_path`); the retired `GET
+/listener.php?op=...` is a 404 by design, not a compatibility shim.
+
+A `create` response is a session-shaped response (`token`, `role`, `seat`,
+`tableId`, `generation`, `seq`, `projection`, `tails`, `replay`, `code`,
+`groupedCode`) plus `tableId`. It is the one body that may carry no code, and
+it is rate-limited in the `enter` class.
+
+|route|body|
+|---|---|
+|`POST /api/create`|`{game,variant,format,seriesLen?,sides?,`|
+||`clock?,name,tableName?}` - makes a table and|
+||seats the creator at seat 0|
+|`POST /api/resolve`|`{code}` - side-effect-free preview|
+|`POST /api/enter`|`{code,name?,lastSeq?}` - the only route|
+||body carrying a code|
+|`POST /api/hello`|`{token,tableId,streams?,lastSeen?}`|
+|`POST /api/cmd/<tableId>`|see "Commands" below|
+
+`POST /api/cmd/<tableId>` needs `Authorization: Bearer <sessionToken>`, and
+`POST /api/enter` is the only place any code is ever spent.
+
+`GET /api/health` -> `{ok,version,actors}`; `GET /api/version` ->
+`{ok,version,games:[{id,variants}]}` (`version` is `dev` unless the container
+bakes `APP_VERSION`).
+
+Reads, all keyed by a **watch** code in the path - the one credential allowed
+in a URL, because it is public and shareable, and what makes chat unfurling
+work:
+
+|route|answers|
+|---|---|
+|`GET /w/<code>`|the HTML door plus `og:` unfurl tags|
+|`GET /w/<code>/events?g&from&to[&download]`|a stored range of one stream|
+|`GET /w/<code>/view?seq&g`|a projection folded to a past seq|
+|`GET /w/<code>/stream`|SSE for the table stream, or `?g=N` for one game's|
+
+Every other kind in a `/w/` path is refused 400 `bad_command` ("only a watch
+code belongs in a link; type the other kind into the door"), so the URL rule is
+enforced by the server and not merely by client discipline. The door's
+`og:title` names the players and never the code, and the served HTML contains
+no copy of the code at all (measured).
+
+`POST /api/create` seats the creator at seat 0 with the name in `name`; a
+`mySeat` in the body is not read. `format` falls back to `single` and `sides`
+to `alternate` when a value is outside the known set (`single` / `bestOf` /
+`playN`, `alternate` / `random` / `fixed`); `seriesLen` is forced to 1 for a
+`single` and to at least 1 otherwise. An unknown game or variant is 409
+`unknown_variant`; a non-positive clock pair is 400 `bad_command`; a create
+with no name is 400 `bad_name`.
+
+### Commands
+
+`POST /api/cmd/<tableId>` and the same objects as WebSocket frame bodies.
+Fields may sit under `body` **or** flat beside `type`, and `cmdId` may sit
+either place: one merge (`commandBody`) serves both transports, so the
+transport a client happened to pick cannot change which spellings work.
+Measured both ways over HTTP and over the socket. Flat `cmdId` over HTTP
+requires `type` to sit flat too (it does, in the flat spelling).
+
+|`type`|body|notes|
+|---|---|---|
+|`move`|`{gameNo?,from,to,promoteTo?,cmdId}`|the module enforces the seat|
+|`ready`|`{cmdId}`|leave the intermission; both seats must press it|
+|`resign`|`{cmdId}`|unilateral; the game ends `resign`|
+|`propose`|`{kind,arg?,cmdId}`|see the offer kinds below|
+|`respond`|`{proposalId,accept,cmdId}`|the other seat answers; no minimum age|
+|`rotateCode`|`{kind,cmdId}`|new code, new generation, old sessions dead|
+|`leave`|`{cmdId}`|vacates the seat, keeps the table|
+|`ping`|socket `{}`, HTTP `{cmdId}`|presence heartbeat; writes nothing|
+
+`gameNo` on `move` defaults to the game in play. `ready` is pressed in an
+intermission, and both seats must press it, so neither side starts a game the
+other is not in. `resign` is unilateral. `ping` refreshes the session's idle
+window, writes nothing, and never slides the table's TTL - and it needs no
+`cmdId` over the socket (it is answered before the command path) but does over
+HTTP, where a body without one is 400 `bad_command`. `propose` kinds, by who
+answers them: `draw` is the one kind the game module accepts (it lives in the
+game state); `takeback` is routed to the module too but refused there (`"the
+chess module accepts only the \"draw\" proposal in this build"`); `endSeries` and
+`abandon` are answered by the table actor; `rematch` has an actor-side answer but
+is unreachable (a live table has no finished series, and on a finished one the
+game-over gate answers first - see §9); `extend`, `shorten` and `swapSides` are
+refused by the actor (`"… is not available in this build"`). So the kinds a client
+can drive to a verdict are `draw`, `endSeries` and `abandon`. `respond` is
+answered by the other seat, with no minimum age on the offer.
+
+`cmdId` is 8-64 characters of `[0-9A-Za-z_-]`. Every committed command records
+its `cmdId` with its ack: **a repeat of a committed `cmdId` returns the stored
+ack with `replayed: true` and writes nothing**, so a client that lost an ack
+can resend safely with the same id. A replay's `projection` is computed now,
+not stored.
+
+### Acks and failures
+
+Success: `200 {ok:true, seq, events, projection}`. Over the socket the ack
+carries `type:"ack"`, an entry's session frame carries `type:"session"`, and a
+heartbeat answer carries `type:"pong"`.
+
+In a live ack, each entry of `events` is a full stored row - `seq`, `ts`,
+`actor`, `type`, `payload`, `cmdId`. A **replayed** ack returns those same rows:
+measured, a retry of a committed `move` and of a committed `resign` each answer
+`replayed:true` with the *same* `seq` and the same `seq`/`ts`/`actor`/`payload`/
+`cmdId` on every row the first answer carried. This is `settle()`: the idempotency
+record is rewritten to the full answer a command actually delivered, so a client
+that lost the ack can resend and rebuild exactly the rows it missed. Treat
+`projection` as the complete word for a command, not `events` - a command that
+ends the series acks only its final commit (see §9).
+
+Failure: JSON with **no body echo**, `{ok:false, code, message}`. The no-echo
+rule is load-bearing for `enter`, whose body *is* a claim-once credential: an
+error page that quoted the request would put that code in the rendered DOM, in
+browser history, and in anything that logs the page. Measured: an oversize body
+(> 256 KB, `MAX_BODY_BYTES`) answers 400 `bad_command` "that body is too
+large", malformed JSON 400 "that body is not JSON", and a mistyped code in an
+`enter` body prints no trace of the code it was given.
+
+`code` names and the HTTP status each carries, exactly as `src/api.ts`'s
+`STATUS` map has them:
+
+|status|codes|
+|---|---|
+|400|`bad_command`, `unknown_command`, `bad_name`, `bad_config`,|
+||`length`, `alphabet`, `typo`|
+|401|`unknown_token`, `expired_token`|
+|403|`claimed`, `not_your_seat`, `game_over`|
+|409|`illegal_move`, `bad_promotion`, `not_your_turn`, `bad_state`,|
+||`unknown_variant`|
+|404|`unknown`, `unknown_table`, `expired`, `rotated`, `revoked`,|
+||`unknown_path` (the no-route handler)|
+
+`not_your_turn` is 409 rather than 400 on purpose: it is what the nineteen
+losing commands of a race get, so a client that retries on 409 is right about
+the race too. A WebSocket reply to a command error echoes the frame's `cmdId`
+and closes the socket when the code is `unknown_token`, `expired_token` or
+`expired` - a credential that no longer works is not worth a socket.
+
+`game_over` (403) is the answer to every verb except `rotateCode` on a
+`finished` table.
+
+## 4. The three meanings of `seq`
+
+A client that blurs these mis-renders. They are three different numbers.
+
+|name|where|what it is|
+|---|---|---|
+|last written|a `cmd` ack's `seq`|the last row that command wrote|
+|stream head|the `head` on `/events`|the last stored seq of that stream|
+|tail start|a session's `seq`|`head + 1`: where your next event lands|
+
+Both of these were measured on a scratch table and are worth the trouble:
+
+- A **fresh** table's table stream has head 1 (the `table.created` row), and
+  its `create` ack says `seq: 2`. The ack is a session-shaped response, so its
+  `seq` is the tail start, not a row: the creator's tail starts at 1 and the
+  response's `replay` carries the row they just caused. The same rule applies
+  to `enter`.
+- A command that writes on **both** streams reports the table-stream row in
+  its ack `seq`, while the `cmdId` row stores the seq of its first commit. A
+  mating move in a `bestOf` 3 table acked `seq: 5` (the table stream's
+  `intermission.started`) with an `events` list containing the game-stream rows
+  at 5 and 6; replaying the same `cmdId` returned `seq: 6`. Do not treat an
+  ack's `seq` as a universal "last event written" across streams: keep a per
+  stream high-water mark from the frames you actually received.
+
+`Last-Event-ID` and `hello`'s `lastSeq`/`lastSeen` name a **stored** seq: the
+server resumes at that value + 1.
+
+## 5. Event catalog
+
+Streams: `t:<tableId>` (the table) and `g:<tableId>-<gameNo>` (one game). Rows
+are `(streamId, seq, ts, actor, type, payload)`; `actor` is `server` or
+`seat<N>`.
+
+### Stored rows
+|type|stream|actor|payload|
+|---|---|---|---|
+|`table.created`|table|server|`tableId, name, game, variant,`|
+||||`format, seriesLen, sides, clocks,`|
+||||`seatNames, expiresAt`|
+|`seat.claimed`|table|server|`seat, displayName`|
+|`seat.ready`|table|seat N|`seat`|
+|`seat.left`|table|seat N|`seat`|
+|`presence.left`|table|seat N|`seat, absentSince`|
+|`presence.joined`|table|seat N|`seat`|
+|`game.started`|game then table|server|`gameNo, seatColor`|
+|`game.move`|game|seat N|`ply, seat, san, from, to, from2,`|
+||||`to2, piece, captures, ep, castle,`|
+||||`promotes, double, check, mate,`|
+||||`stalemate, at, halfmove, fullmove,`|
+||||`clocks, castling, epTarget, posKey`|
+|`clock.tick`|game|server|`clocks, at`|
+|`game.ended`|game|seat N|`reason, winnerSeat, ply` plus the|
+||||reason's fields, listed below; a flag|
+||||is written by `server`, not a seat|
+|`game.ended`|table|server|the game row's fields plus `gameNo`|
+|`intermission.started`|table|server|`gameNo`|
+|`proposal.opened`|game|seat N|`proposalId, kind, bySeat, openedAt`|
+|`proposal.opened`|table|seat N|`proposalId, kind, bySeat,`|
+||||`openedAt, scope:"series", lapsesAt`|
+|`proposal.resolved`|game|seat N|`proposalId, accept, bySeat`|
+|`proposal.resolved`|game|server|`proposalId, accept:false,`|
+||||`reason:"expired", bySeat`|
+|`proposal.resolved`|table|seat N|`proposalId, accept,`|
+||||`scope:"series", kind`|
+|`proposal.resolved`|table|server|`proposalId, accept:false,`|
+||||`reason:"expired", scope, kind`|
+|`series.restarted`|table|server|`fromGameNo, wins`|
+|`table.finished`|table|server|`reason, winnerSeat, wins, games`|
+|`code.rotated`|table|seat N|`kind, seat, bySeat, generation,`|
+||||`grouped`|
+
+`game.ended` by reason: `mate` and `stalemate` add `winner` (a colour or
+`draw`); `threefold` adds `posKey, count`; `fiftyMove` adds `halfmove`;
+`resign` adds `by` (the colour that resigned); `agreement` adds `acceptedBy,
+proposedBy`; `timeout` adds `flagged`. `table.finished`'s `reason` is
+`seriesComplete`, `drawnSeries` or `abandoned`. A move, or a game end,
+supersedes an open offer with a `proposal.resolved` on that offer's own stream
+carrying `accept:false` and a `reason` sentence.
+
+A `game.move` payload carries every field a viewer needs, so rendering a ply
+needs no client-side fold; `at` is what makes a fold's clock accrual exact, and
+`clock.tick`'s `at` is the instant its `clocks` were true. `posKey` is the
+repetition key (8 rank strings joined `/`, rank 8 first, plus turn, castling
+rights and the ep square or `-`), and it is what lets the server - not a client
+- award threefold repetition. `code.rotated`'s `seat` names the row that was
+replaced (null for a watch link, the other seat for an invite) and `bySeat` the
+player who pressed it; only `grouped` is logged, because a new code is not
+public to watchers.
+
+A game-ending command writes the game's rows on the game stream and the
+table's tail (`game.ended` with `gameNo`, then `intermission.started` or
+`table.finished`) on the table stream, in one queue turn per stream.
+
+### Transport-only frames
+
+These go to sockets (and to an SSE stream as a `data:` payload) and are **not**
+log rows. Over SSE each is written with `id: 0`, so a reconnect never resumes
+from one.
+
+
+- `session.taken` - another entry took the seat; `left:true` after `leave`;
+  `rotated:true` when a Resume/Organizer rotation killed the generation
+- `stream.dropped` - a subscriber whose unflushed backlog passed
+  `WATCH_BUFFER_BYTES`, and `seq` is the seq to resume from
+- `table.expired` - the sweep tombstoned a table this process was holding
+
+`session.taken` means "your seat moved", not "your table closed": the client's
+affordance is to re-enter with its Resume code (take-back), not to reload blind.
+
+## 6. Transports and freshness
+
+### WebSocket (players, and any client that wants pushes)
+
+`/api/ws`. The upgrade listener is attached to the HTTP server (Node never
+emits `upgrade` on an Express app) and accepts only the path `/api/ws` or
+`/api/ws/<anything>`: the query string is stripped before the check, a trailing
+table id is tolerated because a table id is not a credential, and every other
+path gets `HTTP/1.1 404 Not Found` and a destroyed socket. Identity is proved
+in the first frame body, never in the handshake URL, so no code can reach the
+gateway's access log.
+
+Client frames:
+
+- first: `{type:"enter", code, name?, lastSeq?, streams?}` or
+  `{type:"hello", token, tableId, streams?, lastSeen?}`
+- then commands, spelled as in section 3, `cmdId` at frame level or under
+  `body`
+- `{type:"ping"}` - no id needed
+
+`streams` is a list of game numbers; the table stream is always followed
+whether asked for or not. `lastSeen` is a per-stream map of the last stored seq
+this connection has seen.
+
+Server frames:
+
+- `type:"session"` - `{ok:true, token, role, seat, tableId, generation, seq,`
+  `projection, tails, replay, code, groupedCode}`
+- an event frame - `{seq, ts, actor, type, payload}`, plus `stream` (`"table"`
+  or `"game:N"`) on live fan-out only; the catch-up frames copied from `tails`
+  carry no `stream` key
+- `type:"ack"` - `{ok:true, seq, events, projection}`
+- `type:"pong"` - `{ok:true, seq, projection}`
+- failure - `{ok:false, code, message, cmdId?}`
+
+`tails` is `{streamId: {seq, events}}`: the head of each stream followed and
+the rows from `lastSeen + 1` (or, for a fresh `enter`, from 1) to that head. A
+second `enter` or `hello` on a socket that already identified itself is
+dispatched as a command and answers `unknown_command` ("no command named
+"hello""), so reconnect means a new connection. A frame that is not a JSON
+object gets `bad_command` and the socket stays open - a malformed heartbeat is
+not a dead credential.
+
+`ping` before identity over the socket answers `unknown_token` ("send enter or
+hello first") and closes: no verb other than `enter`/`hello` is accepted before
+identity.
+
+### SSE (watchers)
+
+`GET /w/<watch>/stream[?g=N]`. `Last-Event-ID` (default 0) names a stored seq;
+the response is the rows from `Last-Event-ID + 1` to the head, then a
+`snapshot` frame, then `: open` as a keep-alive comment. Each frame is
+`id: <seq>` plus `data: <json>`; the snapshot is published with `id: <head>`
+**twice on purpose** - the `id:` line is what a disconnected client resumes
+from, and without it every reconnect replayed the whole log.
+
+```
+id: 3
+data: {"type":"snapshot","seq":3,"payload":{"projection":{...},"seq":3}}
+```
+
+Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache,
+no-transform`, `X-Accel-Buffering: no`, `Connection: keep-alive`. An SSE
+subscriber is a **watcher**: its projection carries no code it does not hold.
+
+`watchDelay` is not part of this wire contract. The server pushes what it
+commits, immediately; the 0/30/60 selector is client-side only
+(`client/src/watch.ts` holds a queue and releases by wall clock) and the plan
+puts its polish in M4.
+
+### Fan-out
+
+One `JSON.stringify` per event per stream write, then the same bytes to every
+subscriber of that stream: eight watchers of one board pay for one stringify per
+ply. A subscriber is measured by its own unflushed backlog
+(`res.writableLength` for SSE, `ws.bufferedAmount` for a socket); once that
+passes `WATCH_BUFFER_BYTES` it is sent `stream.dropped {seq}` at the seq it
+stopped at and unregistered, and a subscriber whose write fails is dropped
+without a notice. A dropped client resumes by seq (`Last-Event-ID` or
+`hello {lastSeen}`), so a slow laptop costs memory for one frame, not for the
+rest of the game.
+
+### The token rule a client MUST obey
+
+Every entry mints a **new** token: `enter`, `hello` (a fresh `hello` on a new
+connection or a fresh HTTP `POST /api/hello`, even when the presented token is
+the one that works) and `create` each call `issueSession`, and for a player
+seat the prior session rows for that seat are deleted first (`sessionKillSeat`)
+before the new row is written. A watcher's rows are not deleted, so two watcher
+sessions on one watch code stay live at once.
+
+Therefore:
+
+1. Replace the stored token with the newest `token` from **any** session frame,
+   including a `hello` answer. An old token from an earlier session is dead
+   even though it looked valid a moment ago.
+2. A 401 (`unknown_token` or `expired_token`) means **re-enter** - with the
+   Resume code if the client holds one, through the door if it does not. Never
+   retry the same command on the same token.
+3. The token is possession proof only. It never names a code, so it never
+   travels in a URL, and it is stored in exactly one place client-side:
+   `sessionStorage`.
+
+`sessionFor` refreshes the session's idle window on every authenticated call,
+which is also the server's evidence that a seat is present (see section 8).
+
+### Caching
+
+|path|`Cache-Control`|
+|---|---|
+|anything under `/api/`|`no-store`, set before the handler|
+||runs, so failures carry it too|
+|the door and `/events` at or above the head|`no-cache`|
+|`/events` with `to` below the head|`public, max-age=31536000,`|
+||`immutable`|
+|`/main.<content-hash>.js`|`public, max-age=31536000, immutable`|
+|other static|`public, max-age=0` (express's default, measured)|
+
+Measured on a scratch table with head 3: `?from=1&to=1` is `immutable`,
+`?from=1&to=99` and `?from=1` are `no-cache`. The immutability test is on the
+`to` the client asked for, not on the clamped range it got back - asking for a
+range that reaches the head is asking for something that can still change. A
+replay scrub is a sequence of immutable below-head reads plus
+`GET /w/<watch>/view?seq=N`, which is why "rewind" needs no client-side undo
+stack. `?download` returns the same JSON as an attachment
+(`Content-Disposition: attachment; filename="newchess-<tableId>.json"`), pretty
+printed with a 1-space indent, and is `no-cache`.
+
+## 7. Rate limits and guess odds
+
+Token buckets keyed by IP (with `trust proxy` set, so `X-Forwarded-For` decides)
+and by verb class. Never per table: a per-table lockout lets anybody holding a
+watch link lock the real player out of their own game.
+
+|class|routes|refill|burst|
+|---|---|---|---|
+|`resolve`|`POST /api/resolve`|10/min|5|
+|`enter`|`POST /api/enter`, `POST /api/create`|20/min|5|
+|`cmd`|`POST /api/cmd/<tableId>`, `POST /api/hello`|60/min|20|
+
+Measured from a fresh IP on a scratch server: 5 `resolve` calls, then 429; 5
+`enter` calls, then 429; 20 `cmd` calls, then 429. Every miss is the same
+shape, size and timing regardless of verb - `{"ok":false,"code":"rate_limited",
+"message":"too many attempts from here, slow down"}` - so a `resolve` probe and
+an `enter` attempt are not distinguishable to the attacker doing the guessing.
+
+The buckets are a `Map`, not a table: an IP lives only as long as its bucket
+does, and entries idle for more than an hour are pruned once the map passes 50
+000. A body over 256 KB is refused 400 before it is parsed.
+
+Guess odds, from the entropy table and the bucket above them, and not from any
+count of live tables (which nobody has measured): a `resume` code is a 60-bit
+space, so a random guess is about 1 in 10^18 per attempt, and the specs'
+"roughly 1 in 10^12" is the same space once a million live tables make a hit
+10^6 times likelier. A 40-bit `invite` behind 20/min is about 1 in 10^12 per
+guess for a single target, and the Tournament Spec's own figure for that class
+- about 1 in 10^7 per guess against 100 000 open codes - is the same arithmetic
+seen through many targets. `src/api.ts` states the single-target pair:
+60-bit resume against 20/min, about 1 in 10^18; 40-bit invite against 20/min,
+about 1 in 10^12.
+
+## 8. Lifetime and expiry
+
+All knobs are `.env` key names; the defaults live in `src/actors.ts` and
+`.env.example` spells them out.
+
+|key|default|what it governs|
+|---|---|---|
+|`SESSION_IDLE_HOURS`|24|idle window before a token is dead|
+|`TABLE_TTL_DAYS`|30|sliding table expiry, advanced by players|
+|`ABANDON_DAYS`|7|absence before the present seat may claim|
+|`TOMBSTONE_DAYS`|90|how long an expired table says "expired"|
+|`WATCH_BUFFER_BYTES`|131072|backlog before a subscriber is dropped|
+
+### The sliding TTL
+
+`markPlayerActive` sets `lastPlayerAt` and `expiresAt = now + TABLE_TTL_DAYS`.
+It is called from a player command (after the `cmdId` replay check and before
+the verb runs) and from a player's entry. `ping` is answered *before* that
+refresh, on purpose: a spectator - or a player's own heartbeat - must not keep
+a table alive the way moving a piece does. A watcher never extends a table.
+`preview.expiresInDays` and `projection.table.expiresInDays` are
+`ceil((expiresAt - now) / 86400000)` computed server-side, which is the "expires
+in 26 days" line the door shows.
+
+### The sweep
+
+Every 60 s, in the server process: idle sessions are deleted, then expired
+tables are tombstoned (50 tables per pass), then aged-out tombstones are
+deleted.
+
+A table is tombstoned when it is neither `expired` nor `cancelled` and
+`expiresAt < now`. **A `finished` table is swept too** - a series that ended
+three weeks ago does not stay in the database forever. A tombstone pass:
+
+- deletes the events of **both stream shapes** - `t:<id>` *and* `g:<id>-<n>` -
+  and the snapshots of both. A filter that only matched `t:<id>` left every
+  swept table's game events and game snapshots behind while deleting the series
+  rows that were the log's whole point.
+- deletes the table's commands, sessions, seats and series rows, and clears its
+  envelope (`pending: "[]"`).
+- **keeps the code rows** and rewrites the table row to `status: "expired"`
+  with `expiresAt = now + TOMBSTONE_DAYS`. The codes are the only thing that
+  still answers a question, so an old link reads `expired` ("that table has
+  expired") rather than `unknown`. Sockets on a table being expired are sent
+  `table.expired` and the actor stops being resident.
+- when the tombstone itself passes its own `expiresAt`, the codes go with the
+  table row: nothing else looks for them and the schema has no relation to
+  cascade the delete. Only then does a paste of that code answer `unknown`
+  ("no table has ever issued that code").
+
+So the answer to a dead credential is a two-stage story: `expired` for 90 days,
+then `unknown`. `cancelled` is a status the schema knows and nothing in this
+build writes.
+
+### Sessions and absence
+
+A token nobody refreshed inside `SESSION_IDLE_HOURS` answers `expired_token`
+("that session has gone idle"), and the sweep deletes the row as well as the
+verdict, which is what keeps `sessionFor` honest about a tab that closed
+without saying goodbye.
+
+`ABANDON_DAYS` is an affordance, never a timer: there are no automatic forfeits
+in this build. `propose {kind:"abandon"}` requires the other seat to have been
+away that long, requires that something has been played, refuses if the claimer
+already leads the series ("you already lead this series, so there is nothing to
+claim"), and refuses if nobody is seated in the other chair. "Away" is the
+later of the two honest sources - the last time that seat's last socket dropped
+and the last time one of its session rows was used - with the seat's
+`claimedAt` as the floor; a seat with neither has no recorded presence. When it
+is granted, a running game is recorded `abandoned` for the present seat and the
+series ends `reason: "abandoned"` with the award named, so a level scorecard is
+never reported as drawn. `projection.table.steppedAway`, `absentSince` and
+`abandonAfterMs` are what the "Claim the win" button is judged by, so a seat
+shown as away for 3 hours can never be refused for being away 0 hours.
+
+## 9. Gaps measured in this build
+
+Reported rather than papered over. Two deviations this section first listed have
+since been fixed in `src/` and covered by tests, so they now belong to the body and
+are gone from this list: `presence.joined` reaches the log when a seat's first
+socket arrives (it used to be counted *after* `attach` registered that socket, so
+the arriving socket was itself the presence the check was looking for and the emit
+was skipped), and a game-scope `draw` offer lapses on the server's own `tick` even
+when the table has no clocks (the module now drops due offers before its early
+`clock` return, so a no-clock table no longer keeps a dead offer answerable). What
+follows are the deviations that still hold in this build.
+
+1. **`rematch` is unreachable; four offer kinds are refused on purpose.**
+   `propose {kind:"rematch"}` is only meaningful once a series is decided, but
+   every verb except `rotateCode` on a finished table is refused by the "this
+   table is finished" gate before the rematch logic is reached - measured `403
+   game_over`, "this table is finished (seriesComplete)". The `respond`-side
+   rematch branch (restart in place, `series.restarted`) therefore has no way in.
+   `extend`, `shorten` and `swapSides` are refused by the actor (`"swapSides" is
+   not available in this build`); `takeback` is refused by the module (`"the chess
+   module accepts only the \"draw\" proposal in this build"`). `draw`, `endSeries`
+   and `abandon` are the kinds a client can actually drive to a verdict.
+
+2. **A command that commits twice acks only its last commit.** Accepting
+   `endSeries` commits `proposal.resolved` and then `table.finished`; the ack's
+   `seq` and `events` describe the second commit only. Measured on a best-of
+   series: both the live answer and its cmdId replay carry the `table.finished`
+   row (same `seq`), while the `proposal.resolved` row sits one seq earlier in the
+   log and is absent from both. Clients must apply `projection`, not `events`,
+   after any command that can end the series.

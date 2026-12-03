@@ -8,145 +8,196 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model Board {
-  id      Int    @id @default(autoincrement())
-  a1     String
-  a2     String
-  a3     String
-  a4     String
-  a5     String
-  a6     String
-  a7     String
-  a8     String
-  b1     String
-  b2     String
-  b3     String
-  b4     String
-  b5     String
-  b6     String
-  b7     String
-  b8     String
-  c1     String
-  c2     String
-  c3     String
-  c4     String
-  c5     String
-  c6     String
-  c7     String
-  c8     String
-  d1     String
-  d2     String
-  d3     String
-  d4     String
-  d5     String
-  d6     String
-  d7     String
-  d8     String
-  e1     String
-  e2     String
-  e3     String
-  e4     String
-  e5     String
-  e6     String
-  e7     String
-  e8     String
-  f1     String
-  f2     String
-  f3     String
-  f4     String
-  f5     String
-  f6     String
-  f7     String
-  f8     String
-  g1     String
-  g2     String
-  g3     String
-  g4     String
-  g5     String
-  g6     String
-  g7     String
-  g8     String
-  h1     String
-  h2     String
-  h3     String
-  h4     String
-  h5     String
-  h6     String
-  h7     String
-  h8     String
-  stageId String
+// The whole platform is these tables plus the M2 bracket tables. One shape
+// note for every JSON column below: the JSON text is the ONLY copy of that
+// value, and it is written in the same transaction that commits the events it
+// describes, so a committed event never disagrees with the row that renders it.
 
-  @@map("board")
+/// A Table: two seats, a series format, and the codes that open it. The table
+/// is the only unit of play - a one-off game is a series of length 1.
+/// status: lobby | live | intermission | finished | expired | cancelled
+/// (M2 adds registration | running | complete | paused).
+model Table {
+  id       String  @id
+  name     String
+  gameId   String
+  variant  String
+  /// JSON: { startColor: "white"|"black"|"random", seed: string|null } -
+  /// everything about how seats map to colours that is not already a column.
+  config   String
+  status   String
+  /// The table stream's next-free seq (stream "t:<id>").
+  seq      Int     @default(1)
+  /// single | bestOf | playN (M2 adds the tournament formats).
+  format   String
+  seriesLen Int
+  /// fixed | random | alternate - how seat 0's colour is chosen per game.
+  sides    String
+  clockWMs Int?
+  clockBMs Int?
+  /// Open proposals as JSON array [{id, kind, bySeat, openedAt, lapsesAt,
+  /// arg}]. The table actor is the single writer, so an array column is enough
+  /// and it keeps "does this proposal lapse now?" a row read, not a log scan.
+  pending  String  @default("[]")
+  /// Every instant on this platform is epoch MILLISECONDS. That is over 2^31 by
+  /// 2038-01-01 and is already over it for a `createdAt` stamped today, so every
+  /// timestamp column is BigInt: Prisma's `Int` is 32-bit and refuses a 2026
+  /// millisecond clock reading outright. `src/store.ts` converts back to plain
+  /// numbers at its boundary, so nothing above it sees a bigint.
+  createdAt    BigInt
+  /// Advanced only by a PLAYER action: a watcher never keeps a table alive.
+  lastPlayerAt BigInt
+  /// Sliding TTL. After this the row becomes a tombstone (status "expired") so
+  /// an old code answers "expired" rather than "unknown".
+  expiresAt    BigInt
+
+  @@index([expiresAt])
+  @@index([status, expiresAt])
+  @@map("tables")
 }
 
-model BoardDetail {
-  id      Int     @id @default(autoincrement())
-  a1     String?
-  a2     String?
-  a3     String?
-  a4     String?
-  a5     String?
-  a6     String?
-  a7     String?
-  a8     String?
-  b1     String?
-  b2     String?
-  b3     String?
-  b4     String?
-  b5     String?
-  b6     String?
-  b7     String?
-  b8     String?
-  c1     String?
-  c2     String?
-  c3     String?
-  c4     String?
-  c5     String?
-  c6     String?
-  c7     String?
-  c8     String?
-  d1     String?
-  d2     String?
-  d3     String?
-  d4     String?
-  d5     String?
-  d6     String?
-  d7     String?
-  d8     String?
-  e1     String?
-  e2     String?
-  e3     String?
-  e4     String?
-  e5     String?
-  e6     String?
-  e7     String?
-  e8     String?
-  f1     String?
-  f2     String?
-  f3     String?
-  f4     String?
-  f5     String?
-  f6     String?
-  f7     String?
-  f8     String?
-  g1     String?
-  g2     String?
-  g3     String?
-  g4     String?
-  g5     String?
-  g6     String?
-  g7     String?
-  g8     String?
-  h1     String?
-  h2     String?
-  h3     String?
-  h4     String?
-  h5     String?
-  h6     String?
-  h7     String?
-  h8     String?
-  stageId String?
+/// One seat of a table. A row exists for seat 0 and seat 1 from creation;
+/// displayName NULL means the seat is still empty (anyone may move on it).
+model Seat {
+  tableId     String
+  seat        Int
+  displayName String?
+  claimedAt   BigInt?
+  /// Bumped by `rotateCode` for this seat; sessions of an older generation are
+  /// dead, which is what makes a rotated Resume answer "expired".
+  generation  Int     @default(1)
+  /// Set by `ready` and cleared when the next game starts; intermission needs
+  /// both seats' readyAt. M2's check-in clock reads it too.
+  readyAt     BigInt?
+  @@id([tableId, seat])
+  @@map("seats")
+}
 
-  @@index([stageId])
-  @@map("boarddetail")
+/// One game of a table's series. `state` is the platform envelope around the
+/// game module's state, so the server never interprets it:
+/// { game: <module state>, pos: { "<position key>": count }, clockAtMs: number }
+/// It is rewritten on every committed event of this stream, which is a strictly
+/// stronger checkpoint than the every-50-events invariant asks for.
+model Series {
+  tableId   String
+  gameNo    Int
+  state     String
+  /// The game stream's next-free seq (stream "g:<tableId>-<gameNo>").
+  seq       Int     @default(1)
+  startedAt BigInt?
+  endedAt   BigInt?
+  /// JSON { reason, winnerSeat: 0|1|null } once the game is over.
+  result    String?
+
+  @@id([tableId, gameNo])
+  @@map("series")
+}
+
+/// A checkpoint of one stream's foldable state, written every 50 events. This
+/// is what makes `GET /w/<watch>/view?seq=N` and rewind cost at most 50 folds
+/// instead of a walk from the start of the game.
+model Snapshot {
+  streamId String
+  seq      Int
+  state    String
+
+  @@id([streamId, seq])
+  @@map("snapshots")
+}
+
+/// Every credential the platform mints, keyed by HMAC so a database leak
+/// yields no code: `lookupHmac` is HMAC-SHA256 over the canonical code string,
+/// and `sealedCode` is that same string AES-256-GCM sealed for re-display to
+/// its holder. `kind` lives in the row (not in the key), so `join` and
+/// `invite`, which share a 40-bit space, share one primary key.
+/// kind: watch | join | invite | resume | entrant | organizer
+model Code {
+  lookupHmac String  @id
+  tableId    String
+  kind       String
+  seat       Int?
+  /// M2: a code scoped to one match of a bracket. NULL for M1's table codes.
+  gameNo     Int?
+  generation Int     @default(1)
+  sealedCode String
+  usedAt     BigInt?
+  revokedAt  BigInt?
+  /// An invite is 1 and closes at its first claim; a watch code is unbounded
+  /// (0 means unbounded, which is what NULL would have to mean here).
+  maxUses    Int     @default(0)
+  uses       Int     @default(0)
+  expiresAt  BigInt?
+
+  @@index([tableId, kind])
+  @@map("codes")
+}
+
+/// The append-only log. Every stream is either a table (`t:<id>`) or one game
+/// of one table (`g:<id>-<n>`); a row is immutable once committed, which is why
+/// the range read below the head can be served `immutable`.
+model Event {
+  streamId String
+  seq      Int
+  ts       BigInt
+  /// Who caused it: "seat0" | "seat1" | "watcher" | "server"
+  actor    String
+  /// The idempotency key that caused this row, kept on the event as well as in
+  /// `commands` so a reader can tell which events one command produced without a
+  /// join. NULL for events no client command caused (server ticks, presence).
+  cmdId    String?
+  type     String
+  payload  String
+
+  @@id([streamId, seq])
+  @@map("events")
+}
+
+/// Idempotency, one row per accepted command. `cmdId` is client-generated, so
+/// a retry after a lost ack is a lookup, not a second move: the stored `ack` is
+/// replayed verbatim and no event is written. Scoped to the table, because the
+/// table actor is the single writer for both of a table's streams.
+model Command {
+  tableId String
+  cmdId   String
+  seq     Int
+  /// The exact ack body this command produced, JSON.
+  ack     String
+
+  @@id([tableId, cmdId])
+  @@map("commands")
+}
+
+/// A session is proof of possession of one code, and nothing else: the row
+/// holds a hash of the token and never the token, and the token never names a
+/// code, so no credential can travel in a URL again.
+/// role: player | watcher
+model Session {
+  tokenHash     String  @id
+  tableId       String
+  role          String
+  seat          Int?
+  /// The code generation this session was admitted under.
+  generation    Int
+  createdAt     BigInt
+  idleExpiresAt BigInt
+  lastSeenAt    BigInt
+
+  @@index([tableId, role, seat])
+  @@map("sessions")
+}
+
+/// Deferred work, committed in the same transaction as the event that caused
+/// it. M1 has nothing to defer (a consumer would be a second writer, and the
+/// single-writer rule says the table actor is the only one), so M1 writes no
+/// rows here; M2's advancement and webhooks are the reason it exists.
+model Outbox {
+  id          Int     @id @default(autoincrement())
+  tableId     String
+  eventSeq    Int
+  kind        String
+  payload     String
+  processedAt BigInt?
+
+  @@index([tableId, processedAt])
+  @@map("outbox")
 }

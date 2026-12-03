@@ -1,0 +1,515 @@
+// Replay, rewind, save and load - all of them reads of the event log, because
+// the log is the truth and the server can fold it to any point.
+//
+// There is no client-side undo stack here. *Rewind* and *scrub* are
+// `GET /w/<watch>/view?seq=N`: a projection the server folded to that point, so
+// what a scrub shows is what the server believed then, including the clocks.
+// *Replay* is the same read on a timer. *Save* is a link to
+// `GET /w/<watch>/events?download`, and *Load* is a local replay of a file that
+// link produced - which is why this file knows how to walk a board forward from
+// `game.move` payloads.
+// THREE THINGS ARE CALLED `seq`, and mixing two of them in one expression is the
+// trap in this file. They are equal only by coincidence.
+//
+//   1. An ack's `seq` is the seq of the LAST event that command wrote.
+//   2. `GET /w/<watch>/events`'s `head` is the last event seq of that stream - a
+//      real event, the last slider position, the largest `view?seq=` to ask for.
+//   3. A session/`enter` ack's `seq` is where its tail STARTS, i.e. head + 1. The
+//      same number appears as a tail's `seq`, and as `Last-Event-ID`, which the
+//      server reads as "I have read through here".
+//
+// So this file's ranges are built from `head` alone (`head` is a slider's max and
+// a scrub's clamp), a cursor is a real event seq (`head`, or the seq of an event
+// already applied), and a tail's start seq never enters either arithmetic. A lobby
+// proves the distinction: `/events` answers `head: 1` while the `enter` ack says
+// `seq: 2`.
+//
+// That last thing is the only place the client touches a board outside a
+// projection, and it is not rules: applying the server's own committed move (the
+// payload names the piece that lands, the square the castling rook came from, the
+// square the en-passant pawn is removed from) needs no legality test. Legality
+// stays the server's; an imported file is a recording, and a recording cannot
+// make a move that was never committed.
+
+import { fetchEvents, viewAt } from "./cmd.js";
+import { byId, clear, make, replaceText, setText, show } from "./display.js";
+import {
+  boardOf,
+  type Client,
+  type LegalTarget,
+  type Projection,
+  type Seat,
+  type StreamEvent,
+} from "./types.js";
+
+/**
+ * The standard start position, by square. This is the only chess fact in this
+ * file, and it is only used to *draw a recording* of a game the server already
+ * played; the one variant this build plays starts here, and an imported file from
+ * any other position would render wrong rather than falsely legal.
+ */
+const STANDARD_START: Record<string, string> = {};
+{
+  const back = ["rook", "knight", "bishop", "queen", "king", "bishop", "knight", "rook"];
+  for (let file = 0; file < 8; file++) {
+    const f = "abcdefgh".slice(file, file + 1);
+    STANDARD_START[`${f}1`] = `${back[file]}-white`;
+    STANDARD_START[`${f}2`] = "pawn-white";
+    STANDARD_START[`${f}7`] = "pawn-black";
+    STANDARD_START[`${f}8`] = `${back[file]}-black`;
+    for (let rank = 3; rank <= 6; rank++) {
+      STANDARD_START[`${f}${rank}`] = "blank";
+    }
+  }
+}
+
+/**
+ * Apply one committed `game.move` payload to a board map, in place.
+ *
+ * The payload carries everything the move did: the piece that lands on `to`, the
+ * rook that castled (`from2`/`to2`), and the pawn an en-passant capture removed
+ * (`from2` is that pawn's square). So a board can be walked forward without
+ * knowing any rule - a recording, not a re-derivation.
+ */
+export function foldMoveOnto(board: Record<string, string>, payload: Record<string, unknown>): void {
+  const from = String(payload.from ?? "");
+  const to = String(payload.to ?? "");
+  const piece = String(payload.piece ?? "");
+  if (!from || !to || !piece) {
+    return;
+  }
+  board[from] = "blank";
+  if (payload.ep === true && payload.from2) {
+    // The captured pawn sits on a square the mover never touched.
+    board[String(payload.from2)] = "blank";
+  }
+  if (payload.castle === true && payload.from2 && payload.to2) {
+    // The rook moved too, and the payload names both squares: the rook's home and
+    // the square it jumped to. The colour comes from the king's own wire name.
+    const color = piece.split("-")[1] ?? "white";
+    board[String(payload.from2)] = "blank";
+    board[String(payload.to2)] = `rook-${color}`;
+  }
+  board[to] = piece;
+}
+
+/** The board a list of `game.move` events describes, starting from the standard position. */
+export function boardFromLog(events: StreamEvent[]): Record<string, string> {
+  const board: Record<string, string> = { ...STANDARD_START };
+  for (const e of events) {
+    if (e.type === "game.move") {
+      foldMoveOnto(board, e.payload);
+    }
+  }
+  return board;
+}
+
+/**
+ * Fold a `game.move` into the projection this client already believes, so the
+ * board repaints the moment the event lands instead of waiting for a refresh
+ * round trip. The dots are dropped: after somebody else's move the server's
+ * `legalTargets` is the one thing the payload does not carry, and showing a
+ * stale dot a click would be refused is worse than a dot that appears a moment
+ * later.
+ */
+export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
+  const payload = ev.payload;
+  if (ev.type === "game.move") {
+    const board: Record<string, string> = { ...boardOf(p) };
+    foldMoveOnto(board, payload);
+    const colors = p.seatColor;
+    const moverSeat = payload.seat;
+    const moverColor =
+      colors && (moverSeat === 0 || moverSeat === 1)
+        ? (colors as Record<string, unknown>)[String(moverSeat)]
+        : undefined;
+    const turn = moverColor === "white" ? "black" : moverColor === "black" ? "white" : p.turn;
+    const mate = payload.mate === true;
+    const stalemate = payload.stalemate === true;
+    return {
+      ...p,
+      board,
+      ply: Number(payload.ply ?? p.ply ?? 0),
+      turn,
+      lastMove: {
+        from: String(payload.from),
+        to: String(payload.to),
+        san: String(payload.san ?? ""),
+        ply: Number(payload.ply ?? 0),
+      },
+      check: payload.check === true,
+      legalTargets: [] as LegalTarget[],
+      clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
+      clockAtMs: Number(payload.at ?? p.clockAtMs ?? 0),
+      halfmove: Number(payload.halfmove ?? p.halfmove ?? 0),
+      fullmove: Number(payload.fullmove ?? p.fullmove ?? 1),
+      castling: typeof payload.castling === "string" ? payload.castling : p.castling,
+      epTarget: payload.epTarget === null ? null : (payload.epTarget as string | undefined) ?? p.epTarget ?? null,
+      result:
+        mate || stalemate
+          ? {
+              reason: mate ? "mate" : "stalemate",
+              winnerSeat: mate && (moverSeat === 0 || moverSeat === 1) ? (1 - moverSeat) as Seat : null,
+            }
+          : p.result ?? null,
+      status:
+        mate || stalemate
+          ? mate
+            ? "checkmate"
+            : "stalemate - draw"
+          : p.status,
+    };
+  }
+  if (ev.type === "clock.tick") {
+    const clocks = payload.clocks as { w?: number; b?: number } | undefined;
+    if (!clocks || typeof clocks.w !== "number" || typeof clocks.b !== "number") {
+      return p;
+    }
+    return { ...p, clocks: { w: clocks.w, b: clocks.b }, clockAtMs: Number(payload.at ?? p.clockAtMs ?? 0) };
+  }
+  return p;
+}
+
+export class HistoryPanel {
+  private readonly client: Client;
+  private watchCode: string | null = null;
+  private gameNo = 0;
+  /** The log this panel is showing: live (server folds) or imported (local fold). */
+  private events: StreamEvent[] = [];
+  private head = 0;
+  private index = 0;
+  private timer: number | undefined = undefined;
+  /** An imported recording: a local replay, with no server to scrub against. */
+  private imported: StreamEvent[] | null = null;
+  private slider: HTMLInputElement | null = null;
+  private busy = false;
+
+  constructor(client: Client) {
+    this.client = client;
+    this.wire();
+  }
+
+  private wire(): void {
+    on("btnReplay", () => {
+      void this.togglePlay();
+    });
+    on("btnBack", () => {
+      void this.step(-1);
+    });
+    on("btnForward", () => {
+      void this.step(1);
+    });
+    on("btnLive", () => {
+      this.stopPlay();
+      this.imported = null;
+      this.index = this.head;
+      this.client.followHead();
+      this.paint();
+    });
+    const slider = byId("seqSlider");
+    if (slider instanceof HTMLInputElement) {
+      this.slider = slider;
+      slider.addEventListener("input", () => {
+        this.stopPlay();
+        void this.scrubTo(Number(slider.value) || 1);
+      });
+    }
+    const file = byId("inpImport");
+    if (file instanceof HTMLInputElement) {
+      file.addEventListener("change", () => {
+        const picked = file.files?.[0];
+        if (picked) {
+          void this.loadFile(picked);
+        }
+      });
+    }
+  }
+
+  /** Which stream this panel scrubs, refreshed from the projection every render. */
+  setSource(watchCode: string | null, gameNo: number): void {
+    if (this.watchCode !== watchCode || this.gameNo !== gameNo) {
+      this.imported = null;
+      this.events = [];
+      this.head = 0;
+      this.index = 0;
+    }
+    this.watchCode = watchCode;
+    this.gameNo = gameNo;
+  }
+
+  /** Track the live log: every event the page applies is offered here. */
+  noteEvent(ev: StreamEvent): void {
+    if (this.imported) {
+      // An imported recording is its own timeline; a live event must not extend it.
+      return;
+    }
+    if (ev.stream === undefined || ev.stream === "table") {
+      // Table-level events (presence, offers, seat claims) change the side panel,
+      // not the board, and the scrub slider is a board timeline.
+      this.paintMoveList();
+      return;
+    }
+    if (this.events.length === 0 || ev.seq > this.events[this.events.length - 1].seq) {
+      this.events.push(ev);
+      this.head = ev.seq;
+      if (!this.client.scrubbing()) {
+        this.index = this.head;
+      }
+      this.paint();
+    }
+  }
+
+  renderFrom(p: Projection): void {
+    const t = p.table;
+    if (t && t.gameNo > 0 && this.head === 0) {
+      // First paint on a table with a game already playing: the log is fetched
+      // once, so the slider has a range and the move list has its lines.
+      void this.loadRange(1, null);
+    }
+    const exportLink = byId("lnkExport");
+    if (exportLink instanceof HTMLAnchorElement && this.watchCode) {
+      exportLink.href = `/w/${this.watchCode}/events?download${t && t.gameNo > 0 ? `&g=${t.gameNo}` : ""}`;
+    }
+    show("historyPanel", this.watchCode !== null);
+    this.paint();
+  }
+
+  /** Read a range of the log. Below the head the server marks it immutable. */
+  private async loadRange(from: number, to: number | null): Promise<void> {
+    if (!this.watchCode) {
+      return;
+    }
+    const res = await fetchEvents(this.watchCode, from, to, this.gameNo || null);
+    if (res.ok !== true) {
+      return;
+    }
+    const events = Array.isArray(res.events) ? (res.events as StreamEvent[]) : [];
+    const head = Number(res.head ?? 0);
+    this.events = events;
+    this.head = head || (events.length > 0 ? events[events.length - 1].seq : 0);
+    if (!this.client.scrubbing()) {
+      this.index = this.head;
+    }
+    this.paint();
+  }
+
+  /**
+   * Show the board as it was at `seq`. The server folds it (`/view?seq=`), so a
+   * scrub is a projection like any other and a panel cannot tell it apart from a
+   * live one except by the bar that says so.
+   */
+  private async scrubTo(seq: number): Promise<void> {
+    if (this.imported) {
+      this.index = Math.max(1, Math.min(seq, this.head));
+      this.applyImported();
+      this.paint();
+      return;
+    }
+    if (!this.watchCode || this.busy || this.gameNo === 0) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const clamped = Math.max(1, Math.min(seq, this.head || seq));
+      const res = await viewAt(this.watchCode, clamped, this.gameNo);
+      if (res.ok === true && res.projection) {
+        this.index = clamped;
+        this.client.applyProjection(res.projection as Projection);
+        this.paint();
+      } else if (res.code) {
+        const err = res as { code?: string; message?: string };
+        this.client.note(err.message ?? "there is nothing at that point in the log", "error");
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async step(delta: number): Promise<void> {
+    const target = (this.index || this.head) + delta;
+    if (target >= 1 && target <= this.head) {
+      await this.scrubTo(target);
+    }
+  }
+
+  private togglePlay(): void {
+    if (this.timer !== undefined) {
+      this.stopPlay();
+      return;
+    }
+    if (this.head <= 1) {
+      this.client.note("there is nothing to replay yet", "info");
+      return;
+    }
+    this.index = 0;
+    void this.playTick();
+    this.timer = setInterval(() => {
+      void this.playTick();
+    }, 900);
+    this.paint();
+  }
+
+  private async playTick(): Promise<void> {
+    if (this.index >= this.head) {
+      this.stopPlay();
+      this.paint();
+      return;
+    }
+    await this.scrubTo(this.index + 1);
+  }
+
+  private stopPlay(): void {
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  /** A downloaded file becomes a local replay: no server, no token, no code. */
+  private async loadFile(file: File): Promise<void> {
+    try {
+      const parsed = JSON.parse(await file.text()) as unknown;
+      const events = importedEvents(parsed);
+      if (events === null) {
+        this.client.note("that file is not a newchess event export", "error");
+        return;
+      }
+      this.imported = events;
+      this.events = events;
+      this.head = events.length > 0 ? events[events.length - 1].seq : 0;
+      this.index = this.head;
+      this.applyImported();
+      this.paint();
+      this.client.note(`replaying ${file.name} - ${events.length} moves, from this file alone`, "info");
+    } catch {
+      this.client.note("that file could not be read", "error");
+    }
+  }
+
+  /**
+   * Draw the imported recording. The board is folded locally from the payloads
+   * (see `boardFromLog`) because the file is a recording of moves the server
+   * already judged, and the projection this tab holds still supplies everything
+   * the log does not: the seats, their colours, and the codes.
+   */
+  private applyImported(): void {
+    const p = this.client.projection();
+    if (!p) {
+      return;
+    }
+    const upto = this.events.slice(0, Math.max(0, this.index));
+    const board = boardFromLog(upto);
+    const last = upto.filter((e) => e.type === "game.move").pop();
+    this.client.applyProjection({
+      ...p,
+      board,
+      legalTargets: [],
+      ply: last ? Number(last.payload.ply ?? upto.length) : 0,
+      lastMove: last
+        ? {
+            from: String(last.payload.from),
+            to: String(last.payload.to),
+            san: String(last.payload.san ?? ""),
+            ply: Number(last.payload.ply ?? 0),
+          }
+        : null,
+      check: last ? last.payload.check === true : false,
+      status: `replaying a saved game - ${upto.length} of ${this.events.length} events`,
+    });
+  }
+
+  private paint(): void {
+    const slider = this.slider;
+    if (slider) {
+      slider.min = "1";
+      slider.max = `${Math.max(1, this.head)}`;
+      slider.value = `${Math.max(1, this.index || this.head)}`;
+      slider.disabled = this.head <= 1;
+    }
+    setText("seqLine", this.head > 0 ? `event ${this.index || this.head} of ${this.head}` : "no events yet");
+    show("btnLive", this.client.scrubbing() || this.imported !== null);
+    show("btnReplay", this.head > 1);
+    const replayBtn = byId("btnReplay");
+    if (replayBtn) {
+      replaceText(replayBtn, this.timer !== undefined ? "pause" : "replay");
+    }
+    this.paintMoveList();
+  }
+
+  /** The move list: the log's own SAN strings, two columns, with the scrub line marked. */
+  private paintMoveList(): void {
+    const el = byId("moveList");
+    if (!el) {
+      return;
+    }
+    clear(el);
+    const moves = this.events.filter((e) => e.type === "game.move");
+    if (moves.length === 0) {
+      el.appendChild(make("p", "note", "no moves yet"));
+      return;
+    }
+    for (let i = 0; i < moves.length; i += 2) {
+      const row = make("div", "moveRow");
+      row.appendChild(make("span", "moveNo", `${i / 2 + 1}.`));
+      for (const idx of [i, i + 1]) {
+        const ev = moves[idx];
+        if (!ev) {
+          row.appendChild(make("span", "moveCell", ""));
+          continue;
+        }
+        const cell = make("button", "moveCell", String(ev.payload.san ?? ""));
+        cell.type = "button";
+        if (ev.seq === this.index) {
+          cell.classList.add("moveCell-current");
+        }
+        cell.addEventListener("click", () => {
+          this.stopPlay();
+          void this.scrubTo(ev.seq);
+        });
+        row.appendChild(cell);
+      }
+      el.appendChild(row);
+    }
+  }
+
+  stop(): void {
+    this.stopPlay();
+  }
+}
+
+/** The shape `?download` writes, read back for a local replay. */
+function importedEvents(parsed: unknown): StreamEvent[] | null {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const doc = parsed as Record<string, unknown>;
+  if (!Array.isArray(doc.events)) {
+    return null;
+  }
+  const out: StreamEvent[] = [];
+  for (const raw of doc.events) {
+    if (raw === null || typeof raw !== "object") {
+      continue;
+    }
+    const e = raw as Record<string, unknown>;
+    if (typeof e.type !== "string") {
+      continue;
+    }
+    out.push({
+      seq: Number(e.seq ?? out.length + 1),
+      ts: Number(e.ts ?? 0),
+      actor: typeof e.actor === "string" ? e.actor : "",
+      type: e.type,
+      payload: (e.payload ?? {}) as Record<string, unknown>,
+      stream: typeof e.stream === "string" ? e.stream : undefined,
+    });
+  }
+  // A game export is the interesting one; a table export (no `g`) has no board, so
+  // it replays as an empty board with the table's own events.
+  return out;
+}
+
+function on(id: string, fn: () => void): void {
+  const el = byId(id);
+  if (el) {
+    el.addEventListener("click", fn);
+  }
+}

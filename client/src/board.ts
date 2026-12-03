@@ -1,174 +1,144 @@
-import { Observable } from "rxjs";
-import { Display } from "./display";
-import { Matrix, ORIENTATION } from "./matrix";
-import { Piece } from "./piece";
-import { Bishop } from "./pieces/bishop";
-import { Blank } from "./pieces/blank";
-import { King } from "./pieces/king";
-import { Knight } from "./pieces/knight";
-import { Pawn } from "./pieces/pawn";
-import { Queen } from "./pieces/queen";
-import { Rook } from "./pieces/rook";
-import { Util } from "./util";
+// The board's behaviour: what a click means, and the one command it can produce.
+//
+// The client never computes a legal move. `projection.legalTargets` is the
+// server's own legality list, so this file's job is to turn a pair of clicks into
+// either a `move {from,to}` or a refusal message, and to paint the dots that list
+// describes. It is `[]` for the seat not to move and populated for a watcher (the
+// side to move's targets, so a spectator sees the same dots), which is why "may
+// this tab actually move?" is a question about the *role* - answered here - and
+// not about the dots.
+//
+// The one rule that still lives on the client is promotion, and only because the
+// server makes it live there: a `move` onto a promotion square without `promoteTo`
+// is refused `bad_promotion`, so the picker must answer before the command leaves.
 
-export class DisplayUpdate {
-  command: string = "";
-  coords: string = "";
-  arg1: boolean | string = "";
-  constructor({ command = "", coords = "", arg1 = "" }) {
-    this.command = command;
-    this.coords = coords;
-    this.arg1 = arg1;
-  }
-}
-export class ResultOfMove {
-  success: boolean = false;
-  updates: DisplayUpdate[] = [];
-  constructor({ success = false, updates = [] }) {
-    this.success = success;
-    this.updates = updates;
-  }
-}
-export enum HIT_RESULT {
-  NONE,
-  SELECT,
-  DESELECT,
-  MOVE,
-}
-export class Board {
-  state: Matrix = new Matrix();
-  boardOrientation: ORIENTATION = ORIENTATION.TOP;
-  selection: string | null = null;
-  target: string | null = null;
-  history: string[] = [];
+import { PromotionPicker } from "./promotion.js";
+import { boardOf, checkedKingSquare, targetsOf, type Client, type Projection } from "./types.js";
+import { BoardView } from "./display.js";
 
-  constructor() { }
+/** What a click on a square is an answer to. */
+export class BoardController {
+  private selected: string | null = null;
+  private readonly view: BoardView;
+  private readonly picker: PromotionPicker;
+  private readonly client: Client;
 
-  hasSelection = () => {
-    return this.selection != null;
-  };
-  move = (coords: string, newStageId: string): Observable<ResultOfMove> => {
-    var obs: Observable<ResultOfMove> = new Observable<ResultOfMove>((_obs) => {
-      var displayUpdates: DisplayUpdate[] = [];
-      var _selection: string = (this.selection == null) ? "" : this.selection;
-      var piece: Piece = this.state.get(_selection);
-      piece.move(
-        coords,
-        this,
-        displayUpdates,
-        this.history[this.history.length - 1],
-        newStageId
-      ).subscribe((success) => {
-        if (success) {
-          this.set(_selection, "blank");
-          this.set(coords, null, piece);
-          displayUpdates.push({ command: "setPiece", coords: _selection, arg1: "blank" });
-          displayUpdates.push({ command: "setPiece", coords: coords, arg1: piece.type });
-          displayUpdates.push({ command: "select", coords: _selection, arg1: false });
-          this.selection = null;
-          this.history.push(newStageId);
+  constructor(client: Client, view: BoardView, picker: PromotionPicker) {
+    this.client = client;
+    this.view = view;
+    this.picker = picker;
+    for (let file = 0; file < 8; file++) {
+      for (let rank = 1; rank <= 8; rank++) {
+        const name = `${"abcdefgh".slice(file, file + 1)}${rank}`;
+        const el = this.view.elementOf(name);
+        if (el) {
+          el.addEventListener("click", () => {
+            void this.click(name);
+          });
         }
-        _obs.next({ success: success, updates: displayUpdates });
-      });
+      }
+    }
+  }
 
+  /**
+   * Render one projection: pieces, the server's dots, and the three highlights.
+   * The flip is a seat view, not a server fact - black's chair reads the board
+   * from rank 1 up - so it follows `myColor`, and a watcher keeps white below.
+   */
+  render(p: Projection): void {
+    const last = p.lastMove && typeof p.lastMove === "object" ? { from: p.lastMove.from, to: p.lastMove.to } : null;
+    this.view.render(boardOf(p), targetsOf(p), {
+      selected: this.selected,
+      lastMove: last,
+      checkSquare: checkedKingSquare(p),
     });
-    return obs;
-  };
-  reorient = (newOrientation: ORIENTATION) => {
-    if (newOrientation == this.boardOrientation) {
-      return; //nothing to do
+    this.view.setFlipped(p.myColor === "black");
+  }
+
+  /** A scrub, a takeover, a refusal to move on somebody else's turn: drop it. */
+  clearSelection(): void {
+    this.selected = null;
+  }
+
+  private mayMoveFrom(p: Projection, name: string): boolean {
+    return targetsOf(p).some((t) => t.from === name);
+  }
+
+  private async click(name: string): Promise<void> {
+    const p = this.client.projection();
+    if (!p) {
+      return;
     }
-    this.state = this.state.asOrientation(newOrientation);
-  };
-  canMove = (coords: string, stageId: string) => {
-    // should this not use the provided coords instead?
-    var piece = this.state.get(this.selection ?? "");
-    var t = piece.canMove(stageId, this, false);
-    return t;
-  };
-  select = (coords: string, selected: boolean) => {
-    var piece = this.state.get(coords);
-    if (selected) {
-      piece.selected = true;
-      this.selection = coords;
-    } else {
-      piece.selected = false;
-      this.selection = null;
+    if (this.client.scrubbing()) {
+      this.client.note("this is a replay - press Live to play on the real board", "info");
+      return;
     }
-  };
-  target_ = (coords: string, targeted: boolean) => {
-    let piece = this.state.get(coords);
-    if (targeted) {
-      piece.targeted = true;
-      this.target = coords;
-    } else {
-      piece.targeted = false;
-      this.target = null;
+    if (this.picker.isOpen()) {
+      return;
     }
-  };
-  interrupt = (display: Display | null) => {
-    if (this.target != null) {
-      this.target_(this.target, false);
-    }
-    if (this.selection != null) {
-      if (display) {
-        display.select(this.selection, false);
-      }
-      this.select(this.selection, false);
-    }
-  };
-  hitTest = (coords: string): HIT_RESULT => {
-    var retVal: HIT_RESULT = HIT_RESULT.NONE;
-    if (this.hasSelection()) {
-      var piece = this.state.get(this.selection ?? "");
-      if (this.selection == coords) {
-        retVal = HIT_RESULT.DESELECT;
+    const aimed = targetsOf(p).filter((t) => t.from === this.selected && t.to === name);
+    if (this.selected !== null && aimed.length === 0) {
+      // A second click that is not a target is either a change of mind (another
+      // piece you could move) or a mis-aim. Those read differently to a human, so
+      // the mis-aim says so, and sends nothing.
+      if (this.mayMoveFrom(p, name)) {
+        this.selected = name;
       } else {
-        retVal = HIT_RESULT.MOVE;
+        this.selected = null;
+        this.client.note(`${name} is not a legal target`, "error");
       }
-    } else {
-      var piece = this.state.get(coords);
-      if (piece.type != "blank") {
-        retVal = HIT_RESULT.SELECT;
-      }
+      this.render(p);
+      return;
     }
-    return retVal;
-  };
-
-  set = (coords: string, _type: string | null, piece: Piece | null = null) => {
-    var nCoords = Util.CoordsToNumeric(coords);
-    var x = nCoords[0];
-    var y = nCoords[1];
-    var type: string = _type == null ? "" : _type;
-
-    if (piece == null) {
-      var pType = Util.ParseType(type);
-      var direction = pType[1] == "white" ? -1 : 1;
-      piece = new Piece(coords, type);
-      switch (pType[0]) {
-        case "pawn":
-          piece = new Pawn(coords, type);
-          break;
-        case "blank":
-          piece = new Blank(coords, type);
-          break;
-        case "rook":
-          piece = new Rook(coords, type);
-          break;
-        case "bishop":
-          piece = new Bishop(coords, type);
-          break;
-        case "knight":
-          piece = new Knight(coords, type);
-          break;
-        case "king":
-          piece = new King(coords, type);
-          break;
-        case "queen":
-          piece = new Queen(coords, type);
-          break;
+    if (this.selected === null) {
+      if (this.mayMoveFrom(p, name)) {
+        this.selected = name;
+        this.render(p);
+      } else {
+        this.client.note(`${name} has nothing it may move to`, "error");
       }
+      return;
     }
-    this.state.set(x, y, piece);
-  };
+
+    const from = this.selected;
+    this.selected = null;
+    if (aimed.length > 1) {
+      // Several moves with the same from and to is, by the rules, only ever a
+      // promotion (four pieces), so the picker answers and then the command goes.
+      this.render(p);
+      this.picker.open(p.turn ?? p.myColor ?? "white", (to) => {
+        if (to === null) {
+          this.client.note("promotion cancelled", "info");
+        } else {
+          void this.send(from, name, to);
+        }
+      });
+      return;
+    }
+
+    if (p.myRole !== "player" || p.mySeat === null) {
+      // A watcher is shown the side-to-move's dots on purpose, but may not move;
+      // the honest answer is that it is watching, not a fake server refusal.
+      this.render(p);
+      this.client.note("you are watching: only the two seated players can move pieces", "info");
+      return;
+    }
+
+    this.render(p);
+    await this.send(from, name, null);
+  }
+
+  private async send(from: string, to: string, promoteTo: string | null): Promise<void> {
+    const fields: Record<string, unknown> = { from, to };
+    if (promoteTo) {
+      fields.promoteTo = promoteTo;
+    }
+    const out = await this.client.command("move", fields);
+    if (!out.ok) {
+      // The server's own sentence, verbatim - "e7 to e6 is not a legal target",
+      // "white is seated here and it is black to move". Nothing here rephrases a
+      // rule the server owns.
+      this.client.note(out.message, "error");
+    }
+  }
 }

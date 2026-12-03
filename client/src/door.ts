@@ -1,0 +1,377 @@
+// The front door: one box, one verb, and a preview before anything is spent.
+//
+// The door's job is to make a pasted code safe. Three things happen in order.
+//
+// (1) The string is verified locally (`codes.ts`), before any request. A wrong
+//     length or a character outside the alphabet is answerable from the string
+//     alone; saying "that is a typo" costs nothing, whereas asking the server costs
+//     a round trip and a rate-limit token - and the two failures read to a human as
+//     different problems.
+//
+// (2) `POST /api/resolve` previews the code: what table it points at, who is in it,
+//     what format, how long it lives, whether it is a door at all. The preview is
+//     side-effect free, so showing it cannot spend anything.
+//
+// (3) Only then does the one spend-once verb run (`enter`, or `create` for a new
+//     table), and only when the player has said who they are. A resume or watch code
+//     needs no name; an invite needs one exactly when the seat is still empty, and
+//     the preview is what says whether it is.
+//
+// The failure classes the door must tell apart are the server's own codes:
+// `typo`/`length`/`alphabet` (the string is wrong), `claimed` (somebody got there
+// first), `expired` (the table aged out), `rotated` and `revoked` (that credential
+// was reissued), `unknown` (nothing ever issued it). Collapsing `typo` into
+// `unknown` is what makes a mistyped paste look like a dead invitation, so the door
+// keeps them apart on purpose.
+import { createTable, enterCode, isApiError, resolveCode } from "./cmd.js";
+import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
+import { byId, clear, make, replaceText, show } from "./display.js";
+import { decodeSession, type Preview } from "./types.js";
+
+export interface DoorResult {
+  /** The canonical code that got this tab in, or null when it created the table. */
+  code: string | null;
+  /** What this tab holds now, which decides what it may store and nag about. */
+  kind: "resume" | "watch";
+  session: Record<string, unknown>;
+}
+
+export interface DoorHooks {
+  onEnter(result: DoorResult): void;
+  onStatus(message: string, kind: "error" | "info"): void;
+}
+
+/** The sentences the door shows for the server's failure names. */
+function doorMessage(code: string, message: string): string {
+  switch (code) {
+    case "claimed":
+      return "already claimed - whoever opened that invite first is sitting in that seat";
+    case "expired":
+      return "expired - that table has aged out; a table lives until 30 days after its last move";
+    case "rotated":
+      return "that code has been rotated - a new link was issued for it and this one is retired";
+    case "revoked":
+      return "that invite was rotated - ask for a new link";
+    case "unknown":
+    case "unknown_table":
+      return "no table has ever issued that code - check the characters, or ask for a fresh link";
+    case "bad_name":
+      return "a player needs a name to sit down with";
+    default:
+      return message;
+  }
+}
+
+export class Door {
+  private readonly previewBox: HTMLElement;
+  private busy = false;
+
+  constructor(hooks: DoorHooks) {
+    this.previewBox = mustGet("doorPreview");
+    const form = byId("doorForm");
+    if (form) {
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.previewThenWait(hooks);
+      });
+    }
+    const create = byId("createForm");
+    if (create) {
+      create.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.create(hooks);
+      });
+    }
+    on("btnNewTable", () => {
+      this.show("new");
+    });
+    on("btnDoorBack", () => {
+      this.show("door");
+    });
+    // The format select decides whether a length field is part of the form, and the
+    // clock checkbox whether the minutes field is, so both are wired, not guessed at
+    // submit time.
+    const format = byId("inpFormat");
+    if (format) {
+      format.addEventListener("change", () => {
+        const value = format instanceof HTMLSelectElement ? format.value : "";
+        const needs = value === "bestOf" || value === "playN";
+        show("seriesLenRow", needs);
+        const len = byId("inpSeriesLen");
+        if (needs && len instanceof HTMLInputElement && !len.value) {
+          len.value = "3";
+        }
+      });
+    }
+    const clock = byId("inpClock");
+    if (clock) {
+      clock.addEventListener("change", () => {
+        show("clockRows", clock instanceof HTMLInputElement && clock.checked === true);
+      });
+    }
+  }
+
+  /** Which face of the door is up: the code box, or the new-table form. */
+  show(which: "door" | "new"): void {
+    show("doorPane", which === "door");
+    show("newPane", which === "new");
+    clear(this.previewBox);
+    show("doorPreview", false);
+    const input = byId("inpCode");
+    if (which === "door" && input instanceof HTMLInputElement) {
+      input.focus();
+    }
+  }
+
+  /** Put a code in the box (a fragment link brought one) without entering it. */
+  setCode(code: string): void {
+    const input = byId("inpCode");
+    if (input instanceof HTMLInputElement) {
+      input.value = groupCode(code);
+    }
+  }
+
+  /**
+   * Verify locally, then preview, then wait for the player's verb. Split out so
+   * `main.ts` can run the same sequence for a fragment link, where the code arrives
+   * from the URL instead of from the box.
+   */
+  async previewThenWait(hooks: DoorHooks): Promise<void> {
+    const input = byId("inpCode");
+    const raw = input instanceof HTMLInputElement ? input.value : "";
+    const explained = explainCode(raw);
+    if (explained) {
+      // Never sent to the server: the string itself says it is wrong, and the
+      // server would only agree more expensively.
+      hooks.onStatus(explained.message, "error");
+      clear(this.previewBox);
+      show("doorPreview", false);
+      return;
+    }
+    const canon = decodeAnyCode(raw);
+    if (!canon.ok) {
+      return;
+    }
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const res = await resolveCode(canon.canon);
+      if (isApiError(res)) {
+        hooks.onStatus(doorMessage(res.code, res.message), "error");
+        clear(this.previewBox);
+        show("doorPreview", false);
+        return;
+      }
+      const preview = res.preview as Preview | undefined;
+      if (!preview) {
+        hooks.onStatus("the server answered the preview with nothing to show", "error");
+        return;
+      }
+      this.paintPreview(preview, canon.canon, hooks);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** The code the preview currently on screen belongs to. */
+  private previewedCanon = "";
+
+  private paintPreview(preview: Preview, canon: string, hooks: DoorHooks): void {
+    clear(this.previewBox);
+    this.previewedCanon = canon;
+    const open = preview.seatNames.map((n) => n ?? "(open seat)");
+    const lines: string[] = [];
+    if (preview.kind === "watch") {
+      lines.push(preview.headline);
+      lines.push(`${open[0]} vs ${open[1]} - ${describeSeries(preview)}`);
+      lines.push("a watch link shows the board live and asks for nothing");
+    } else if (preview.kind === "invite" || preview.kind === "join") {
+      const seat = preview.seat === 0 ? "A" : preview.seat === 1 ? "B" : "one";
+      lines.push(`${preview.seatNames[0] ?? "A player"} invited you to seat ${seat}`);
+      lines.push(`${describeSeries(preview)} - kept ${preview.expiresInDays} more days after the last move`);
+      lines.push("sitting down mints its own resume code, which is the thing to keep");
+    } else {
+      lines.push(preview.headline);
+      lines.push(`${describeSeries(preview)} - kept ${preview.expiresInDays} more days after the last move`);
+      lines.push("this is a resume code: it takes the seat it belongs to");
+    }
+    for (const line of lines) {
+      this.previewBox.appendChild(make("p", "previewLine", line));
+    }
+
+    const actions = make("div", "previewActions");
+    const seatTaken = preview.seatNames[preview.seat ?? 0] !== null;
+    if (preview.myRole === "player" && !seatTaken) {
+      // The seat is empty, so a name is needed, and this is the only moment the
+      // door asks for one: an occupied resume code is the same person coming back.
+      const label = make("label", "field", "your name");
+      const name = document.createElement("input");
+      name.id = "inpName";
+      name.className = "inp";
+      name.maxLength = 48;
+      name.autocomplete = "name";
+      label.appendChild(name);
+      actions.appendChild(label);
+    }
+    const go = make("button", "btn primary", preview.myRole === "watcher" ? "Watch" : "Sit down");
+    go.type = "button";
+    go.addEventListener("click", () => {
+      const nameInput = byId("inpName");
+      const name = nameInput instanceof HTMLInputElement ? nameInput.value.trim() : "";
+      void this.enter(this.previewedCanon, name || undefined, hooks);
+    });
+    actions.appendChild(go);
+    this.previewBox.appendChild(actions);
+    show("doorPreview", true);
+    const focus = byId("inpName");
+    if (focus instanceof HTMLInputElement) {
+      focus.focus();
+      focus.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          go.click();
+        }
+      });
+    }
+  }
+
+  /** The one spend-once request. `main.ts` calls this too, for a fragment link. */
+  async enter(canon: string, name: string | undefined, hooks: DoorHooks): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const res = await enterCode(canon, name);
+      if (isApiError(res)) {
+        hooks.onStatus(doorMessage(res.code, res.message), "error");
+        return;
+      }
+      const session = decodeSession(res);
+      if (!session) {
+        hooks.onStatus("the server let that code in but sent no session back", "error");
+        return;
+      }
+      // A watch code opens a view; anything else this tab now holds is a seat's
+      // credential, which is what the storage and the leave-nag are about.
+      hooks.onEnter({ code: canon, kind: session.role === "watcher" ? "watch" : "resume", session: res });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** *New table*: the door's other verb, and the only entry that needs no code. */
+  private async create(hooks: DoorHooks): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const value = (id: string): string => {
+      const el = byId(id);
+      return el instanceof HTMLInputElement || el instanceof HTMLSelectElement ? el.value : "";
+    };
+    const name = value("inpMyName").trim();
+    if (!name) {
+      hooks.onStatus("a table needs a name to sit down with", "error");
+      return;
+    }
+    const format = value("inpFormat") || "single";
+    const seriesLen = format === "single" ? 1 : Math.max(1, Math.trunc(Number(value("inpSeriesLen")) || 1));
+    const clockEl = byId("inpClock");
+    let clock: { wMs: number; bMs: number } | null = null;
+    if (clockEl instanceof HTMLInputElement && clockEl.checked) {
+      const minutes = Math.max(1, Math.trunc(Number(value("inpClockMinutes")) || 10));
+      clock = { wMs: minutes * 60_000, bMs: minutes * 60_000 };
+    }
+    const variant = value("inpVariant") || "chess:standard";
+    const [game, variantName] = variant.includes(":") ? variant.split(":") : ["chess", variant];
+    this.busy = true;
+    try {
+      const res = await createTable({
+        game,
+        variant: variantName || "standard",
+        format,
+        seriesLen,
+        sides: value("inpSides") || "alternate",
+        clock,
+        name,
+        tableName: value("inpTableName").trim() || undefined,
+      });
+      if (isApiError(res)) {
+        hooks.onStatus(doorMessage(res.code, res.message), "error");
+        return;
+      }
+      hooks.onEnter({ code: null, kind: "resume", session: res });
+    } finally {
+      this.busy = false;
+    }
+  }
+}
+
+function describeSeries(preview: Preview): string {
+  const format =
+    preview.format === "single"
+      ? "one game"
+      : preview.format === "bestOf"
+        ? `best of ${preview.seriesLen}`
+        : `play ${preview.seriesLen} games`;
+  const sides =
+    preview.sides === "alternate"
+      ? "colours alternate"
+      : preview.sides === "random"
+        ? "colours drawn at random"
+        : "fixed colours";
+  const clock = preview.clocks ? ` - ${Math.round(preview.clocks.wMs / 60_000)} minutes each` : " - no clock";
+  return `${format} - ${sides}${clock}`;
+}
+
+function on(id: string, fn: () => void): void {
+  const el = byId(id);
+  if (el) {
+    el.addEventListener("click", fn);
+  }
+}
+
+function mustGet(id: string): HTMLElement {
+  const el = byId(id);
+  if (!el) {
+    throw new Error(`the page has no #${id}`);
+  }
+  return el;
+}
+
+/** The door's one visible status line, which both faces share. */
+export function setDoorStatus(message: string, kind: "error" | "info"): void {
+  const el = byId("doorStatus");
+  if (!el) {
+    return;
+  }
+  replaceText(el, message);
+  el.classList.toggle("error", kind === "error");
+  el.classList.toggle("info", kind === "info");
+  show("doorStatus", message.length > 0);
+}
+
+/** The variant list is the server's own, read from `/api/version` when the door opens. */
+export function fillVariants(games: { id: string; variants: Record<string, string> }[]): void {
+  const select = byId("inpVariant");
+  if (!(select instanceof HTMLSelectElement)) {
+    return;
+  }
+  clear(select);
+  for (const game of games) {
+    for (const [variant, label] of Object.entries(game.variants)) {
+      const opt = document.createElement("option");
+      opt.value = `${game.id}:${variant}`;
+      opt.textContent = `${game.id} - ${label}`;
+      select.appendChild(opt);
+    }
+  }
+  if (select.options.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "chess:standard";
+    opt.textContent = "chess - Standard";
+    select.appendChild(opt);
+  }
+}

@@ -12,5 +12,10 @@ docker-compose.yml text eol=lf
 # would otherwise win for these files.
 client/** -text
 
-# The shipped bundle is the artifact the deploy serves and scripts/verify.sh hashes.
-public/index.js -text
+# The shipped bundle is the artifact the deploy serves; verify.sh section 1, scripts/bundle-
+# sha256.txt and the image's own /app/public copy all hash it, so a checkout that normalized its
+# line endings would fail the byte-identity gate. The name is content-hashed and changes every
+# build, so pin the family, not one file: -text means "store and check out verbatim". (The old
+# 2023 webchess2 bundle public/index.js used this line; it is retired, and public/main.*.js is the
+# build this repo produces.)
+public/main.*.js -text

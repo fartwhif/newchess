@@ -1,129 +1,80 @@
-import { Observable, Subscriber } from "rxjs";
-import { Board } from "./board";
-import { Display } from "./display";
-import { Input } from "./input";
-import { Util } from "./util";
+// The promotion picker, and the rule that makes it necessary: the server refuses
+// a `move` onto a promotion square unless `promoteTo` already names the piece
+// (`bad_promotion`), so the choice has to be made **before** the command is sent.
+// There is no second round trip and no server-side default.
+//
+// The picker is four sprite squares, so it uses the same tileset the board does
+// and needs nothing new in `public/img`.
 
-export class PickResult {
-  code: number;
-  type: string;
-  constructor({ code = -1, type = "" }) {
-    this.code = code;
-    this.type = type;
-  }
-}
+import type { Side } from "./types.js";
 
-export class Promotion {
-  input: Input;
-  display: Display;
-  board: Board;
-  pickHandler: Subscriber<PickResult> | null = null;
-  color: string;
+/** The four letters the server accepts in `promoteTo`. */
+export type PromoteTo = "q" | "r" | "b" | "n";
 
-  constructor(input: Input, display: Display, board: Board) {
-    this.input = input;
-    this.display = display;
-    this.board = board;
-    this.pickHandler = null;
-    this.pick = this.pick.bind(this);
-    this.pickCancel = this.pickCancel.bind(this);
-    this.color = "";
-  }
-  pickCancel = (): void => {
-    if (this.pickHandler != null) {
-      this.pickHandler.next({ code: 2, type: "" });
-      this.pickHandler = null;
-      let el = $("#promotionPicker");
-      if (el.hasClass("promotionPickerActive")) {
-        el.removeClass("promotionPickerActive");
-      }
-      if (!el.hasClass("promotionPicker")) {
-        el.addClass("promotionPicker");
-      }
+const CHOICES: { letter: PromoteTo; piece: string }[] = [
+  { letter: "q", piece: "queen" },
+  { letter: "r", piece: "rook" },
+  { letter: "b", piece: "bishop" },
+  { letter: "n", piece: "knight" },
+];
+
+export class PromotionPicker {
+  private readonly panel: HTMLElement;
+  private readonly squares: HTMLElement;
+  private pick: ((to: PromoteTo | null) => void) | null = null;
+
+  constructor(panelId: string, squaresId: string) {
+    const panel = document.getElementById(panelId);
+    const squares = document.getElementById(squaresId);
+    if (!panel || !squares) {
+      throw new Error(`the page has no #${panel ? squaresId : panelId} for the promotion picker`);
     }
-  };
+    this.panel = panel;
+    this.squares = squares;
+  }
 
-  pick = (_color: string, auto: boolean): Observable<PickResult> => {
-    var obs: Observable<PickResult> = new Observable<PickResult>((_obs) => {
-      this.pickCancel();
-      this.color = _color;
-      let types = ["rook", "bishop", "queen", "knight"];
+  /**
+   * Show the picker for `color` (the promoting side, so the sprites are the
+   * right colour) and call `onPick` with the chosen letter, or with null when
+   * the player changes their mind. The callback is cleared first, so opening a
+   * second picker cannot leave the first one's caller waiting.
+   */
+  open(color: Side, onPick: (to: PromoteTo | null) => void): void {
+    this.close();
+    this.pick = onPick;
+    this.squares.textContent = "";
+    for (const choice of CHOICES) {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = `sprite big promote-choice ${choice.piece}-${color}`;
+      el.title = `promote to ${choice.piece}`;
+      el.setAttribute("aria-label", `promote to ${choice.piece}`);
+      el.addEventListener("click", () => this.choose(choice.letter));
+      this.squares.appendChild(el);
+    }
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn cancel";
+    cancel.textContent = "cancel";
+    cancel.addEventListener("click", () => this.choose(null));
+    this.squares.appendChild(cancel);
+    this.panel.classList.remove("hidden");
+  }
 
-      if (auto) {
-        let type = types[Util.getRandomInt2(0, types.length - 1)];
-        _obs.next({ code: 0, type: type + "-" + this.color });
-        return;
-      }
-      this.pickHandler = _obs;
-      let locs = ["a1", "a2", "a3", "a4"];
-      $("#promotionPicker").removeClass("promotionPicker");
-      $("#promotionPicker").addClass("promotionPickerActive");
-      for (let i = 0; i < types.length; i++) {
-        const type = types[i];
-        let selector = "#pickboard>div>#a" + (i + 1);
-        let otherC = type + "-" + Util.otherColor(this.color);
-        let C = type + "-" + this.color;
-        if ($(selector).hasClass(otherC)) {
-          $(selector).removeClass(otherC);
-        }
-        if (!$(selector).hasClass(C)) {
-          $(selector).addClass(C);
-        }
-        $(selector).one("click", (k) => {
-          if (this.pickHandler != null) {
-            let loc = k.target.id;
-            for (let a = 0; a < locs.length; a++) {
-              const _loc = locs[a];
-              if (_loc == loc) {
-                let _type = types[a];
-                this.pickHandler?.next({ code: 0, type: _type + "-" + this.color });
-                this.pickHandler = null;
-                $("#promotionPicker").addClass("promotionPicker");
-                $("#promotionPicker").removeClass("promotionPickerActive");
-              }
-            }
-          }
-        });
-      }
-    });
-    return obs;
-  };
-  promote = (coords: string, color: string, auto: boolean): Observable<number> => {
-    var obs: Observable<number> = new Observable<number>((_obs) => {
-      this.board.select(coords, true);
-      this.display.select(coords, true);
-      this.pick(
-        color,
-        auto
-      ).subscribe((pickResult) => {
-        if (pickResult.code == 0) {
-          let newStageId = Util.makeId(6);
-          this.display.select(coords, true);
-          Util.wrMove(
-            this.board.history[this.board.history.length - 1],
-            newStageId,
-            coords,
-            pickResult.type,
-            "",
-            "",
-            0
-          ).subscribe((success) => {
-            if (success) {
-              this.board.interrupt(this.display);
-              this.display.select(coords, false);
-              this.board.set(coords, pickResult.type, null);
-              this.display.setPiece(coords, pickResult.type);
-              this.board.history.push(newStageId);
-              _obs.next(0);
-            } else {
-              _obs.next(1);
-            }
-          });
-        } else {
-          _obs.next(2);
-        }
-      });
-    });
-    return obs;
-  };
+  private choose(to: PromoteTo | null): void {
+    const done = this.pick;
+    this.pick = null;
+    this.close();
+    if (done) {
+      done(to);
+    }
+  }
+
+  close(): void {
+    this.panel.classList.add("hidden");
+  }
+
+  isOpen(): boolean {
+    return !this.panel.classList.contains("hidden");
+  }
 }

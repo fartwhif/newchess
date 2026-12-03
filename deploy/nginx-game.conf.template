@@ -2,7 +2,22 @@
 # Filled from .env by deploy/nginx-game.conf.template -> /etc/nginx/conf.d/<host>.conf
 # (see the fill command in the plan's Step 11). The ACME webroot location MUST precede the
 # 301: certbot's HTTP-01 token lives at a bare root name, and a redirect-only :80 server
-# answers it from the default server instead of the webroot.
+# answers it from the default server instead of the webroot. This host's renewal conf is
+# authenticator = webroot (NOT the nginx plugin), so nothing injects a location for it: if
+# this location is lost, renewal fails silently 60 days later.
+#
+# The transport split: this app holds two kinds of connection open for the length of a game
+# (a WebSocket at /api/ws and an SSE stream at /w/<code>/stream). The generic location below
+# would buffer both and cut them at the 60s read timeout, which shows up as "the board stops
+# updating" rather than as an error, so each gets its own location. $connection_upgrade comes
+# from the map at the bottom, which is what forwards Upgrade/Connection verbatim when they are
+# present and closes cleanly when they are not.
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 80;
     listen [::]:80;
@@ -36,17 +51,78 @@ server {
     add_header X-Frame-Options DENY always;
     add_header X-Content-Type-Options nosniff always;
 
-    # connect_timeout 5s: the origin has no published host port, so a dead tunnel would
-    # otherwise cost the 60s default and look like a hung site. Nothing here long-polls (the
-    # client polls at 1s and every response is immediate), so the default 60s read timeout is
-    # right and needs no override.
+    # connect_timeout 5s everywhere: the origin has no published host port, so a dead tunnel
+    # would otherwise cost the 60s default and look like a hung site rather than a down one.
+    #
+    # The command body ceiling is 256 KB, matching src/api.ts's MAX_BODY_BYTES, and is NOT the
+    # retired contract's 2 MB: the old figure existed because a client uploaded a whole 66-column
+    # board per move. A move command is a seat, a cmdId and two squares, so a bigger ceiling here
+    # only widens the window for a flood to reach the app's JSON parser. nginx's 413 is a plain
+    # 413, not the app's 400 bad_command; the app's own limit is the one that answers in the
+    # shape the client handles, and this one is the cheap outer wall.
     location / {
         proxy_pass http://__WG_APP_ADDRESS__:80;
         proxy_http_version 1.1;
         proxy_connect_timeout 5s;
+        client_max_body_size 256k;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # A command's body is the only thing that carries a payload worth limiting by size, and it
+    # is the one path where a wrong ceiling changes what a legal move can say.
+    location ^~ /api/cmd/ {
+        proxy_pass http://__WG_APP_ADDRESS__:80;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        client_max_body_size 256k;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # The WebSocket. proxy_read_timeout is the gap in bytes nginx tolerates before it closes the
+    # upstream: the server answers the client's `ping` frames and pushes events, but emits nothing
+    # on a table where nobody moves, so a quiet game is quiet on the wire and keeping it warm is
+    # the client's job. 60s would survive a healthy client, and 3600s is what makes a long think,
+    # an async game, or a laptop that slept through a move reconnect on the client's own terms
+    # instead of nginx deciding mid-game. proxy_send_timeout is matched for symmetry: one socket
+    # carries both directions.
+    location = /api/ws {
+        proxy_pass http://__WG_APP_ADDRESS__:80;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+
+    # The spectator stream. buffering off is the load-bearing line: SSE is a stream of small
+    # frames, and with buffering on nginx holds them until its buffer fills, so a watcher sees
+    # the position lag by however many moves fit in 16 KB and calls it "slow" rather than
+    # "buffered". X-Accel-Buffering: no is sent by the app as well; the directive here is what
+    # makes it work even if that header is stripped by an intermediate.
+    location ~ ^/w/[^/]+/stream$ {
+        proxy_pass http://__WG_APP_ADDRESS__:80;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
     }
 }

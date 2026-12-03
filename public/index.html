@@ -4,126 +4,183 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<meta name="description" content="Play Chess">
-	<title>Play Chess</title>
-	<link rel="stylesheet" href="./css/style.css" />
-	<script src="./index.js"></script>
-
+	<meta name="description" content="Two seats, one board, and a code that is the identity.">
+	<title>New Chess</title>
+	<link rel="stylesheet" href="/css/style.css" />
+	<link rel="icon" href="/favicon.ico">
+	<script defer src="/main.31243066.js"></script>
 </head>
 
-<body class="bod">
-	<section>
-		<div>
-			<div class="board">
-				<div class="row">
-					<div id="a8" class="bg1 sprite blank"></div>
-					<div id="b8" class="bg2 sprite blank"></div>
-					<div id="c8" class="bg1 sprite blank"></div>
-					<div id="d8" class="bg2 sprite blank"></div>
-					<div id="e8" class="bg1 sprite blank"></div>
-					<div id="f8" class="bg2 sprite blank"></div>
-					<div id="g8" class="bg1 sprite blank"></div>
-					<div id="h8" class="bg2 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a7" class="bg2 sprite blank"></div>
-					<div id="b7" class="bg1 sprite blank"></div>
-					<div id="c7" class="bg2 sprite blank"></div>
-					<div id="d7" class="bg1 sprite blank"></div>
-					<div id="e7" class="bg2 sprite blank"></div>
-					<div id="f7" class="bg1 sprite blank"></div>
-					<div id="g7" class="bg2 sprite blank"></div>
-					<div id="h7" class="bg1 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a6" class="bg1 sprite blank"></div>
-					<div id="b6" class="bg2 sprite blank"></div>
-					<div id="c6" class="bg1 sprite blank"></div>
-					<div id="d6" class="bg2 sprite blank"></div>
-					<div id="e6" class="bg1 sprite blank"></div>
-					<div id="f6" class="bg2 sprite blank"></div>
-					<div id="g6" class="bg1 sprite blank"></div>
-					<div id="h6" class="bg2 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a5" class="bg2 sprite blank"></div>
-					<div id="b5" class="bg1 sprite blank"></div>
-					<div id="c5" class="bg2 sprite blank"></div>
-					<div id="d5" class="bg1 sprite blank"></div>
-					<div id="e5" class="bg2 sprite blank"></div>
-					<div id="f5" class="bg1 sprite blank"></div>
-					<div id="g5" class="bg2 sprite blank"></div>
-					<div id="h5" class="bg1 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a4" class="bg1 sprite blank"></div>
-					<div id="b4" class="bg2 sprite blank"></div>
-					<div id="c4" class="bg1 sprite blank"></div>
-					<div id="d4" class="bg2 sprite blank"></div>
-					<div id="e4" class="bg1 sprite blank"></div>
-					<div id="f4" class="bg2 sprite blank"></div>
-					<div id="g4" class="bg1 sprite blank"></div>
-					<div id="h4" class="bg2 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a3" class="bg2 sprite blank"></div>
-					<div id="b3" class="bg1 sprite blank"></div>
-					<div id="c3" class="bg2 sprite blank"></div>
-					<div id="d3" class="bg1 sprite blank"></div>
-					<div id="e3" class="bg2 sprite blank"></div>
-					<div id="f3" class="bg1 sprite blank"></div>
-					<div id="g3" class="bg2 sprite blank"></div>
-					<div id="h3" class="bg1 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a2" class="bg1 sprite blank"></div>
-					<div id="b2" class="bg2 sprite blank"></div>
-					<div id="c2" class="bg1 sprite blank"></div>
-					<div id="d2" class="bg2 sprite blank"></div>
-					<div id="e2" class="bg1 sprite blank"></div>
-					<div id="f2" class="bg2 sprite blank"></div>
-					<div id="g2" class="bg1 sprite blank"></div>
-					<div id="h2" class="bg2 sprite blank"></div>
-				</div>
-				<div class="row">
-					<div id="a1" class="bg2 sprite blank"></div>
-					<div id="b1" class="bg1 sprite blank"></div>
-					<div id="c1" class="bg2 sprite blank"></div>
-					<div id="d1" class="bg1 sprite blank"></div>
-					<div id="e1" class="bg2 sprite blank"></div>
-					<div id="f1" class="bg1 sprite blank"></div>
-					<div id="g1" class="bg2 sprite blank"></div>
-					<div id="h1" class="bg1 sprite blank"></div>
-				</div>
+<body>
+	<main>
+		<!-- Every screen is here and hidden; the app shows one of them. Nothing is
+		     built at run time, so a missing affordance is a missing line in this
+		     file rather than a race with a script. -->
 
+		<!-- The front door: one box, one verb, and a preview before anything is
+		     spent. Its faces are the two things a visitor can do. -->
+		<div id="doorPane">
+				<h1 class="doorTitle">New Chess</h1>
+				<p class="doorHint">Paste a code, or make a table. Nothing here needs an account.</p>
+				<form id="doorForm">
+					<label class="field" for="inpCode">code or link
+						<input class="inp" id="inpCode" type="text" autocomplete="off" spellcheck="false"
+							placeholder="0000-000  0000-0001-F  0000-0000-0001-Q">
+					</label>
+					<div class="btnRow">
+						<button class="btn primary" id="btnResolve" type="submit">Look it up</button>
+						<button class="btn" id="btnNewTable" type="button">New table</button>
+					</div>
+				</form>
+				<div id="doorPreview" class="hidden"></div>
 			</div>
-			<div id="promotionPicker" class="promotionPicker">
-				<div class="board" id="pickboard">
-					<div class="row">
-						<div id="a1" class="bg3 sprite big hovera"></div>
-						<div id="a2" class="bg3 sprite big hovera"></div>
-						<div id="a3" class="bg3 sprite big hovera"></div>
-						<div id="a4" class="bg3 sprite big hovera"></div>
+
+		<div id="newPane" class="hidden">
+				<h1 class="doorTitle">New table</h1>
+				<p class="doorHint">Two seats, a series, and a clock you can leave off.</p>
+				<form id="createForm">
+					<div class="formGrid">
+						<label class="field" for="inpVariant">game
+							<select class="inp" id="inpVariant">
+								<option value="chess:standard">Chess - standard</option>
+							</select>
+						</label>
+						<label class="field" for="inpMyName">your name
+							<input class="inp" id="inpMyName" type="text" maxlength="48" autocomplete="nickname">
+						</label>
+						<label class="field" for="inpFormat">series
+							<select class="inp" id="inpFormat">
+								<option value="single">single game</option>
+								<option value="bestOf">best of N</option>
+								<option value="playN">play N games</option>
+							</select>
+						</label>
+						<label class="field hidden" for="inpSeriesLen" id="seriesLenRow">games
+							<input class="inp" id="inpSeriesLen" type="number" min="1" max="31" value="3">
+						</label>
+						<label class="field" for="inpSides">colours
+							<select class="inp" id="inpSides">
+								<option value="alternate">alternate</option>
+								<option value="random">drawn at random</option>
+								<option value="fixed">fixed</option>
+							</select>
+						</label>
+						<label class="field" for="inpTableName">table name (optional)
+							<input class="inp" id="inpTableName" type="text" maxlength="48" placeholder="Table">
+						</label>
+						<label class="field" for="inpClock">
+							<input id="inpClock" type="checkbox"> use a clock
+						</label>
+						<label class="field hidden" for="inpClockMinutes" id="clockRows">minutes each
+							<input class="inp" id="inpClockMinutes" type="number" min="1" max="600" value="10">
+						</label>
+					</div>
+					<div class="btnRow">
+						<button class="btn primary" id="btnCreate" type="submit">Create table</button>
+						<button class="btn" id="btnDoorBack" type="button">back</button>
+					</div>
+				</form>
+			</div>
+
+		<!-- One status line for both faces of the door: a refusal about the code box
+		     and a refusal about the new-table form are the same kind of news, and
+		     hiding it is what the app does when a face succeeds. -->
+		<div id="doorStatus" class="hidden"></div>
+
+		<!-- The table screen: the board, then everything the server says about it.
+		     A watcher gets the same board and none of the buttons. -->
+		<div id="appPane" class="hidden">
+			<div id="boardWrap">
+				<div id="boardArea">
+					<div id="boardLabels"></div>
+					<div id="board"></div>
+					<div id="promotionPicker" class="hidden">
+						<div id="pickSquares"></div>
 					</div>
 				</div>
-			</div>
+				<div id="watchControls" class="hidden">
+					<label class="field" for="delaySelect">my view
+						<select class="inp" id="delaySelect">
+							<option value="0">live</option>
+							<option value="30">30 seconds behind</option>
+							<option value="60">1 minute behind</option>
+						</select>
+					</label>
+					<p id="delayLine"></p>
+				</div>
+			<div id="autoRow" class="hidden">
+					<label class="field" for="inpBotName">auto player's name
+						<input class="inp" id="inpBotName" type="text" maxlength="48" value="Auto">
+					</label>
+					<label class="field" for="inpSeed">seed (same seed, same game)
+						<input class="inp" id="inpSeed" type="text" maxlength="24">
+					</label>
+					<button class="btn" id="btnAuto" type="button">seat the auto player</button>
+					<p id="botNote"></p>
+				</div>
 		</div>
-		<div class="side">
-			<div class="tools">
-				<button type="button" class="toolBtn" id="btnDev1">dev1</button>
-				<button type="button" class="toolBtn" id="btnAbout">about</button>
-				<button type="button" class="toolBtn" id="btnAuto">auto</button>
-				<button type="button" class="toolBtn" id="btnReset">reset</button>
-				<button type="button" class="toolBtn" id="btnFullscreen">fullscreen</button>
-			</div>
-			<div class="help">
-				<a target="_blank" href="https://www.chessvariants.com/d.chess/chess.html">Rules of chess</a>
-				<br>
-				<br>
-				<div id="help_selected"></div>
-			</div>
+
+			<section id="sidePanel">
+				<h2 id="headline"></h2>
+				<p id="statusLine"></p>
+				<p id="tableMeta"></p>
+				<p id="plyLine"></p>
+				<div id="clocks" class="hidden">
+					<span id="clockWhite"></span>
+					<span id="clockBlack"></span>
+				</div>
+				<div id="seatList"></div>
+				<p id="scoreRow" class="hidden"></p>
+				<div id="offerRow" class="hidden"></div>
+				<div id="intermissionRow" class="hidden"></div>
+				<div id="takeBackRow" class="hidden">
+					<p id="takeBackLine"></p>
+					<button class="btn primary" id="btnTakeBack" type="button">Take back</button>
+				</div>
+				<p id="resultRow" class="hidden"></p>
+				<div class="btnRow">
+					<button class="btn small" id="btnResign" type="button">resign</button>
+					<button class="btn small" id="btnDraw" type="button">offer draw</button>
+					<button class="btn small" id="btnReady" type="button">ready</button>
+					<button class="btn small" id="btnRematch" type="button">rematch</button>
+					<button class="btn small" id="btnEndSeries" type="button">end series</button>
+					<button class="btn small" id="btnClaimWin" type="button">claim the win</button>
+					<button class="btn small" id="btnLeave" type="button">leave</button>
+					<button class="btn small" id="btnAbout" type="button">about</button>
+					<button class="btn small" id="btnFullscreen" type="button">fullscreen</button>
+				</div>
+				<div id="noteLine" class="hidden"></div>
+				<p id="connectionLine"></p>
+			</section>
+
+			<section id="historyPanel" class="hidden">
+				<h3>Replay and rewind</h3>
+				<input id="seqSlider" type="range" min="1" max="1" value="1">
+				<p id="seqLine"></p>
+				<div class="btnRow">
+					<button class="btn small" id="btnBack" type="button">&lt;</button>
+					<button class="btn small" id="btnReplay" type="button">replay</button>
+					<button class="btn small" id="btnForward" type="button">&gt;</button>
+					<button class="btn small hidden" id="btnLive" type="button">live</button>
+					<a class="btn small" id="lnkExport" href="#">export</a>
+				</div>
+				<label class="field" for="inpImport">or open a saved game
+					<input id="inpImport" type="file" accept="application/json">
+				</label>
+				<div id="moveList"></div>
+			</section>
+
+			<section id="sharePanel" class="hidden">
+				<h3>Share this table</h3>
+				<div id="shareBody"></div>
+				<p id="shareStatus"></p>
+			</section>
+
+			<!-- A clipboard stand-in: `copy code` needs a selectable node, and this
+			     one lives off-screen so the copy never looks like a flash. -->
+			<textarea id="copyBuffer" aria-hidden="true"></textarea>
 		</div>
-	</section>
+	</main>
 </body>
 
 </html>

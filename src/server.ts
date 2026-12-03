@@ -1,51 +1,67 @@
 import "dotenv/config";
 
+import http from "node:http";
 import path from "node:path";
 
-import express from "express";
-
-import { prisma, initDb } from "./db";
-import { defaultBoard } from "./constants";
-import { makeId } from "./ids";
-import { listenerRouter } from "./listener";
+import { initDb, prisma } from "./db";
+import { loadCodeKeys } from "./codes";
+import { createApp } from "./api";
+// Registers the game modules this process can play. Must be imported before any
+// request is served: the registry itself (`games/index.ts`) holds nothing until
+// a leaf like this one runs.
+import "./games/chess";
+import { startHeartbeat } from "./actors";
 
 const publicDir = path.join(__dirname, "..", "public");
 const port = Number(process.env.PORT ?? 80);
 
 async function main(): Promise<void> {
-  // Applies journal_mode=busy_timeout=synchronous pragmas and verifies the two tables and
-  // the stageId index are the shape the queries assume, so a wrong DATABASE_URL fails here
-  // rather than on the first move.
+  // Two failures before a single request is served, both loud rather than
+  // surprising:
+  // - a missing CODE_LOOKUPS_KEY/CODE_SEAL_KEY would otherwise mean a
+  //   per-process random key, i.e. every code minted before a restart stops
+  //   resolving;
+  // - a wrong DATABASE_URL would otherwise fail on the first move instead of at
+  //   boot (initDb applies the pragmas and asserts the row shape the queries
+  //   assume).
+  loadCodeKeys();
   await initDb();
 
-  // Idempotent: the empty-database branches (op=current's empty 200, op=move/board's 503)
-  // stay reachable in code but never fire in practice.
-  if ((await prisma.board.count()) === 0) {
-    const stageId = makeId(6);
-    await prisma.board.create({ data: defaultBoard(stageId) });
-    console.log(`board seeded (empty database) stageId=${stageId}`);
-  }
+  const { app, close, upgrade } = createApp(publicDir);
 
-  const app = express();
+  // The clock driver (1 s, so a flag lands within a second of the wall clock)
+  // and the expiry sweep (60 s). Both are unref'd: they keep nothing alive that
+  // a shutdown is waiting for.
+  startHeartbeat();
 
-  // The client addresses ./listener.php?op=…, so the router is mounted under that exact
-  // path; ./about.php is what the bundle's "About" button navigates to.
-  app.use("/listener.php", listenerRouter);
-  app.get("/about.php", (_req, res) => {
-    res.type("text/html").sendFile(path.join(publicDir, "about.html"));
-  });
-  app.get("/health", (_req, res) => {
-    res.type("text/plain").send("ok");
-  });
-
-  // Static LAST, which is what makes the reachability contract hold: every real asset is
-  // served, while /nope and /listener.php.bak fall through every handler to Express's 404.
-  // (The unknown-op 200 fall-through is scoped inside the /listener.php router.)
-  app.use(express.static(publicDir, { index: "index.html" }));
-
-  app.listen(port, () => {
+  // `upgrade` is an http.Server event: Express is not a server and never sees
+  // the raw connection, so the WebSocket handshake must be attached here or
+  // every socket request is answered 404 by the router.
+  const server = http.createServer(app);
+  server.on("upgrade", upgrade);
+  server.listen(port, () => {
     console.log(`newchess listening on 0.0.0.0:${port}`);
   });
+
+  let closing = false;
+  const shutdown = (signal: string): void => {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    console.log(`${signal}: closing`);
+    // Sockets first, then the listener, then the pool. A long-lived SSE or WS
+    // would otherwise hold the listener open until its idle timeout.
+    close();
+    server.close(() => {
+      void prisma.$disconnect().finally(() => process.exit(0));
+    });
+    setTimeout(() => {
+      process.exit(0);
+    }, 5_000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 main().catch((e: unknown) => {

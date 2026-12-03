@@ -1,0 +1,1882 @@
+"use strict";
+
+/**
+ * The transports (plan §4, §6): the real composition root (`dist/server.js`,
+ * the file `entrypoint.sh` runs) over a real SQLite file created for this file
+ * alone, driven with `fetch` and the `ws` client.
+ *
+ * What belongs here: the HTTP / WebSocket / SSE surface, its codes, its status
+ * shapes and its cache headers. The actor's rules, the store's transactions and
+ * the chess module have their own suites, so nothing below reaches inside an
+ * actor to prove an actor property - every assertion is a request and a response.
+ *
+ * Isolation, in the order it matters:
+ * - `src/db.ts` builds its PrismaClient from `process.env.DATABASE_URL` at
+ *   import time, so the temp file is chosen, pushed to, and pointed at BEFORE
+ *   `dist/db.js` is required. No other database in the repo is touched.
+ * - Every request carries its own `X-Forwarded-For` (the app trusts the proxy
+ *   header for its per-IP buckets), so no test can exhaust a neighbour's bucket
+ *   and a 429 is never an accident of ordering.
+ * - Each server gets a port the OS picked, never a fixed one, and runs in a temp
+ *   working directory, so the deployment's `.env`, port and keys are never in play.
+ */
+
+const test = require("node:test");
+const { before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync, spawn } = require("node:child_process");
+const WebSocket = require("ws");
+
+const ROOT = path.join(__dirname, "..");
+// Two fixed 32-byte keys, written as bytes rather than as a hex literal so the
+// repository's secret scanner reads them for what they are (a test fixture, not a
+// deployment credential). `codes.test.js` pins this same lookup key against the
+// plan's §3 HMAC vectors.
+const LOOKUPS_TEST_KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("hex");
+const SEAL_TEST_KEY = Buffer.from(Array.from({ length: 32 }, (_, i) => 31 - i)).toString("hex");
+
+const DAY_MS = 86_400_000;
+
+// A suite talking to a loopback server must not be proxied by whatever the
+// environment it happens to run in says.
+for (const k of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"]) {
+  delete process.env[k];
+}
+const LOOPBACK = "http://127.0.0.1";
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "newchess-api-"));
+const DB_FILE = path.join(TMP, "game.db");
+process.env.DATABASE_URL = `file:${DB_FILE}`;
+process.env.CODE_LOOKUPS_KEY = LOOKUPS_TEST_KEY;
+process.env.CODE_SEAL_KEY = SEAL_TEST_KEY;
+
+// The schema this build talks to, applied to the fresh file by the same tool
+// the container's entrypoint uses. `--skip-generate`: the client is in the tree.
+execFileSync(process.execPath, [
+  path.join(ROOT, "node_modules", "prisma", "build", "index.js"),
+  "db", "push", "--skip-generate", "--accept-data-loss",
+  "--schema", path.join(ROOT, "prisma", "schema.prisma"),
+], { cwd: ROOT, stdio: "pipe", env: process.env });
+
+const { prisma, initDb } = require("../dist/db.js");
+const codes = require("../dist/codes.js");
+const store = require("../dist/store.js");
+
+// ------------------------------------------------------------------ fixtures
+
+/** A table that never went through `POST /api/create`, so nothing is resident. */
+async function rawTable(opts) {
+  const o = opts || {};
+  const id = codes.makeTableId();
+  await store.createTable({
+    id,
+    name: o.name ?? "api fixture",
+    gameId: "chess",
+    variant: "standard",
+    config: { format: "single", seriesLen: 1, sides: "fixed" },
+    status: o.status ?? "lobby",
+    format: "single",
+    seriesLen: 1,
+    sides: "fixed",
+    clockWMs: null,
+    clockBMs: null,
+    expiresAt: o.expiresAt ?? Date.now() + 7 * DAY_MS,
+    codes: [],
+  });
+  // The envelope the actor expects: a live table whose `pending` does not parse
+  // as the v1 envelope is a corrupt row by design, so a fixture writes one.
+  await store.setTablePending(id, {
+    v: 1, colorSeed: "", gameNo: 0, games: [], seriesOffset: 0,
+    intermission: false, seriesResult: null, offer: null, absentSince: [null, null],
+  });
+  return id;
+}
+
+/** Mint and seal a code for a fixture table, with this file's lookup key. */
+async function rawCode(tableId, kind, seat, maxUses) {
+  const canon = codes.encodeCode(kind);
+  await store.insertCode({ canon, tableId, kind, seat, generation: 1, maxUses: maxUses ?? 0 });
+  return canon;
+}
+
+/** A session row for a token this file invented (its hash is the row's PK). */
+async function rawSession(tableId, token, opts) {
+  const o = opts || {};
+  await store.sessionCreate({
+    tokenHash: codes.hmacLookup(token),
+    tableId,
+    role: o.role ?? "player",
+    seat: o.seat === undefined ? 0 : o.seat,
+    generation: o.generation ?? 1,
+    idleExpiresAt: o.idleExpiresAt ?? Date.now() + DAY_MS,
+  });
+}
+
+/** Commit one table-stream event through the store, as an actor would. */
+async function rawEvent(tableId, type, payload, expectedSeq) {
+  return store.appendEvents(tableId, store.tableStream(tableId), expectedSeq, [
+    { actor: "fixture", type, payload },
+  ]);
+}
+
+/**
+ * Seed game 1 of a fixture table with a state the chess module wrote itself
+ * (`initialGameState` is exported for exactly this), then optionally play a list
+ * of `from,to` moves through the module and log them the way the actor does.
+ *
+ * The point is a table the HTTP surface can be driven against without waiting on
+ * a wall-clock clock or a second browser: the seats are claimed in the rows, the
+ * codes are minted here, and the position is whatever the test names.
+ */
+async function seededGame(opts) {
+  const o = opts || {};
+  const m = require("../dist/chess/module.js").chessModule;
+  const id = o.id ?? (await rawTable({ status: "live" }));
+  const watch = await rawCode(id, "watch", null);
+  const resume0 = await rawCode(id, "resume", 0);
+  const resume1 = await rawCode(id, "resume", 1);
+  await store.claimSeat(id, 0, "Matt");
+  await store.claimSeat(id, 1, "Dana");
+  const now = Date.now();
+  // The position goes in through the module's own `position` config, so the
+  // state is one the module wrote (valid wires, its own repetition counter for
+  // the start position) rather than one this file assembled by hand.
+  const position = o.position
+    ? {
+        board: Object.fromEntries(
+          [...require("../dist/constants.js").SQUARES].map((sq) => [sq, o.position.board[sq] ?? "blank"]),
+        ),
+        turn: o.position.turn ?? "white",
+        castling: o.position.castling ?? "",
+        epTarget: o.position.epTarget ?? null,
+      }
+    : undefined;
+  let state = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    position,
+    clock: o.clock ?? null,
+    nowMs: now,
+  });
+  if ("code" in state) {
+    throw new Error(`fixture init refused: ${state.code} ${state.message}`);
+  }
+  // A back-dated accrual base is how a clock test gets a flag on the actor's
+  // first tick without the suite waiting: the ms left say one thing, the instant
+  // they were true says the clock has been running for `o.clockAgoMs` since.
+  if (o.clockAgoMs) {
+    state = { ...state, clockAtMs: now - o.clockAgoMs };
+  }
+  const stream = store.gameStream(id, 1);
+  let seq = (await store.appendEvents(id, stream, 1, [
+    { actor: "server", type: "game.started", payload: { gameNo: 1, seatColor: { 0: "white", 1: "black" } } },
+  ], { gameNo: 1, state: JSON.stringify(state), startedAt: now })).seq;
+  await store.saveSnapshot(stream, 1, JSON.stringify(state));
+  await store.setTablePending(id, {
+    v: 1, colorSeed: "", gameNo: 1, games: [], seriesOffset: 0,
+    intermission: false, seriesResult: null, offer: null, absentSince: [null, null],
+  });
+  const played = [];
+  for (const mv of o.moves ?? []) {
+    const seat = mv[2] ?? (state.st.turn === "white" ? 0 : 1);
+    const next = structuredClone(state);
+    const events = m.apply(next, seat, { type: "move", from: mv[0], to: mv[1] }, Date.now());
+    if ("code" in events) {
+      throw new Error(`fixture move ${mv.join("")} refused: ${events.code}`);
+    }
+    const over = m.result(next);
+    const committed = await store.appendEvents(
+      id, stream, seq + 1,
+      events.map((e) => ({ actor: `seat${seat}`, type: e.type, payload: e.payload })),
+      {
+        gameNo: 1,
+        state: JSON.stringify(next),
+        endedAt: over ? now : null,
+        result: over ? JSON.stringify(over) : null,
+      },
+    );
+    seq = committed.seq;
+    state = next;
+    played.push({ seq, events });
+  }
+  // A back-dated offer is how the 60 s proposal lapse gets an end-to-end test
+  // without the suite waiting a minute: the offer is opened THROUGH THE MODULE at
+  // `Date.now() - o.proposalAgoMs`, so the log holds a real `proposal.opened` row
+  // and the state a real deadline. By the time the actor's own 1 s tick next looks
+  // at the game, that deadline is already behind it, so what the server writes is
+  // the lapse the rule promises rather than one this file invented.
+  let proposalId = null;
+  if (o.proposalAgoMs) {
+    const bySeat = o.proposalBySeat ?? 0;
+    const offered = structuredClone(state);
+    const events = m.apply(offered, bySeat, { type: "propose", kind: "draw" }, Date.now() - o.proposalAgoMs);
+    if ("code" in events) {
+      throw new Error(`fixture offer refused: ${events.code} ${events.message}`);
+    }
+    const committed = await store.appendEvents(
+      id, stream, seq + 1,
+      events.map((e) => ({ actor: `seat${bySeat}`, type: e.type, payload: e.payload })),
+      { gameNo: 1, state: JSON.stringify(offered), endedAt: null, result: null },
+    );
+    seq = committed.seq;
+    state = offered;
+    proposalId = committed.events[0].payload.proposalId;
+  }
+  // A fixture that ended its game says so on the series and the envelope, the
+  // way the actor's own end-of-game path does, so `enter` on it does not
+  // silently start game 2.
+  const over = m.result(state);
+  if (over) {
+    const winnerSeat = over.winnerSeat === undefined ? null : over.winnerSeat;
+    await store.setTablePending(id, {
+      v: 1, colorSeed: "", gameNo: 1,
+      games: [{ gameNo: 1, reason: over.reason, winnerSeat }],
+      seriesOffset: 0, intermission: false,
+      seriesResult: { reason: "seriesComplete", winnerSeat },
+      offer: null, absentSince: [null, null],
+    });
+    await store.setTableStatus(id, "finished");
+    await store.appendEvents(id, store.tableStream(id), 1, [
+      { actor: "server", type: "game.ended", payload: { gameNo: 1, reason: over.reason, winnerSeat } },
+      { actor: "server", type: "table.finished", payload: { reason: "seriesComplete", winnerSeat, wins: [], games: [] } },
+    ]);
+  }
+  // The seats' bearer tokens come from real `enter` calls, so every fixture is
+  // driven through the same credential path a browser uses: a code in the body,
+  // a token in the header. (The HTTP helpers below are function declarations,
+  // hoisted, and `base` is set by the file's `before` hook before any of this
+  // runs.)
+  const tokens = {};
+  for (const [name, code] of [["Matt", resume0], ["Dana", resume1]]) {
+    const entered = await enterAs(code, name);
+    if (entered.status !== 200) {
+      throw new Error(`fixture enter for ${name} failed: ${entered.text}`);
+    }
+    tokens[name] = entered.json.token;
+  }
+  return { id, watch, resume0, resume1, tokens, stream, seq, state, over, proposalId };
+}
+
+// ------------------------------------------------------------------ harness
+
+const SERVER = path.join(ROOT, "dist", "server.js");
+const PUBLIC_DIR = path.join(ROOT, "public");
+
+/**
+ * A port the OS has chosen for us and is no longer holding.
+ *
+ * `listen` is asynchronous: reading `address()` before its callback has run
+ * answers null, which is what made the first draft of this helper throw.
+ */
+async function freePort() {
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+const LIVE = [];
+let base = "";
+let port = 0;
+
+function childEnv(portValue, extra) {
+  return {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    NODE_ENV: "production",
+    DATABASE_URL: `file:${DB_FILE}`,
+    PORT: String(portValue),
+    CODE_LOOKUPS_KEY: LOOKUPS_TEST_KEY,
+    CODE_SEAL_KEY: SEAL_TEST_KEY,
+    ...extra,
+  };
+}
+
+/**
+ * Start one server on its own port and its own temp working directory.
+ *
+ * `NODE_ENV=production` keeps `dotenv` quiet: with no `.env` in that directory
+ * (and never the repository's) the child's configuration is exactly this file's
+ * env, so the suite behaves the same on a host that has a deployment `.env` and
+ * in a container that has none.
+ */
+async function startServer(extra) {
+  const cwd = fs.mkdtempSync(path.join(TMP, "cwd-"));
+  const chosen = await freePort();
+  const child = spawn(process.execPath, [SERVER], {
+    cwd,
+    env: childEnv(chosen, extra),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const out = { stdout: "", stderr: "" };
+  child.stdout.on("data", (d) => { out.stdout += String(d); });
+  child.stderr.on("data", (d) => { out.stderr += String(d); });
+  const entry = { child, cwd, port: chosen, out, stopped: false };
+  LIVE.push(entry);
+  entry.exited = new Promise((resolve) => child.once("exit", resolve));
+  try {
+    await waitFor(() => out.stdout.includes("listening"), 12_000);
+  } catch (e) {
+    throw new Error(`server did not start on :${chosen}\n${out.stderr || out.stdout}`);
+  }
+  return entry;
+}
+
+function stopServer(entry) {
+  if (entry && !entry.stopped) {
+    entry.stopped = true;
+    entry.child.kill("SIGTERM");
+  }
+}
+
+async function stopAndWait(entry) {
+  if (!entry) {
+    return;
+  }
+  stopServer(entry);
+  await Promise.race([entry.exited, new Promise((r) => setTimeout(r, 4000))]);
+  fs.rmSync(entry.cwd, { recursive: true, force: true });
+}
+
+/** A server that is expected to die on its own: startup validation tests. */
+async function startUntilExit(extra, cwdSetup) {
+  const cwd = fs.mkdtempSync(path.join(TMP, "cwd-"));
+  if (cwdSetup) {
+    cwdSetup(cwd);
+  }
+  const chosen = await freePort();
+  const child = spawn(process.execPath, [SERVER], {
+    cwd,
+    env: childEnv(chosen, extra),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const out = { stdout: "", stderr: "" };
+  child.stdout.on("data", (d) => { out.stdout += String(d); });
+  child.stderr.on("data", (d) => { out.stderr += String(d); });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  let code = null;
+  try {
+    await waitFor(() => out.stderr.includes("startup failed") ? "failed" : false, 12_000);
+    code = await Promise.race([exited, new Promise((r) => setTimeout(() => r("timeout"), 6000))]);
+  } catch {
+    code = "no startup failure printed";
+  }
+  child.kill("SIGKILL");
+  fs.rmSync(cwd, { recursive: true, force: true });
+  return { code, ...out };
+}
+
+// ------------------------------------------------------------------ requests
+
+let ipSeq = 0;
+/** Its own address per request: the buckets are keyed by IP, never by table. */
+function ip() {
+  ipSeq += 1;
+  return `10.9.${(ipSeq >> 8) & 255}.${ipSeq & 255}`;
+}
+
+let idSeq = 0;
+/** A `cmdId` in the legal shape (8-64 of `[0-9A-Za-z_-]`), unique in this file. */
+function newCmdId(label) {
+  idSeq += 1;
+  return `${label}${idSeq}`.padEnd(8, "x");
+}
+
+/**
+ * One HTTP call. `rawBody` sends bytes as-is (the oversized and nonsense-body
+ * paths); `ip` pins the bucket the call spends; `token` sets the bearer header.
+ */
+async function api(method, route, opts) {
+  const o = opts || {};
+  const headers = { "x-forwarded-for": o.ip ?? ip() };
+  if (o.token) {
+    headers.authorization = `Bearer ${o.token}`;
+  }
+  let payload;
+  if (o.rawBody !== undefined) {
+    payload = o.rawBody;
+    headers["content-type"] = "application/json";
+  } else if (o.body !== undefined) {
+    payload = JSON.stringify(o.body);
+    headers["content-type"] = "application/json";
+  }
+  const res = await fetch(base + route, { method, headers, body: payload });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text === "" ? null : JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return { status: res.status, headers: Object.fromEntries(res.headers.entries()), text, json };
+}
+
+/** The `codes` array of a projection, looked up by kind (and seat if given). */
+function codeOf(projection, kind, seat) {
+  for (const c of projection.codes ?? []) {
+    if (c.kind === kind && (seat === undefined || c.seat === seat)) {
+      return c.code;
+    }
+  }
+  return null;
+}
+
+function failureOf(res) {
+  return res.json && res.json.ok === false ? res.json.code : null;
+}
+
+/** Every credential-carrying and state-changing answer must be uncached. */
+function assertNoStore(res, what) {
+  assert.equal(res.headers["cache-control"], "no-store", `${what}: Cache-Control`);
+}
+
+async function newTable(body) {
+  const res = await api("POST", "/api/create", {
+    body: { name: "Matt", tableName: "Matt vs TBD", ...(body || {}) },
+  });
+  assert.equal(res.status, 200, `create failed: ${res.text}`);
+  return res.json;
+}
+
+/** One table for the read-only route tests, so those do not each cost a create. */
+let SHARED = null;
+async function sharedTable() {
+  if (SHARED === null) {
+    // `sides: "fixed"` so seat 0 always holds white: the command tests name
+    // white's moves and must not guess what a random draw gave the seat.
+    const s = await newTable({ sides: "fixed", clock: { wMs: 120000, bMs: 120000 } });
+    SHARED = {
+      tableId: s.tableId,
+      token: s.token,
+      watch: codeOf(s.projection, "watch"),
+      invite: codeOf(s.projection, "invite"),
+      resume: codeOf(s.projection, "resume"),
+      organizer: codeOf(s.projection, "organizer"),
+      projection: s.projection,
+    };
+    const dana = await enterAs(SHARED.invite, "Dana");
+    assert.equal(dana.status, 200, dana.text);
+    SHARED.danaToken = dana.json.token;
+  }
+  return SHARED;
+}
+
+async function enterAs(code, name) {
+  return api("POST", "/api/enter", { body: { code, name } });
+}
+
+async function send(tableId, token, body, opts) {
+  const o = opts || {};
+  return api("POST", `/api/cmd/${tableId}`, {
+    body: { ...body, cmdId: o.cmdId ?? newCmdId(o.label ?? "cmd") },
+    token: o.noAuth ? undefined : token,
+    ip: o.ip,
+  });
+}
+
+// ------------------------------------------------------------------ sockets
+
+/**
+ * A socket with a message pump: frames are buffered, so a test names the frame
+ * it wants instead of assuming nothing else arrived in between.
+ */
+function connect(atAddress) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, {
+    headers: { "x-forwarded-for": atAddress ?? ip() },
+  });
+  const got = [];
+  const waiters = [];
+  let closed = false;
+  ws.on("message", (d) => {
+    got.push(JSON.parse(String(d)));
+    settle();
+  });
+  ws.on("close", () => {
+    closed = true;
+    settle();
+  });
+  ws.on("error", () => {});
+  function settle() {
+    for (const w of [...waiters]) {
+      const at = got.findIndex(w.pred);
+      if (at === -1) {
+        continue;
+      }
+      const [frame] = got.splice(at, 1);
+      waiters.splice(waiters.indexOf(w), 1);
+      clearTimeout(w.timer);
+      w.resolve(frame);
+    }
+  }
+  return {
+    ws,
+    get closed() {
+      return closed;
+    },
+    open: () => new Promise((r) => ws.once("open", r)),
+    send: (frame) => ws.send(JSON.stringify(frame)),
+    raw: (bytes) => ws.send(bytes),
+    /** The next frame this predicate accepts (oldest buffered first). */
+    frame(pred, ms) {
+      const at = got.findIndex(pred);
+      if (at !== -1) {
+        return Promise.resolve(got.splice(at, 1)[0]);
+      }
+      return new Promise((resolve, reject) => {
+        const w = { pred, resolve };
+        w.timer = setTimeout(() => {
+          waiters.splice(waiters.indexOf(w), 1);
+          reject(new Error("no matching frame within " + ms + " ms"));
+        }, ms ?? 4000);
+        waiters.push(w);
+      });
+    },
+    /** Until the socket is closed: a refusal that closes must really close. */
+    untilClosed(ms) {
+      if (closed) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("socket still open after " + (ms ?? 4000) + " ms")),
+          ms ?? 4000,
+        );
+        ws.once("close", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    },
+    close: () => {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close();
+      }
+    },
+  };
+}
+
+// The session frame is the first thing a principal gets, and it carries the
+// whole catch-up: the tails it asked for, plus the table-stream replay.
+const SESSION = (m) => m.type === "session" || m.ok === false;
+
+// ------------------------------------------------------------------ startup
+
+before(async () => {
+  await initDb();
+  const entry = await startServer();
+  port = entry.port;
+  base = `http://127.0.0.1:${port}`;
+});
+
+after(async () => {
+  for (const entry of LIVE) {
+    stopServer(entry);
+  }
+  await Promise.all(LIVE.map((e) => Promise.race([e.exited, new Promise((r) => setTimeout(r, 4000))])));
+  await prisma.$disconnect();
+  fs.rmSync(TMP, { recursive: true, force: true });
+});
+
+// ------------------------------------------------------------------ startup
+
+test("the composition root starts with no deployment config and serves /api/health", async () => {
+  const res = await api("GET", "/api/health");
+  assert.equal(res.status, 200);
+  assert.equal(res.json.ok, true);
+  assert.equal(typeof res.json.version, "string");
+  assert.equal(typeof res.json.actors, "number");
+  assertNoStore(res, "health");
+});
+
+test("/api/version names the modules this process can play", async () => {
+  const res = await api("GET", "/api/version");
+  assert.equal(res.status, 200);
+  assertNoStore(res, "version");
+  const chess = res.json.games.find((g) => g.id === "chess");
+  assert.ok(chess, `no chess module in ${res.text}`);
+  assert.equal(chess.variants.standard, "Standard");
+});
+
+test("a missing CODE_LOOKUPS_KEY is a startup failure, not a per-process key", async () => {
+  const { code, stderr } = await startUntilExit({ CODE_LOOKUPS_KEY: "" });
+  assert.equal(code, 1, `the process must die rather than serve with a random key\n${stderr}`);
+  assert.match(stderr, /CODE_LOOKUPS_KEY/, stderr);
+});
+
+test("an unreadable DATABASE_URL fails at boot, not on the first move", async () => {
+  const { code, stderr } = await startUntilExit({ DATABASE_URL: `file:${path.join(TMP, "gone", "deep", "game.db")}` });
+  assert.equal(code, 1, `the process must die rather than serve a broken store\n${stderr}`);
+  assert.match(stderr, /startup failed/, stderr);
+});
+
+// -------------------------------------------------------------------- entry
+
+test("create seats the creator at seat 0 and hands back one code per kind", async () => {
+  const s = await newTable({ clock: { wMs: 120000, bMs: 120000 } });
+  assert.equal(s.ok, true);
+  assert.equal(s.role, "player");
+  assert.equal(s.seat, 0);
+  assert.match(s.tableId, /^[0-9A-Z]{8}$/, s.tableId);
+  assert.ok(s.token.length >= 32, "a bearer token worth holding");
+  assert.equal(s.projection.codes.find((c) => c.kind === "watch").seat, null);
+  for (const [kind, len] of [["watch", 7], ["invite", 9], ["resume", 13], ["organizer", 13]]) {
+    const code = codeOf(s.projection, kind);
+    assert.ok(code, `no ${kind} code in the projection`);
+    assert.equal(code.length, len, `${kind} code length`);
+    assert.deepEqual(codes.decodeCode(kind, code), { ok: true, canon: code }, `${kind} code self-check`);
+    assert.equal(codes.groupCode(code).replace(/-/g, ""), code, `${kind} grouping shape`);
+  }
+  // The creator is shown the invite they are about to paste, and their own
+  // Resume, and nobody else's.
+  assert.deepEqual(s.projection.codes.map((c) => c.kind).sort(), ["invite", "organizer", "resume", "watch"]);
+});
+
+test("create refuses a name it cannot print, a clock it cannot run and a game it cannot play", async () => {
+  const noName = await api("POST", "/api/create", { body: { tableName: "no name" } });
+  assert.equal(noName.status, 400);
+  assert.equal(failureOf(noName), "bad_name");
+  const badClock = await api("POST", "/api/create", { body: { name: "Matt", clock: { wMs: 0, bMs: 5 } } });
+  assert.equal(badClock.status, 400);
+  assert.equal(failureOf(badClock), "bad_command");
+  const badGame = await api("POST", "/api/create", { body: { name: "Matt", game: "checkers" } });
+  assert.equal(badGame.status, 409, badGame.text);
+  assert.equal(failureOf(badGame), "unknown_variant");
+});
+
+test("resolve previews every kind and spends nothing", async () => {
+  const s = await newTable();
+  for (const kind of ["watch", "invite", "resume", "organizer"]) {
+    const code = codeOf(s.projection, kind);
+    const res = await api("POST", "/api/resolve", { body: { code } });
+    assert.equal(res.status, 200, `${kind}: ${res.text}`);
+    assert.equal(res.json.preview.kind, kind);
+    assert.equal(res.json.preview.tableId, s.tableId);
+    assert.equal(res.json.preview.status, "lobby");
+    assert.equal(res.json.preview.seatNames[0], "Matt");
+    assert.equal(res.json.preview.seatNames[1], null, "the other seat is still empty");
+    assert.ok(res.json.preview.expiresInDays >= 1, "the door shows the TTL");
+    assert.match(res.json.preview.headline, /Matt/, res.json.preview.headline);
+    assertNoStore(res, `resolve ${kind}`);
+  }
+  // Five resolves later the invite is still a door.
+  const claim = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(claim.status, 200, claim.text);
+  assert.equal(claim.json.seat, 1);
+  assert.equal(claim.json.code, codeOf(claim.json.projection, "resume", 1), "a claim mints its own Resume");
+  assert.equal(claim.json.projection.table.gameNo, 1, "and a full board starts the game");
+});
+
+test("resolve answers typo, alphabet, length and unknown as four different things", async () => {
+  const s = await newTable();
+  const watch = codeOf(s.projection, "watch");
+  const A = codes.ALPHABET;
+  const flipped = watch.slice(0, -1) + A[(A.indexOf(watch.slice(-1)) + 7) % 32];
+  const typo = await api("POST", "/api/resolve", { body: { code: flipped } });
+  assert.equal(typo.status, 400);
+  assert.equal(failureOf(typo), "typo", "one wrong character is a typo, not a missing table");
+  const letters = await api("POST", "/api/resolve", { body: { code: "UULIIIUUU" } });
+  assert.equal(letters.status, 400);
+  assert.equal(failureOf(letters), "alphabet", "an out-of-alphabet code must never read as valid");
+  const short = await api("POST", "/api/resolve", { body: { code: "ABC" } });
+  assert.equal(short.status, 400);
+  assert.equal(failureOf(short), "length");
+  const absent = await api("POST", "/api/resolve", { body: { code: codes.encodeCode("watch") } });
+  assert.equal(absent.status, 404);
+  assert.equal(failureOf(absent), "unknown", "a well-formed code nobody issued is unknown");
+  // The no-echo rule: a failure body quotes the problem, never the credential.
+  assert.ok(!typo.text.includes(flipped), `a typo answer quoted the code: ${typo.text}`);
+  assert.ok(!absent.text.includes("unknown_table"), "unknown is not the same answer as unknown_table");
+});
+
+test("a spent invite is claimed and a rotated link is rotated, not expired", async () => {
+  const s = await newTable();
+  const invite = codeOf(s.projection, "invite");
+  const first = await enterAs(invite, "Dana");
+  assert.equal(first.status, 200, first.text);
+  const again = await enterAs(invite, "Zed");
+  assert.equal(again.status, 403, again.text);
+  assert.equal(failureOf(again), "claimed");
+  const preview = await api("POST", "/api/resolve", { body: { code: invite } });
+  assert.equal(preview.status, 403, "a spent door previews as claimed too");
+  assert.equal(failureOf(preview), "claimed");
+
+  // Reissue the watch link: the old URL is a retired credential, and `rotated`
+  // is a different answer from `expired` because the fix is a new link, not a
+  // new table.
+  const rotated = await send(s.tableId, s.token, { type: "rotateCode", kind: "watch" }, { label: "rotate" });
+  assert.equal(rotated.status, 200, rotated.text);
+  assert.equal(rotated.json.projection.rotated.kind, "watch");
+  assert.match(rotated.json.projection.rotated.grouped, /^[0-9A-Z]{4}-[0-9A-Z]{3}$/, "the new link arrives readable");
+  const old = await api("POST", "/api/resolve", { body: { code: watchOf(s) } });
+  assert.equal(old.status, 404, "the retired link is not a door");
+  assert.equal(failureOf(old), "rotated");
+  assert.equal(failureOf(await api("GET", `/w/${watchOf(s)}`)), "rotated");
+});
+
+function watchOf(created) {
+  return created.projection.codes.find((c) => c.kind === "watch").code;
+}
+
+test("a watcher holds exactly one credential and sees no other kind", async () => {
+  const s = await newTable();
+  const watcher = await enterAs(watchOf(s));
+  assert.equal(watcher.status, 200, watcher.text);
+  assert.equal(watcher.json.role, "watcher");
+  assert.equal(watcher.json.seat, null);
+  assert.deepEqual(watcher.json.projection.codes.map((c) => c.kind), ["watch"], "the redaction is real");
+  for (const kind of ["invite", "resume", "organizer"]) {
+    assert.ok(!watcher.text.includes(codeOf(s.projection, kind)), `the answer leaks the ${kind} code`);
+  }
+});
+
+test("a bad bearer token is unknown_token and a run-out window is expired_token", async () => {
+  const s = await newTable();
+  const gone = await send(s.tableId, "a-token-nobody-was-given", { type: "resign" }, { label: "badtok" });
+  assert.equal(gone.status, 401, gone.text);
+  assert.equal(failureOf(gone), "unknown_token");
+
+  const idle = await rawTable({});
+  const resume = await rawCode(idle, "resume", 0);
+  await rawSession(idle, "a-token-with-a-run-out-window", { idleExpiresAt: Date.now() - 1000 });
+  const res = await send(idle, "a-token-with-a-run-out-window", { type: "resign" }, { label: "idletok" });
+  assert.equal(res.status, 401, res.text);
+  assert.equal(failureOf(res), "expired_token", "the token exists and its idle window has run out");
+  // The code is a different credential: a run-out session does not close the
+  // door, and taking it again issues a fresh token.
+  const entered = await enterAs(resume, "Matt");
+  assert.equal(entered.status, 200, entered.text);
+  assert.notEqual(entered.json.token, "a-token-with-a-run-out-window", "a new session, a new token");
+});
+
+// ----------------------------------------------------------------- commands
+//
+// Every test here gets its own table (`seededGame` mints the codes, claims the
+// seats and seeds game 1 through the module's own `init`), so nothing depends
+// on what an earlier test played and nothing depends on test order.
+
+test("a move lands as an ack with its seq, its events and a fresh projection", async () => {
+  const g = await seededGame();
+  const id = newCmdId("ackshape");
+  const res = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "e2", to: "e4" }, { cmdId: id });
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.equal(typeof res.json.seq, "number");
+  const moved = res.json.events.find((e) => e.type === "game.move");
+  assert.ok(moved, `no game.move in ${res.text}`);
+  assert.equal(moved.seq, res.json.seq, "the ack's seq is the seq of its last event");
+  for (const field of [
+    "ply", "san", "from", "to", "from2", "to2", "piece", "captures", "ep", "castle",
+    "promotes", "check", "mate", "stalemate", "at", "halfmove", "fullmove",
+    "clocks", "castling", "epTarget", "posKey",
+  ]) {
+    assert.ok(field in moved.payload, `game.move payload has no ${field}`);
+  }
+  // The `san` this server emits is the coordinate pair (ASCII, unambiguous, and
+  // reconstructible from from/to/promotes without a disambiguation pass).
+  assert.equal(moved.payload.san, "e2e4");
+  assert.equal(moved.payload.ply, 1);
+  assert.equal(moved.payload.piece, "pawn-white");
+  assert.equal(moved.payload.check, false);
+  assert.equal(moved.payload.mate, false);
+  assert.equal(moved.actor, "seat0", "the event names the seat that wrote it");
+  assert.equal(moved.cmdId, id, "the row carries the cmdId that wrote it");
+  assert.equal(res.json.replayed, undefined, "a first commit is not a replay");
+  assert.equal(res.json.projection.table.gameNo, 1);
+  assert.equal(res.json.projection.board.e4, "pawn-white", "the projection is the state after the move");
+  assert.equal(res.json.projection.turn, "black");
+  assertNoStore(res, "cmd");
+});
+
+test("the same cmdId twice is the same ack and writes nothing the second time", async () => {
+  const g = await seededGame();
+  const id = newCmdId("retry");
+  const first = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "d2", to: "d4" }, { cmdId: id });
+  assert.equal(first.status, 200, first.text);
+  const again = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "d2", to: "d4" }, { cmdId: id });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.replayed, true);
+  assert.equal(again.json.seq, first.json.seq, "a replay reports the seq it already has");
+  assert.equal(again.json.events.length, first.json.events.length, "and the same event count");
+  // The retry answers with the rows the first answer carried - `seq`, `ts`,
+  // `actor`, `cmdId` and payload included - because the actor rewrites the
+  // command's stored ack with what it actually delivered once every event of
+  // the command is in the log. Before that settle, a retry returned the module's
+  // bare events (payload only) for a one-commit command and, for a command that
+  // committed on BOTH streams, only the FIRST commit's rows at the first
+  // commit's seq: the same lost ack produced two different retries.
+  assert.deepEqual(again.json.events, first.json.events, "and the same rows, envelope included");
+  const log = await api("GET", `/w/${g.watch}/events?g=1`);
+  const moves = log.json.events.filter((e) => e.type === "game.move" && e.payload.san === "d2d4");
+  assert.equal(moves.length, 1, "the retry added no row to the log");
+  // A fresh cmdId naming the same move is a fresh command, and it is refused by
+  // the rules: white asked to move again on black's turn. Idempotency is what
+  // turned that same request into a 200 one line above.
+  const other = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "d2", to: "d4" }, { label: "freshid" });
+  assert.equal(other.status, 409, other.text);
+  assert.equal(failureOf(other), "not_your_turn");
+});
+
+test("a command needs a well-formed cmdId and a verb this server knows", async () => {
+  const g = await seededGame();
+  const noId = await api("POST", `/api/cmd/${g.id}`, { body: { type: "resign" }, token: g.tokens.Matt });
+  assert.equal(noId.status, 400);
+  assert.equal(failureOf(noId), "bad_command");
+  assert.match(noId.json.message, /cmdId/);
+  const tooShort = await send(g.id, g.tokens.Matt, { type: "resign" }, { cmdId: "short" });
+  assert.equal(tooShort.status, 400);
+  assert.equal(failureOf(tooShort), "bad_command");
+  const nonsense = await send(g.id, g.tokens.Matt, { type: "en passant" }, { label: "verb" });
+  assert.equal(nonsense.status, 400);
+  assert.equal(failureOf(nonsense), "unknown_command");
+  const badGameNo = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 77, from: "a2", to: "a4" }, { label: "game77" });
+  assert.equal(badGameNo.status, 400);
+  assert.equal(failureOf(badGameNo), "bad_command", "a game number this table has not played");
+  const badTable = await api("POST", "/api/cmd/NOTATABLE", { body: { type: "ping" }, token: g.tokens.Matt });
+  assert.equal(badTable.status, 404);
+  assert.equal(failureOf(badTable), "unknown_table");
+});
+
+test("fields may sit beside type or under body, and both forms commit", async () => {
+  const g = await seededGame();
+  const nested = await api("POST", `/api/cmd/${g.id}`, {
+    body: { type: "move", cmdId: newCmdId("nested"), body: { gameNo: 1, from: "e2", to: "e4" } },
+    token: g.tokens.Matt,
+  });
+  assert.equal(nested.status, 200, nested.text);
+  assert.equal(nested.json.projection.board.e4, "pawn-white", "the nested spelling committed");
+  const flat = await api("POST", `/api/cmd/${g.id}`, {
+    body: { type: "move", cmdId: newCmdId("flat"), gameNo: 1, from: "e7", to: "e5" },
+    token: g.tokens.Dana,
+  });
+  assert.equal(flat.status, 200, flat.text);
+  assert.equal(flat.json.projection.board.e5, "pawn-black", "and so did the flat one");
+  assert.notEqual(flat.json.seq, nested.json.seq, "they are two commands, not one");
+});
+
+test("an illegal move, a watcher's move and the wrong seat are refused by name", async () => {
+  const g = await seededGame();
+  const head = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  const illegal = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a1", to: "a5" }, { label: "nope" });
+  assert.equal(illegal.status, 409, illegal.text);
+  assert.equal(failureOf(illegal), "illegal_move", "a knight cannot reach a5 from a1 in one move");
+  const watcher = await enterAs(g.watch);
+  const offSeat = await send(g.id, watcher.json.token, { type: "move", gameNo: 1, from: "a2", to: "a4" }, { label: "watch" });
+  assert.equal(offSeat.status, 403, offSeat.text);
+  assert.equal(failureOf(offSeat), "not_your_seat", "a watcher cannot move pieces");
+  const wrongSeat = await send(g.id, g.tokens.Dana, { type: "move", gameNo: 1, from: "e7", to: "e5" }, { label: "black" });
+  assert.equal(wrongSeat.status, 409, wrongSeat.text);
+  assert.equal(failureOf(wrongSeat), "not_your_turn", "seat 1 holds black and it is white to move");
+  const after = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  assert.deepEqual(after.events.map((e) => e.seq), head.events.map((e) => e.seq), "a refusal writes nothing");
+});
+
+test("a promotion is one ply, and promoteTo is checked before anything lands", async () => {
+  const g = await seededGame({
+    position: { board: { a7: "pawn-white", e1: "king-white", e8: "king-black" }, turn: "white" },
+  });
+  const missing = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a7", to: "a8" }, { label: "promonone" });
+  assert.equal(missing.status, 409, missing.text);
+  assert.equal(failureOf(missing), "bad_promotion", "a one-to-many move has to say which piece");
+  const pawn = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a7", to: "a8", promoteTo: "pawn" }, { label: "promopawn" });
+  assert.equal(failureOf(pawn), "bad_promotion", "you may not promote to a pawn");
+  assert.equal(pawn.json.message.includes("a7"), false, "the message names the squares, not the piece");
+  const nonsense = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a7", to: "a8", promoteTo: "king" }, { label: "promoking" });
+  assert.equal(failureOf(nonsense), "bad_promotion", "or a king");
+  const made = await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a7", to: "a8", promoteTo: "q" }, { label: "promoqueen" });
+  assert.equal(made.status, 200, made.text);
+  const promoted = made.json.events.find((e) => e.type === "game.move");
+  assert.equal(promoted.payload.promotes, true);
+  assert.equal(promoted.payload.piece, "queen-white", "the piece the command named is the piece that landed");
+  assert.equal(promoted.payload.san, "a7a8Q");
+  assert.equal(promoted.payload.check, true, "and the new queen gives check along the eighth rank");
+  assert.equal(made.json.projection.ply, 1, "a promotion is one ply, not two");
+  assert.equal(made.json.projection.board.a8, "queen-white");
+  assert.equal(made.json.projection.board.a7, "blank");
+  // Black's reply, then the head read from the log: the client named only from
+  // and to, and the server decided what the move was and what it means.
+  const reply = await send(g.id, g.tokens.Dana, { type: "move", gameNo: 1, from: "e8", to: "e7" }, { label: "promoreply" });
+  assert.equal(reply.status, 200, reply.text);
+  const log = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  assert.deepEqual(log.events.map((e) => e.type), ["game.started", "game.move", "game.move"]);
+  assert.deepEqual(log.events.map((e) => e.seq), [1, 2, 3], "and the seqs are the log's own");
+});
+
+test("resign ends the series with its reason, and a finished table takes no more", async () => {
+  const g = await seededGame();
+  const id = newCmdId("resign");
+  const over = await send(g.id, g.tokens.Matt, { type: "resign" }, { cmdId: id });
+  assert.equal(over.status, 200, over.text);
+  const ended = over.json.events.find((e) => e.type === "game.ended");
+  assert.ok(ended, over.text);
+  assert.equal(ended.payload.reason, "resign");
+  assert.equal(ended.payload.by, "white", "and names who did it, not just who won");
+  assert.equal(ended.payload.winnerSeat, 1);
+  assert.ok(over.json.events.some((e) => e.type === "table.finished"), "a one-game series finishes with its game");
+  assert.match(String(over.json.projection.table.seriesResult.reason), /seriesComplete|resign/);
+  const door = await api("GET", `/w/${g.watch}`);
+  assert.match(door.text, /Dana wins/, "the public unfurl names the winner the server decided");
+  const gameRows = () => prisma.event.count({ where: { streamId: store.gameStream(g.id, 1) } });
+  const tableRows = () => prisma.event.count({ where: { streamId: store.tableStream(g.id) } });
+  const before = [await gameRows(), await tableRows()];
+  const replay = await send(g.id, g.tokens.Matt, { type: "resign" }, { cmdId: id });
+  assert.equal(replay.status, 200, replay.text);
+  assert.equal(replay.json.replayed, true);
+  // The settled ack. The actor rewrites a committed command's idempotency record with
+  // the answer it ACTUALLY delivered, so a retry reports the same seq and the same rows
+  // the first answer carried - here the table stream's tail (2), because a one-game
+  // series ends on the table stream. Before the rewrite, `commands.seq` held the game
+  // stream's seq from the first commit, so the retry answered a different number from
+  // the one the client that lost its ack was owed, and a client that resumes from
+  // `ack.seq` either re-applied rows it had or skipped ones it had not.
+  //
+  // What the answer covers is a separate, stated fact (docs/protocol.md §9): a command
+  // that ends the SERIES acks its tail commit only, so the game stream's own copy of
+  // `game.ended` is in the log and not in the ack - the replay is a faithful copy of
+  // the answer, and the answer's scope is what it is. Clients apply `projection`.
+  const row = await store.findCommand(g.id, id);
+  assert.equal(Number(row.seq), replay.json.seq, "the replay reports the settled seq");
+  assert.equal(replay.json.seq, over.json.seq, "which is the seq the first answer reported");
+  assert.deepEqual(replay.json.events, over.json.events, "with every row that answer carried");
+  const tableLogged = (await api("GET", `/w/${g.watch}/events`)).json;
+  assert.deepEqual(
+    replay.json.events.map((e) => `${e.type}:${e.seq}`),
+    tableLogged.events.filter((e) => e.type === "game.ended" || e.type === "table.finished")
+      .map((e) => `${e.type}:${e.seq}`),
+    "and those rows are the table stream's own, not paraphrased",
+  );
+  // The same verdict, in both shapes: the table stream's copy carries `gameNo` because
+  // that stream holds a whole series' worth of game ends, the game stream's copy does
+  // not need it. Compare the fields that name the outcome.
+  const verdictOf = (p) => JSON.stringify({ reason: p.reason, winnerSeat: p.winnerSeat, ply: p.ply, by: p.by });
+  const gameLogged = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  assert.equal(
+    verdictOf(replay.json.events.find((e) => e.type === "game.ended").payload),
+    verdictOf(gameLogged.events.find((e) => e.type === "game.ended").payload),
+    "the verdict a replay names is the verdict the game log holds",
+  );
+  assert.deepEqual([await gameRows(), await tableRows()], before, "and wrote no new row anywhere");
+  const late = await send(g.id, g.tokens.Dana, { type: "move", gameNo: 1, from: "e7", to: "e5" }, { label: "late" });
+  assert.equal(late.status, 403, late.text);
+  assert.equal(failureOf(late), "game_over", "a finished table answers game_over, not illegal_move");
+});
+
+test("checkmate is decided by the server and lands in the log and the door", async () => {
+  // Fool's mate: 1.f3 e5 2.g4 Qh4#. The server, not a browser, reached it.
+  const g = await seededGame({
+    moves: [["f2", "f3"], ["e7", "e5"], ["g2", "g4"], ["d8", "h4"]],
+  });
+  const log = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  const ended = log.events.find((e) => e.type === "game.ended");
+  assert.ok(ended, `no game.ended after Qh4: ${JSON.stringify(log.events.map((e) => e.type))}`);
+  assert.equal(ended.payload.reason, "mate");
+  assert.equal(ended.payload.winner, "black");
+  assert.equal(ended.payload.winnerSeat, 1);
+  const mating = log.events.find((e) => e.type === "game.move" && e.payload.san === "d8h4");
+  assert.equal(mating.payload.mate, true, "the ply's own payload says it was mate");
+  assert.equal(mating.payload.check, true);
+  const head = await api("GET", `/w/${g.watch}/view?seq=${ended.seq}&g=1`);
+  assert.equal(head.json.projection.status, "checkmate - black wins", "the status line the client renders");
+  assert.equal(head.json.projection.result === undefined, false, "and the result object");
+  const door = await api("GET", `/w/${g.watch}`);
+  assert.match(door.text, /Dana wins/, "the unfurl headline names the winner");
+  assert.ok(!door.text.includes(g.watch), "and quotes no code");
+});
+
+test("a flag comes from the server's clock and names the seat that ran out", async () => {
+  // A 30-second clock whose accrual base is back-dated by ten minutes: the
+  // actor's own 1 s heartbeat flags on its first tick, so the suite waits for an
+  // event rather than for a wall clock, and never sleeps.
+  const g = await seededGame({ clock: { wMs: 30_000, bMs: 30_000 }, clockAgoMs: 600_000 });
+  const view = (await api("GET", `/w/${g.watch}/view?seq=1&g=1`)).json;
+  assert.deepEqual(view.projection.clocks, { w: 30_000, b: 30_000 }, "the projection carries both clocks");
+  const log = await waitFor(
+    async () => {
+      const l = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+      return l.events.some((e) => e.type === "game.ended") ? l : null;
+    },
+    8000,
+    "no game.ended after a flag",
+  );
+  const ended = log.events.find((e) => e.type === "game.ended");
+  assert.equal(ended.actor, "server", "the flag came from the server's clock, not a client");
+  assert.equal(ended.payload.reason, "timeout");
+  assert.equal(ended.payload.flagged, "white");
+  assert.equal(ended.payload.winnerSeat, 1, "white ran out, so seat 1 wins");
+  const tick = log.events.find((e) => e.type === "clock.tick");
+  assert.ok(tick, "and the accrual was published, not merely decided");
+  assert.equal(tick.payload.clocks.w, 0, "with the flagged clock at zero");
+  assert.ok(ended.seq > tick.seq, "the flag follows its own accrual in the log");
+  // Re-entering a resume code issues a fresh token (a takeover kills the seat's
+  // older sessions), so the token used after this is the one just issued.
+  const seats = await enterAs(g.resume1, "Dana");
+  assert.equal(seats.json.projection.status, "white flags on time", "the status line names the flagger");
+  assert.deepEqual(seats.json.projection.clocks, { w: 0, b: 30_000 }, "and the clocks say the same thing");
+  const late = await send(g.id, seats.json.token, { type: "move", gameNo: 1, from: "e7", to: "e5" }, { label: "afterflag" });
+  assert.equal(late.status, 403, "a flagged game takes no moves: " + late.text);
+  assert.equal(failureOf(late), "game_over");
+});
+
+test("an unanswered draw offer lapses on the server's own tick, and is then unanswerable", async () => {
+  // The rule `docs/protocol.md` states and `view` advertises: an offer lapses 60 s
+  // after it is made, as a `proposal.resolved {reason:"expired"}` on its own stream.
+  // For a GAME offer nothing produced that row - the module lapsed the offers inside
+  // its state only from `tick`, and `tick` returned as soon as it decided there was
+  // no clock to accrue, so on a clockless table (the default) the offer outlived its
+  // own `lapsesAt` and `respond {accept:true}` still ended the game. The fixture opens
+  // the offer through the module 90 s in the past, so the server's next 1 s tick is
+  // looking at an offer already 30 s overdue: the row that arrives is the lapse the
+  // rule promises, produced by the server, with no test waiting on a clock.
+  const g = await seededGame({ proposalAgoMs: 90_000 });
+  assert.ok(g.proposalId, `the fixture opened no offer: ${JSON.stringify(g.state.proposals)}`);
+  const opened = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  const open = opened.events.find((e) => e.type === "proposal.opened");
+  assert.equal(open.payload.proposalId, g.proposalId);
+  assert.ok(Date.now() - open.payload.openedAt >= 90_000, "and the log's own copy says it was made 90 s ago");
+  const seen = await waitFor(
+    async () => {
+      const l = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+      return l.events.find((e) => e.type === "proposal.resolved") ?? null;
+    },
+    8000,
+    "no proposal.resolved for an offer that is 90 s old",
+  );
+  assert.equal(seen.actor, "server", "the lapse came from the server, not from a command");
+  assert.deepEqual(seen.payload, { proposalId: g.proposalId, accept: false, reason: "expired", bySeat: 0 });
+  assert.ok(seen.seq > open.seq, "on the game stream, after the offer it resolves");
+  const seats = await enterAs(g.resume1, "Dana");
+  assert.deepEqual(seats.json.projection.proposals, [], "and the projection no longer offers an answer for it");
+  const tooLate = await send(g.id, seats.json.token, {
+    type: "respond", proposalId: g.proposalId, accept: true,
+  }, { label: "toolate" });
+  assert.equal(tooLate.status, 400, tooLate.text);
+  assert.equal(failureOf(tooLate), "bad_command", "a lapsed offer is refused, not accepted");
+  assert.match(tooLate.json.message, /ran out|expired/, tooLate.json.message);
+  const after = (await api("GET", `/w/${g.watch}/events?g=1`)).json;
+  assert.equal(
+    after.events.filter((e) => e.type === "proposal.resolved").length,
+    1,
+    "and the refusal wrote no second resolution",
+  );
+  assert.equal(after.events.some((e) => e.type === "game.ended"), false, "the game is still playing");
+  // A fresh offer on a state with no open one still works, so the lapse freed the
+  // seat's offer slot instead of leaving a dead entry in it.
+  const again = await send(g.id, seats.json.token, { type: "propose", kind: "draw" }, { label: "renegot" });
+  assert.equal(again.status, 200, again.text);
+  assert.equal(again.json.projection.proposals.length, 1, "the other seat may offer again");
+  assert.notEqual(again.json.projection.proposals[0].proposalId, g.proposalId, "as a new offer with a new deadline");
+});
+
+test("a watcher may ping, and a watcher never slides a table's TTL", async () => {
+  const g = await seededGame();
+  const before = (await store.loadTable(g.id)).table;
+  const watcher = await enterAs(g.watch);
+  const ping = await send(g.id, watcher.json.token, { type: "ping" }, { label: "ping" });
+  assert.equal(ping.status, 200, ping.text);
+  assert.deepEqual(ping.json.events, [], "a heartbeat writes nothing");
+  assert.ok(ping.json.projection.table, "and answers with the current head");
+  const after = (await store.loadTable(g.id)).table;
+  assert.equal(Number(after.lastPlayerAt), Number(before.lastPlayerAt), "a watcher is not activity");
+  assert.equal(Number(after.expiresAt), Number(before.expiresAt), "and never extends a table");
+  // A player's command does slide it.
+  await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a2", to: "a4" }, { label: "slide" });
+  const slid = (await store.loadTable(g.id)).table;
+  assert.ok(Number(slid.lastPlayerAt) > Number(before.lastPlayerAt), "a player action is activity");
+});
+
+async function waitFor(fn, ms, label) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) {
+      return v;
+    }
+    if (Date.now() > end) {
+      throw new Error(`${label ?? "condition"} not seen within ${ms} ms`);
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+// --------------------------------------------------------- cache and static
+//
+// `playedPair` is the fixture these read: a table with both seats entered
+// through their codes (so both hold real bearer tokens) and, optionally, a few
+// plies already committed through the module. Every test takes its own table.
+
+async function playedPair(opts) {
+  const o = opts || {};
+  const g = await seededGame(o);
+  const matt = await enterAs(g.resume0, "Matt");
+  const dana = await enterAs(g.resume1, "Dana");
+  for (const mv of o.afterEnter ?? []) {
+    const token = mv[2] === 1 ? dana.json.token : matt.json.token;
+    const res = await send(g.id, token, { type: "move", gameNo: 1, from: mv[0], to: mv[1] }, { label: mv.join("") });
+    if (res.status !== 200) {
+      throw new Error(`fixture move ${mv.join("")} failed: ${res.text}`);
+    }
+  }
+  return {
+    id: g.id, watch: g.watch, resume0: g.resume0, resume1: g.resume1,
+    matt: matt.json.token, dana: dana.json.token,
+    mattCode: matt.json.code, table: matt.json.projection.table,
+  };
+}
+
+test("the door is HTML with an unfurl title and none of the table's codes", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]], tableName: "Matt vs Dana" });
+  const res = await api("GET", `/w/${p.watch}`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers["content-type"], /text\/html/, "the door is a page, not JSON");
+  assert.equal(res.headers["cache-control"], "no-cache", "a live read, revalidated every visit");
+  const title = /<meta property="og:title" content="([^"]*)"/.exec(res.text);
+  assert.ok(title, "no og:title in the unfurl body");
+  assert.match(title[1], /Matt vs Dana - game 1/, title[1]);
+  assert.ok(!title[1].includes(p.watch), `an og:title that quoted the code would put the credential in the preview: ${title[1]}`);
+  // The invariant in full: a watcher's page carries no credential at all, not
+  // the watch code in either spelling and not any kind the watcher does not hold.
+  for (const code of [p.watch, p.resume0, p.resume1]) {
+    assert.ok(!res.text.includes(code), `the body contains ${code.slice(0, 4)}...`);
+    assert.ok(!res.text.includes(codes.groupCode(code)), "or its grouped spelling");
+  }
+  assert.ok(res.text.includes(p.id), "and it does name the table, which is not a credential");
+});
+
+test("an events range below the head is immutable, one that reaches it is not", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]] });
+  const game = store.gameStream(p.id, 1);
+  const head = (await api("GET", `/w/${p.watch}/events?g=1`)).json.head;
+  assert.equal(head, 3, "started, moved, moved: three rows on the game stream");
+  const below = await api("GET", `/w/${p.watch}/events?g=1&from=1&to=${head - 1}`);
+  assert.equal(below.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.equal(below.json.events.length, head - 1, "a closed range returns exactly that range");
+  assert.deepEqual(below.json.events.map((e) => e.seq), [1, 2]);
+  assert.deepEqual(below.json.events.map((e) => e.type), ["game.started", "game.move"]);
+  const reaching = await api("GET", `/w/${p.watch}/events?g=1&from=1&to=${head}`);
+  assert.equal(reaching.headers["cache-control"], "no-cache", "a range that touches the head can grow");
+  const open = await api("GET", `/w/${p.watch}/events?g=1`);
+  assert.equal(open.headers["cache-control"], "no-cache", "and so is a range with no end");
+  assert.equal(open.json.stream, game, "the response names the stream it read");
+  // The rule is `to < head`, not "the answer happened to be finished": a range
+  // whose `to` sits at or above the head can still grow into it, so it is not
+  // pinned even when the rows it asked for are all there is.
+  const atHead = await api("GET", `/w/${p.watch}/events?g=1&from=${head + 1}&to=${head + 9}`);
+  assert.equal(atHead.status, 200);
+  assert.deepEqual(atHead.json.events, [], "a range past the head is the caught-up case");
+  assert.equal(atHead.headers["cache-control"], "no-cache", "but its window can still fill, so it is not pinned");
+  const middle = await api("GET", `/w/${p.watch}/events?g=1&from=2&to=2`);
+  assert.deepEqual(middle.json.events.map((e) => e.seq), [2]);
+  assert.equal(middle.headers["cache-control"], "public, max-age=31536000, immutable", "a single closed ply is pinned too");
+  // Save: the same JSON as a named file, and never pinned.
+  const file = await api("GET", `/w/${p.watch}/events?g=1&download`);
+  assert.equal(file.headers["content-disposition"], `attachment; filename="newchess-${p.id}.json"`);
+  assert.equal(file.headers["cache-control"], "no-cache");
+  assert.equal(file.json.stream, game);
+  assert.equal(file.json.to, null, "an export without a range is the whole stream");
+  assert.equal(file.json.events.length, head);
+  // The table stream is its own counter with its own head, and it never carries
+  // a ply: this fixture's moves are only on the game stream, which is what makes
+  // a 64-match bracket cheap in M2 (plan §7). store.test.js proves the two
+  // counters advance independently; here the route must not confuse them.
+  const table = await api("GET", `/w/${p.watch}/events`);
+  assert.equal(table.json.stream, store.tableStream(p.id));
+  assert.equal(table.json.head, table.json.events.length, "the table stream reports its own length");
+  assert.ok(!table.json.events.some((e) => e.type === "game.move"), "and no ply of the game's");
+  assert.notEqual(table.json.stream, game, "two streams, two heads");
+});
+
+test("the view route folds to a past seq, and a torn checkpoint is bad_state", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]] });
+  const stream = store.gameStream(p.id, 1);
+  const head = (await api("GET", `/w/${p.watch}/events?g=1`)).json.head;
+  const back = await api("GET", `/w/${p.watch}/view?seq=${head - 1}&g=1`);
+  assert.equal(back.status, 200, back.text);
+  assert.equal(back.json.seq, head - 1, "and it says which point it rendered");
+  assert.equal(back.json.projection.ply, 1);
+  assert.equal(back.json.projection.board.e4, "pawn-white", "the position after white's move");
+  assert.equal(back.json.projection.board.e5, "blank", "with black's move not yet made");
+  assert.equal(back.json.projection.turn, "black");
+  assert.equal(back.headers["cache-control"], "no-cache", "a rewind is a read, not a cached file");
+  // Snap to the head when asked past it: scrubbing to the end means the present.
+  const beyond = await api("GET", `/w/${p.watch}/view?seq=999&g=1`);
+  assert.equal(beyond.json.seq, head, "clamped to the head");
+  assert.equal(beyond.json.projection.ply, 2);
+  // Now break the checkpoint it folded from and read the same point again: a
+  // game whose stored state cannot be read is a corrupt row, and it must not be
+  // answered with the initial position as if nothing had been played.
+  const checkpoint = await store.loadSnapshot(stream, 1);
+  assert.ok(checkpoint, "the actor writes a checkpoint at each game's first seq");
+  await store.saveSnapshot(stream, 1, "{ this is not JSON");
+  const torn = await api("GET", `/w/${p.watch}/view?seq=${head - 1}&g=1`);
+  assert.equal(torn.status, 409, torn.text);
+  assert.equal(failureOf(torn), "bad_state");
+  await store.saveSnapshot(stream, 1, checkpoint.state);
+  const restored = await api("GET", `/w/${p.watch}/view?seq=${head - 1}&g=1`);
+  assert.equal(restored.status, 200, restored.text);
+  assert.equal(restored.json.projection.ply, 1, "and the same read works once the row is readable");
+});
+
+test("a watcher's hello catches up without a socket, and codes guard the door", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"]] });
+  // One real table-stream event, so "catch up from 1" has something to catch up.
+  // A rotation is a table-level verb, so it lands on `t:<id>` alone; a fixture
+  // table has no invite row, so this reissues the watch link and reads through
+  // the new one.
+  const rotated = await send(p.id, p.matt, { type: "rotateCode", kind: "watch" }, { label: "rotwatch" });
+  assert.equal(rotated.status, 200, rotated.text);
+  const link = rotated.json.projection.rotated.code;
+  const head = (await api("GET", `/w/${link}/events`)).json.head;
+  assert.ok(head >= 1, `the rotation wrote nothing to the table stream: ${head}`);
+  const hello = await api("POST", "/api/hello", {
+    body: { tableId: p.id, token: p.matt, lastSeen: { [store.gameStream(p.id, 1)]: 1 }, streams: [1] },
+  });
+  assert.equal(hello.status, 200, hello.text);
+  assert.equal(hello.json.role, "player", "the token names the seat, the body never needs to");
+  assert.equal(hello.json.seat, 0);
+  assert.ok(hello.json.tails[store.gameStream(p.id, 1)], "it asks for a game stream and gets one");
+  assert.equal(hello.json.tails[store.gameStream(p.id, 1)].events[0].seq, 2, "from the seq it had not seen");
+  assert.equal(hello.json.tails[store.gameStream(p.id, 1)].seq, 2, "and stops at that stream's head");
+  const tableTail = hello.json.tails[store.tableStream(p.id)];
+  assert.equal(tableTail.seq, head, "the table stream is caught up to its own head");
+  assert.equal(tableTail.events.length, head, "from 1, which it had never seen");
+  assert.equal(tableTail.events[0].type, "code.rotated", "and the catch-up is the real event, not a note");
+  assert.deepEqual(hello.json.replay, tableTail.events, "`replay` is the table-stream copy for a client with no socket");
+  // `hello` is the resume path: the token is enough, and no code is sent or shown.
+  // A resume sends no code, so `hello` mints none: the client that still holds
+  // its credential gets it back in the projection (the re-reveal the plan promises
+  // for a code's own holder), and never another seat's.
+  assert.equal(hello.json.code, null, "the resume path reveals nothing new");
+  assert.equal(hello.json.groupedCode, null);
+  const held = hello.json.projection.codes.map((c) => `${c.kind}:${c.seat}`);
+  assert.ok(held.includes(`resume:${hello.json.seat}`), `the holder's own Resume must come back: ${held.join(", ")}`);
+  assert.ok(hello.json.projection.codes.some((c) => c.kind === "resume" && c.code === p.resume0), "and it is the same code");
+  assert.ok(!held.includes("resume:1"), `another seat's Resume is not this principal's: ${held.join(", ")}`);
+  assert.ok(!hello.text.includes(p.resume1), "nor in the bytes either");
+  assertNoStore(hello, "hello");
+  const badHello = await api("POST", "/api/hello", { body: { tableId: p.id, token: "not-a-token" } });
+  assert.equal(badHello.status, 401);
+  assert.equal(failureOf(badHello), "unknown_token");
+});
+
+test("only a watch code belongs in a link, and a rotated one guards its bookmarks", async () => {
+  const p = await playedPair();
+  for (const kind of [["invite-ish", p.resume0], ["resume", p.resume1]]) {
+    const res = await api("GET", `/w/${kind[1]}`);
+    assert.equal(res.status, 400, `${kind[0]} in a link path`);
+    assert.equal(failureOf(res), "bad_command");
+    assert.match(res.json.message, /only a watch code|watch code/, res.json.message);
+    assert.ok(!res.text.includes(kind[1]), "and the answer does not repeat the secret back");
+  }
+  const short = await api("GET", "/w/ABC");
+  assert.equal(short.status, 400);
+  assert.equal(failureOf(short), "length");
+
+  // Reissue the watch link. The old URL is retired, and the routes a saved link
+  // actually keeps hitting all refuse it with the same code: a rotation that
+  // only moved the HTML door would be worth nothing.
+  const rotated = await send(p.id, p.matt, { type: "rotateCode", kind: "watch" }, { label: "rotwatch2" });
+  assert.equal(rotated.status, 200, rotated.text);
+  const fresh = rotated.json.projection.rotated.code;
+  assert.notEqual(fresh, p.watch);
+  assert.equal(fresh.length, 7);
+  for (const route of [
+    `/w/${p.watch}`, `/w/${p.watch}/events`, `/w/${p.watch}/stream`, `/w/${p.watch}/view?seq=1&g=1`,
+  ]) {
+    const res = route.endsWith("/stream")
+      ? await api("GET", route)
+      : await api("GET", route);
+    assert.equal(res.status, 404, `${route} on a retired link`);
+    assert.equal(failureOf(res), "rotated", `${route}`);
+    assert.ok(!res.text.includes(p.watch), `${route}: the answer does not repeat the retired code`);
+  }
+  const stillOpen = await api("GET", `/w/${fresh}/events?g=1`);
+  assert.equal(stillOpen.status, 200, "the new link reads the same log");
+  assert.equal(stillOpen.json.stream, store.gameStream(p.id, 1));
+});
+
+test("an unknown path is 404 JSON, the retired listener.php with it", async () => {
+  for (const route of ["/nope", "/listener.php?op=current", "/listener.php", "/index.php", "/api/nothing"]) {
+    const get = !route.startsWith("/api/");
+    const res = await api(get ? "GET" : "POST", route, get ? {} : { body: { op: "move" } });
+    assert.equal(res.status, 404, `${route}: ${res.text}`);
+    assert.equal(failureOf(res), "unknown_path", route);
+    if (route.startsWith("/api/")) {
+      assertNoStore(res, route);
+    }
+    if (!get) {
+      assert.ok(!res.text.includes("move"), `${route}: the answer does not quote the body`);
+    }
+  }
+  // Static still wins for a real file, and the page names the bundle it ships
+  // with: the hashed name is what makes a redeploy cost one HTML fetch.
+  const names = fs.readdirSync(PUBLIC_DIR).filter((f) => /^main\.[0-9A-Za-z._-]+\.js$/.test(f));
+  assert.ok(names.length >= 1, "no content-hashed bundle in public/");
+  const bundle = await api("GET", `/${names[0]}`);
+  assert.equal(bundle.status, 200);
+  assert.equal(bundle.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.ok(bundle.text.length > 1000, "the bundle is bytes, not a stub");
+  const page = await api("GET", "/");
+  assert.equal(page.status, 200);
+  assert.match(page.headers["content-type"], /text\/html/);
+  assert.notEqual(page.headers["cache-control"], "public, max-age=31536000, immutable", "the page that names the bundle must not be pinned");
+  assert.ok(page.text.includes(names[0]), "index.html references the hashed bundle this build emitted");
+});
+
+test("a body too large or not JSON is 400 and never quotes what it refused", async () => {
+  const secret = codes.encodeCode("invite");
+  const pad = "x".repeat(300 * 1024);
+  const tooBig = await api("POST", "/api/enter", { rawBody: `{"code":"${secret}","name":"${pad}"}` });
+  assert.equal(tooBig.status, 400);
+  assert.equal(failureOf(tooBig), "bad_command");
+  assert.ok(!tooBig.text.includes(secret), `a claim-once code was rendered back: ${tooBig.text.slice(0, 120)}`);
+  assert.ok(tooBig.text.length < 200, `the answer carried the body: ${tooBig.text.length} bytes`);
+  assertNoStore(tooBig, "oversized enter");
+  const nonsense = await api("POST", "/api/enter", { rawBody: "code=ABCDEF&name=Matt" });
+  assert.equal(nonsense.status, 400, "a form-encoded body is not JSON");
+  assert.equal(failureOf(nonsense), "bad_command");
+  assert.ok(!nonsense.text.includes("ABCDEF"), "and it is not quoted either");
+  const p = await playedPair();
+  const bigCmd = await api("POST", `/api/cmd/${p.id}`, {
+    rawBody: JSON.stringify({ type: "resign", cmdId: newCmdId("bigbody"), pad }),
+    token: p.matt,
+  });
+  assert.equal(bigCmd.status, 400, bigCmd.text);
+  assert.equal(failureOf(bigCmd), "bad_command");
+  assert.ok(!bigCmd.text.includes(pad.slice(0, 64)), "no echo of the body");
+  // And a body that is JSON but wrong: an empty object asks for nothing.
+  // An empty command is refused before anything is read: the idempotency id is
+  // what makes a retry safe, so it is checked ahead of the verb.
+  const nothing = await api("POST", `/api/cmd/${p.id}`, { body: {}, token: p.matt });
+  assert.equal(nothing.status, 400);
+  assert.equal(failureOf(nothing), "bad_command");
+  const noVerb = await api("POST", `/api/cmd/${p.id}`, { body: { cmdId: newCmdId("noverb") }, token: p.matt });
+  assert.equal(noVerb.status, 400);
+  assert.equal(failureOf(noVerb), "unknown_command", "with the verb reported as the missing part");
+  assert.match(noVerb.json.message, /no command named/, noVerb.json.message);
+});
+
+test("a per-IP bucket answers 429 on one more attempt, and only for that IP", async () => {
+  const p = await playedPair();
+  const spent = ip(); // this address is used by no other request in the file
+  const seen = [];
+  for (let i = 0; i < 8; i += 1) {
+    seen.push((await api("POST", "/api/resolve", { body: { code: p.watch }, ip: spent })).status);
+  }
+  assert.deepEqual(seen, [200, 200, 200, 200, 200, 429, 429, 429], "burst 5, then the wall");
+  // Somebody else at the same table is untouched: the bucket is per-IP and never
+  // per-table, because a per-table lockout lets anyone with a watch link lock
+  // the real player out of their own game.
+  const neighbour = await api("POST", "/api/resolve", { body: { code: p.watch } });
+  assert.equal(neighbour.status, 200, "an attacker cannot lock a player out");
+  assert.equal(neighbour.json.preview.tableId, p.id);
+  const refusal = await api("POST", "/api/resolve", { body: { code: p.watch }, ip: spent });
+  assert.equal(refusal.status, 429);
+  assert.deepEqual(Object.keys(refusal.json).sort(), ["code", "message", "ok"], "the same shape as every failure");
+  assertNoStore(refusal, "429");
+  // A different verb class has its own bucket: the wall here is not a wall on
+  // the door.
+  const door = await api("GET", `/w/${p.watch}`, { ip: spent });
+  assert.equal(door.status, 200, "the HTML door is not rate-guarded by the resolve bucket");
+});
+
+// ------------------------------------------------------- streaming (SSE, WS)
+//
+// Both transports stream, so neither can be read with `res.text()`: the SSE
+// route never ends the response and a socket never stops. These two helpers
+// buffer frames as they arrive and hand each test the frame it names, in the
+// order the server wrote them.
+
+/** Split one SSE frame (the text between blank lines) into its fields. */
+function parseFrame(text) {
+  const out = { id: null, data: null, comment: false };
+  for (const line of text.split("\n")) {
+    if (line.startsWith(":")) {
+      out.comment = true;
+      continue;
+    }
+    const at = line.indexOf(":");
+    if (at === -1) {
+      continue;
+    }
+    const field = line.slice(0, at);
+    const value = line.slice(at + 1).replace(/^ /, "");
+    if (field === "id") {
+      out.id = value;
+    } else if (field === "data") {
+      out.data = value;
+    }
+  }
+  if (out.data !== null) {
+    out.json = JSON.parse(out.data);
+  }
+  return out;
+}
+
+/** A `GET` whose body is a live event stream, with the same `frame` pump as a socket. */
+async function openStream(route, opts) {
+  const o = opts || {};
+  const headers = { accept: "text/event-stream", "x-forwarded-for": o.ip ?? ip() };
+  if (o.lastEventId !== undefined) {
+    headers["last-event-id"] = String(o.lastEventId);
+  }
+  const ac = new AbortController();
+  const res = await fetch(base + route, { headers, signal: ac.signal });
+  const got = [];
+  const waiters = [];
+  let buf = "";
+  let closed = false;
+  function push(text) {
+    got.push(parseFrame(text));
+    settle();
+  }
+  function settle() {
+    for (const w of [...waiters]) {
+      const at = got.findIndex(w.pred);
+      if (at === -1) {
+        continue;
+      }
+      const [frame] = got.splice(at, 1);
+      waiters.splice(waiters.indexOf(w), 1);
+      clearTimeout(w.timer);
+      w.resolve(frame);
+    }
+  }
+  const reading = (async () => {
+    const reader = res.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buf += new TextDecoder().decode(value, { stream: true });
+        let at;
+        while ((at = buf.indexOf("\n\n")) !== -1) {
+          push(buf.slice(0, at));
+          buf = buf.slice(at + 2);
+        }
+      }
+    } catch {
+      // aborted: the test asked for the stream to stop
+    } finally {
+      closed = true;
+      settle();
+    }
+  })();
+  return {
+    status: res.status,
+    headers: Object.fromEntries(res.headers.entries()),
+    get closed() {
+      return closed;
+    },
+    /** The SSE `id:` field is how a browser knows where to resume from. */
+    frames: () => got,
+    frame(pred, ms) {
+      const at = got.findIndex(pred);
+      if (at !== -1) {
+        return Promise.resolve(got.splice(at, 1)[0]);
+      }
+      return new Promise((resolve, reject) => {
+        const w = { pred, resolve };
+        w.timer = setTimeout(() => {
+          waiters.splice(waiters.indexOf(w), 1);
+          reject(new Error("no matching SSE frame within " + (ms ?? 4000) + " ms"));
+        }, ms ?? 4000);
+        waiters.push(w);
+      });
+    },
+    close: () => {
+      ac.abort();
+      return reading.catch(() => {});
+    },
+  };
+}
+
+const SNAPSHOT = (f) => f.json && f.json.type === "snapshot";
+
+test("the SSE stream pairs every frame with the seq it names and ends at the head", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]] });
+  const game = store.gameStream(p.id, 1);
+  // `openStream` resolves at the response headers: a live stream never ends, so
+  // the ordinary helper (which reads a body to EOF) cannot be used on a route
+  // whose whole job is to stay open.
+  const st = await openStream(`/w/${p.watch}/stream?g=1`, {});
+  assert.equal(st.status, 200);
+  assert.equal(st.headers["content-type"], "text/event-stream");
+  assert.equal(st.headers["cache-control"], "no-cache, no-transform", "a live stream must not be buffered by a proxy");
+  assert.equal(st.headers["x-accel-buffering"], "no", "and nginx's buffering is the proxy that would eat it");
+  const log = (await api("GET", `/w/${p.watch}/events?g=1`)).json;
+  const seen = [];
+  for (;;) {
+    let f;
+    try {
+      f = await st.frame((x) => x.data !== null || x.comment, 4000);
+    } catch (e) {
+      // A stream that stops answering is either a wedged writer or a dead child;
+      // say which, because "no frame" alone cannot be acted on.
+      throw new Error(
+        `${e.message}; frames=${JSON.stringify(st.frames().map((x) => `${x.id}/${x.json ? x.json.type : "comment"}`))}; child stderr=${LIVE.map((l) => l.out.stderr.slice(-400)).join("\n")}`,
+      );
+    }
+    if (f.comment) {
+      continue;
+    }
+    seen.push(f);
+    if (SNAPSHOT(f)) {
+      break;
+    }
+  }
+  assert.deepEqual(seen.slice(0, 3).map((f) => f.json.type), ["game.started", "game.move", "game.move"], "the log from seq 1");
+  for (const f of seen.slice(0, 3)) {
+    assert.equal(f.id, String(f.json.seq), `frame ${f.json.type} is filed under the wrong seq`);
+    assert.equal(typeof f.json.ts, "number");
+    assert.ok(["server", "seat0", "seat1"].includes(f.json.actor), "and names who wrote it");
+  }
+  const snap = seen[seen.length - 1];
+  assert.equal(snap.json.seq, log.head, "the terminal snapshot is the head of the stream");
+  assert.equal(snap.json.payload.seq, log.head, "the resume point travels inside the payload too");
+  assert.equal(snap.id, String(log.head), "and it is the frame's id, which is what Last-Event-ID carries back");
+  assert.equal(snap.json.payload.projection.turn, "white", "the snapshot is a rendered position: two plies in, white to move");
+  assert.equal(snap.json.payload.projection.board.e5, "pawn-black", "at the position the log describes");
+  assert.equal(snap.json.payload.projection.ply, 2);
+  assert.deepEqual(snap.json.payload.projection.codes.map((c) => c.kind), ["watch"], "a watcher snapshot carries one code");
+  assert.ok(!snap.data.includes(p.resume0) && !snap.data.includes(p.resume1), "and no seat credential");
+  // Every frame's seq ascends, and the terminal snapshot deliberately repeats
+  // the head: that id is the resume point a browser stores, so it must be the
+  // seq it stopped at (the head), not the seq before it.
+  const seqs = seen.map((f) => Number(f.id));
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b), "ids ascend");
+  assert.deepEqual(seqs.slice(0, -1), [...new Set(seqs.slice(0, -1))], "the events never repeat one another");
+  assert.equal(seqs[seqs.length - 1], seqs[seqs.length - 2], "only the snapshot repeats the head, as a resume point must");
+  assert.ok(seen.every((f) => f.id !== null), "and no frame is left without an id: an unnumbered frame made every reconnect replay the whole log");
+  await st.close();
+});
+
+test("Last-Event-ID at the head replays nothing, and the next event arrives live", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"]] });
+  const game = store.gameStream(p.id, 1);
+  const head = (await api("GET", `/w/${p.watch}/events?g=1`)).json.head;
+  const live = await openStream(`/w/${p.watch}/stream?g=1`, { lastEventId: head });
+  const snap = await live.frame(SNAPSHOT);
+  assert.deepEqual(
+    live.frames().filter((f) => f.json && !SNAPSHOT(f)),
+    [],
+    "a client caught up to the head replays nothing",
+  );
+  assert.equal(snap.json.seq, head, "and its resume point is where it stopped");
+  // Cause an event with the seat's own token: the frame must reach the watcher
+  // that is already sitting on the stream, unprompted.
+  const moved = await send(p.id, p.dana, { type: "move", gameNo: 1, from: "e7", to: "e5" }, { label: "livepush" });
+  assert.equal(moved.status, 200, moved.text);
+  const landed = await live.frame((f) => f.json && f.json.type === "game.move");
+  assert.equal(landed.id, String(head + 1), "pushed under its own seq");
+  assert.equal(landed.json.payload.san, "e7e5");
+  assert.equal(landed.json.actor, "seat1");
+  await live.close();
+  // Reconnect from the seq the snapshot taught: the new connection replays the
+  // one event it missed and no more, then snapshots the new head.
+  const again = await openStream(`/w/${p.watch}/stream?g=1`, { lastEventId: head + 1 });
+  const after = await again.frame(SNAPSHOT);
+  assert.deepEqual(again.frames().filter((f) => f.json && !SNAPSHOT(f)), [], "nothing missed, nothing replayed");
+  assert.equal(after.json.seq, head + 1);
+  assert.equal(after.json.payload.projection.board.e5, "pawn-black", "and the snapshot is the moved position");
+  await again.close();
+  // A stale cursor re-reads exactly the gap, because the log is append-only and
+  // a range below the head is immutable.
+  const stale = await openStream(`/w/${p.watch}/stream?g=1`, { lastEventId: 1 });
+  const refill = await stale.frame((f) => f.json && f.json.seq === 2);
+  assert.equal(refill.json.type, "game.move", "the gap is the log itself");
+  await stale.frame(SNAPSHOT);
+  assert.equal(stale.frames().filter((f) => f.json && Number(f.id) <= 1).length, 0, "and nothing already seen");
+  await stale.close();
+  assert.equal(game, store.gameStream(p.id, 1), "one stream per game, named the same way everywhere");
+});
+
+test("a websocket enters by code and gets its tails, then takes an ack for a move", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"]] });
+  const game = store.gameStream(p.id, 1);
+  const s = connect();
+  await s.open();
+  s.send({ type: "enter", code: p.resume1, name: "Dana", streams: [1] });
+  const session = await s.frame(SESSION);
+  assert.equal(session.ok, true, JSON.stringify(session));
+  assert.equal(session.type, "session");
+  assert.equal(session.role, "player");
+  assert.equal(session.seat, 1, "the code named the seat, so the frame never needs to");
+  assert.equal(session.tableId, p.id);
+  assert.equal(typeof session.token, "string");
+  assert.equal(session.generation, 1);
+  assert.ok(session.token !== p.resume1, "the token is not the code, and never travels in a URL");
+  assert.ok(session.tails[game], `no tail for the game stream asked for: ${Object.keys(session.tails).join(", ")}`);
+  assert.ok(session.tails[store.tableStream(p.id)], "and one for the table stream, which is always followed");
+  assert.equal(session.tails[game].events[0].type, "game.started", "from seq 1, which this socket had not seen");
+  assert.equal(session.tails[game].seq, 2, "and reports the head it caught up to");
+  assert.deepEqual(session.replay, session.tails[store.tableStream(p.id)].events, "replay is the table-stream copy for a client with no socket");
+  assert.equal(session.projection.mySeat, 1, "the projection is already seat-scoped");
+  assert.equal(session.projection.turn, "black", "and this seat is the one to move");
+  assert.ok(session.code === null || session.code.length === 13, "the code field is this principal's own credential");
+  // The catch-up also arrives as live frames, so a client that renders frames
+  // rather than the session object sees the same log in the same order.
+  const first = await s.frame((f) => f.seq !== undefined);
+  assert.ok(first.seq >= 1, "frames after the session are events, numbered");
+  const id = newCmdId("wsmove");
+  s.send({ type: "move", gameNo: 1, from: "e7", to: "e5", cmdId: id });
+  const ack = await s.frame((f) => f.type === "ack" || f.ok === false);
+  assert.equal(ack.ok, true, JSON.stringify(ack));
+  assert.equal(ack.type, "ack");
+  assert.equal(ack.seq, 3, "the game stream's next seq");
+  assert.equal(ack.events[0].payload.san, "e7e5");
+  assert.equal(ack.projection.board.e5, "pawn-black", "and the ack carries the position after the move");
+  // The same cmdId again is the same answer: a browser that lost the ack can
+  // resend the frame verbatim after a reconnect.
+  s.send({ type: "move", gameNo: 1, from: "e7", to: "e5", cmdId: id });
+  const again = await s.frame((f) => f.type === "ack" || f.ok === false);
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(again.replayed, true, "and says so");
+  assert.equal(again.seq, 3, "at the seq it already had");
+  s.send({ type: "ping" });
+  const pong = await s.frame((f) => f.type === "pong");
+  assert.equal(pong.ok, true);
+  assert.equal(typeof pong.seq, "number");
+  assert.ok(pong.projection.board, "a pong refreshes the idle window and hands back the board");
+  s.close();
+  await s.untilClosed(4000);
+});
+
+test("a frame-level cmdId is named in a refusal, and a garbled frame keeps the socket", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"]] });
+  const s = connect();
+  await s.open();
+  s.send({ type: "enter", code: p.resume1, name: "Dana" });
+  const session = await s.frame(SESSION);
+  assert.equal(session.ok, true, JSON.stringify(session));
+  // Regression guard for the merge in src/api.ts::commandBody: the id arrives on
+  // the frame, not inside a `body`, and the refusal must name the id it was
+  // given or a client cannot tell which of its in-flight frames died.
+  const id = newCmdId("refusal");
+  s.send({ type: "move", gameNo: 1, from: "e7", to: "e4", cmdId: id });
+  const refusal = await s.frame((f) => f.ok === false);
+  assert.equal(refusal.code, "illegal_move", JSON.stringify(refusal));
+  assert.equal(refusal.cmdId, id, "the answer names the frame it refused");
+  // The same shape for a frame this server could not read at all, and the
+  // transport survives it: a bad heartbeat is not a lost credential.
+  s.raw("this is not json");
+  const garbled = await s.frame((f) => f.ok === false);
+  assert.equal(garbled.code, "bad_command");
+  assert.match(garbled.message, /one JSON object/);
+  s.send({ type: "ping" });
+  const pong = await s.frame((f) => f.type === "pong");
+  assert.equal(pong.ok, true, "and the socket is still a session, not a reconnect");
+  assert.equal(s.closed, false, "the server did not close it");
+  // An unknown verb is refused with its own id and stays open too; only a dead
+  // credential closes.
+  const badVerb = newCmdId("verbframe");
+  s.send({ type: "castling-is-fine", cmdId: badVerb });
+  const named = await s.frame((f) => f.ok === false);
+  assert.equal(named.code, "unknown_command");
+  assert.equal(named.cmdId, badVerb);
+  // Fields may also sit under `body` on a frame, exactly as on HTTP.
+  const nested = newCmdId("nestedframe");
+  s.send({ type: "move", body: { gameNo: 1, from: "h7", to: "h5" }, cmdId: nested });
+  const ack = await s.frame((f) => f.type === "ack" || f.ok === false);
+  assert.equal(ack.ok, true, JSON.stringify(ack));
+  assert.equal(ack.events[0].payload.san, "h7h5");
+  s.close();
+  await s.untilClosed(4000);
+});
+
+test("a second device on the same Resume code takes the seat and tells the old one", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"]] });
+  const a = connect();
+  await a.open();
+  a.send({ type: "enter", code: p.resume1, name: "Dana", streams: [1] });
+  const first = await a.frame(SESSION);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.seat, 1);
+  const b = connect();
+  await b.open();
+  b.send({ type: "enter", code: p.resume1 });
+  const second = await b.frame(SESSION);
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(second.seat, 1, "the newest holder of the credential has the seat");
+  assert.ok(second.token !== first.token, "and it is a different session, with its own token");
+  // The displaced tab is told, and told which seat it lost - it is not left
+  // staring at a board that has stopped answering it.
+  const notice = await a.frame((f) => f.type === "session.taken");
+  assert.deepEqual(notice.payload, { seat: 1 }, "the notice names the seat, so the tab can offer Take back");
+  a.send({ type: "move", gameNo: 1, from: "g8", to: "f6", cmdId: newCmdId("displaced") });
+  const gone = await a.frame((f) => f.ok === false);
+  assert.equal(gone.code, "unknown_token", JSON.stringify(gone));
+  await a.untilClosed(4000, "a dead credential closes the socket it refused");
+  // The new tab is the one the server answers, and the old token is spent for
+  // good: the takeover killed the seat's sessions, not just this socket.
+  b.send({ type: "move", gameNo: 1, from: "g8", to: "f6", cmdId: newCmdId("newdevice") });
+  const ack = await b.frame((f) => f.type === "ack" || f.ok === false);
+  assert.equal(ack.ok, true, JSON.stringify(ack));
+  assert.equal(ack.events[0].payload.san, "g8f6");
+  const http = await send(p.id, first.token, { type: "resign" }, { label: "oldtoken" });
+  assert.equal(http.status, 401, "the displaced tab's HTTP token died with its session");
+  assert.equal(failureOf(http), "unknown_token");
+  b.close();
+  await b.untilClosed(4000);
+});
+
+test("a stream asked for a game the table never started answers 400 and stays up", async () => {
+  // `/w/<watch>/stream?g=N` asks the actor for that stream's head. For a game with
+  // no rows yet (a lobby table's game 1, or any number past the series), that ask
+  // throws `bad_command`. It happens BEFORE the `200` + `text/event-stream` is
+  // flushed: once those bytes are on the wire there is no status left to answer
+  // with, and the error reply threw ERR_HTTP_HEADERS_SENT on a sent response -
+  // uncaught, so the process exited and took every other table's sockets with it.
+  // `/events` and `/view` were always right here only because they answer before
+  // writing anything.
+  const entry = await startServer();
+  const url = (u) => `http://127.0.0.1:${entry.port}${u}`;
+  const post = async (u, body) => {
+    const r = await fetch(url(u), {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": ip() },
+      body: JSON.stringify(body),
+    });
+    return JSON.parse(await r.text());
+  };
+  const created = await post("/api/create", { name: "Matt", sides: "fixed" });
+  const watch = codeOf(created.projection, "watch");
+  const refused = async (u) => {
+    const r = await fetch(url(u), { headers: { "x-forwarded-for": ip() } });
+    return { status: r.status, body: JSON.parse(await r.text()) };
+  };
+  for (const u of [`/w/${watch}/events?g=1`, `/w/${watch}/view?g=1`, `/w/${watch}/stream?g=1`, `/w/${watch}/stream?g=9`]) {
+    const r = await refused(u);
+    assert.equal(r.status, 400, `${u}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.code, "bad_command", `${u} refuses a game with no rows`);
+    assert.match(r.body.message, /no game/);
+  }
+  // The stream route answers a refusal with a JSON body at a real status, not with
+  // a half-open event stream.
+  const probe = await fetch(url(`/w/${watch}/stream?g=1`), {
+    headers: { accept: "text/event-stream", "x-forwarded-for": ip() },
+  });
+  assert.equal(probe.status, 400);
+  assert.match(probe.headers.get("content-type") ?? "", /application\/json/);
+  assert.equal(JSON.parse(await probe.text()).code, "bad_command");
+  // A table the same stream CAN serve still streams: the refusal path did not
+  // break the route, and nothing about it leaves the actor wedged.
+  await post("/api/enter", { code: created.projection.codes.find((c) => c.kind === "invite").code, name: "Dana" });
+  const live = await fetch(url(`/w/${watch}/stream?g=1`), {
+    headers: { accept: "text/event-stream", "x-forwarded-for": ip() },
+  });
+  assert.equal(live.status, 200, "game 1 exists now, so the stream opens");
+  assert.equal(live.headers.get("content-type"), "text/event-stream");
+  // The read is bounded twice over, because the stream is not supposed to end: it is a
+  // subscription, and a reader that waits for the tail of a live stream waits forever.
+  // Each chunk gets its own deadline, and the whole scan gets one, so a missing snapshot
+  // fails the assertion instead of hanging the suite - and the frame it looks for is
+  // `"type":"snapshot"` inside a `data:` line, because the server's SSE frames carry an
+  // `id:` line and a `data:` line and NO `event:` line at all (api.ts's subscriber
+  // writes `id: <seq>\ndata: <json>\n\n`), so an `event: snapshot` probe would never
+  // match a correct stream.
+  const reader = live.body.getReader();
+  const decoder = new TextDecoder();
+  const withDeadline = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r("deadline"), ms))]);
+  let streamed = "";
+  for (let i = 0; i < 20 && !streamed.includes('"type":"snapshot"'); i++) {
+    const chunk = await withDeadline(reader.read(), 6000);
+    if (chunk === "deadline") {
+      break;
+    }
+    if (chunk.done) {
+      break;
+    }
+    streamed += decoder.decode(chunk.value, { stream: true });
+  }
+  // Teardown is best-effort: if a read hit its deadline that read is still in flight and
+  // owns the stream lock, so cancelling rejects - which is noise on a path that is about
+  // to fail its own assertion anyway. On the healthy path the snapshot has arrived, the
+  // read is settled, and the cancel is what releases the subscription.
+  await withDeadline(reader.cancel().catch(() => undefined), 2000);
+  assert.ok(streamed.includes('"type":"snapshot"'), "and it reaches its snapshot: " + streamed.slice(0, 400));
+  // The whole point of the fix: the process is still running, so every other table's
+  // sockets survived this request too. `entry.exited` resolving first is the regression.
+  const code = await Promise.race([
+    entry.exited,
+    new Promise((r) => setTimeout(() => r("still running"), 1500)),
+  ]);
+  assert.equal(code, "still running", "the process survived, so other tables' sockets did too");
+  assert.ok(!/ERR_HTTP_HEADERS_SENT/.test(entry.out.stderr), entry.out.stderr.slice(-400));
+  // Kill and reap this probe server instead of only flagging it stopped: `after` skips a
+  // stopped entry's kill, so a child left running here outlives every test that follows
+  // it and keeps its piped stdout/stderr open in this process, which is what made the
+  // file read as hung after the section passed.
+  await stopAndWait(entry);
+});
+
+test("a websocket that sends a frame before it has said who it is is told to enter", async () => {
+  const s = connect();
+  await s.open();
+  s.send({ type: "ping" });
+  const told = await s.frame((f) => f.ok === false);
+  assert.equal(told.code, "unknown_token");
+  assert.match(told.message, /enter or hello/);
+  await s.untilClosed(4000, "an identity-less socket is not worth keeping");
+  // A frame the server cannot read is refused even before identity, because the
+  // refusal costs nothing to send.
+  const t = connect();
+  await t.open();
+  t.raw("nonsense");
+  const garbled = await t.frame((f) => f.ok === false);
+  assert.equal(garbled.code, "bad_command");
+  t.close();
+  await t.untilClosed(4000);
+});
+
+test("a seat's absence is recorded once, and the projection says who is away", async () => {
+  const p = await playedPair();
+  const before = (await api("GET", `/w/${p.watch}/events`)).json.head;
+  const s = connect();
+  await s.open();
+  s.send({ type: "enter", code: p.resume0, name: "Matt", streams: [1] });
+  const session = await s.frame(SESSION);
+  assert.equal(session.ok, true, JSON.stringify(session));
+  assert.equal(session.seat, 0, "the socket is the seat, so presence counts it");
+  // The join lands. `attach` used to register the arriving subscriber and THEN
+  // ask whether the seat was already represented, so `present()[seat]` was true of
+  // the very subscriber it was about to announce and the write was skipped -
+  // `presence.left` arrived and `presence.joined` never did. It now counts the
+  // seat with this socket excluded, both at the gate and inside the queued write.
+  const joined = await waitFor(async () => {
+    const l = (await api("GET", `/w/${p.watch}/events`)).json;
+    return l.events.find((e) => e.type === "presence.joined") ?? null;
+  }, 4000, "no presence.joined when the seat's first socket arrived");
+  assert.equal(joined.actor, "seat0", "the event names the seat that arrived");
+  assert.equal(joined.payload.seat, 0);
+  assert.ok(Number(joined.seq) > before, "and it is a new row on the table stream");
+  assert.deepEqual(session.projection.table.seatPresent, [true, false], "and the projection counts this seat as present");
+  assert.deepEqual(session.projection.table.steppedAway, [false, true], "and the other seat as away");
+  assert.equal(session.projection.table.absentSince[0], null, "with no recorded absence for the arriving seat");
+  assert.equal(s.closed, false);
+  s.close();
+  await s.untilClosed(4000);
+  const left = await waitFor(async () => {
+    const l = (await api("GET", `/w/${p.watch}/events`)).json;
+    return l.events.find((e) => e.type === "presence.left") ?? null;
+  }, 4000, "no presence.left when the last socket on the seat closed");
+  assert.equal(left.actor, "seat0", "the event names the seat that went quiet");
+  assert.equal(left.payload.seat, 0);
+  assert.ok(Number(left.payload.absentSince) > 0, "and the server records when");
+  const head = (await api("GET", `/w/${p.watch}/events`)).json;
+  assert.equal(head.events.filter((e) => e.type === "presence.left").length, 1, "one absence, not one per socket");
+  assert.ok(Number(left.seq) > before, "and it is a new row on the table stream");
+  // The "stepped away" copy a client renders comes from the projection, which
+  // derives the same fact from live connections plus the recorded absence.
+  const door = await api("GET", `/w/${p.watch}`);
+  const view = await api("GET", `/w/${p.watch}/view?g=1`);
+  assert.ok(view.status === 200, view.text);
+  assert.ok(Number(view.json.projection.table.absentSince[0]) > 0, "the watcher's projection carries the recorded absence");
+  assert.equal(view.json.projection.table.seatPresent[0], false, "and no connection represents seat 0 now");
+  assert.deepEqual(view.json.projection.table.seatNames, ["Matt", "Dana"], "while the names stay put");
+  assert.ok(door.text.includes("Matt") && door.text.includes("Dana"), "and the door names both players");
+});

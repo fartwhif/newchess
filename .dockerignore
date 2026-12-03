@@ -1,0 +1,38 @@
+# The build context is every path the Dockerfile COPYs, and nothing else is wanted in it:
+# node_modules alone is 350 MB of host tree that no COPY line reads (the image runs its own
+# `npm ci` in two stages, so a host node_modules is not merely wasted transfer - a stale one
+# is a different dependency tree than the lockfile describes). Without this file docker sends
+# the whole directory, which is why an unchanged build takes minutes.
+#
+# Everything the Dockerfile does COPY is listed as a negation below so the exclusions can be
+# aggressive without ever cutting off an input: prisma/, src/, dist/, test/, public/, docs/,
+# wireguard/, entrypoint.sh, package.json, package-lock.json, tsconfig.json.
+node_modules/
+client/node_modules/
+client/build/
+.git/
+archive/
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+!package.json
+!package-lock.json
+!tsconfig.json
+!prisma/
+!prisma/**
+!src/
+!src/**
+!dist/
+!dist/**
+!test/
+!test/**
+!public/
+!public/**
+!wireguard/
+!wireguard/**
+!docs/
+!docs/**
+!entrypoint.sh

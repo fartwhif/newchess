@@ -1,6 +1,35 @@
 #!/bin/bash
 set -e
 
+# The two code keys live on the data volume, not in .env. Every credential the platform mints
+# is derived from them (HMAC lookup + AES-GCM seal), so a key that changed between boots would
+# retire every code in the database: the container would come up healthy and answer *unknown*
+# for links that worked yesterday. The volume is the only thing that outlives a recreate, so
+# that is where they are generated and kept. CODE_LOOKUPS_KEY / CODE_SEAL_KEY from outside win
+# when set (an externally managed key); an absent one is generated once, never per boot,
+# because src/codes.ts treats a missing key as a startup failure and a first deploy must not
+# be the boot that invents a key nobody recorded.
+gen_key() { # <env-name> <volume-file>
+  local name="$1" file="$2"
+  if [ -n "${!name}" ]; then
+    return 0
+  fi
+  if [ ! -s "${file}" ]; then
+    printf '%s="%s"\n' "${name}" "$(openssl rand -hex 32)" > "${file}.tmp"
+    mv "${file}.tmp" "${file}"
+    echo "${name}: generated a new key into ${file}"
+  fi
+  # shellcheck disable=SC1090
+  . "${file}"
+  export "${name?}"
+}
+
+# Before the tunnel and before the schema push: a failure here must not leave a dead tunnel
+# behind, and nothing can answer a code before the keys exist.
+gen_key CODE_LOOKUPS_KEY /data/code-lookups.env
+gen_key CODE_SEAL_KEY /data/code-seal.env
+chmod 600 /data/code-lookups.env /data/code-seal.env
+
 # The schema is pushed before the tunnel comes up, so a DB failure never leaves a dead
 # tunnel behind and the push cannot interact with the tunnel's policy routing. `db push`
 # is the migration: there is no hand-written SQL and no `migrate deploy` ceremony.

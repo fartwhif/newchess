@@ -25,9 +25,9 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
   `tick` for clocks and `fold` for snapshot hydration); `src/chess/` is the only
   module today. The platform knows seats `0` and `1`, never colours.
 - The *New table* card never shows an empty table name: it prefills a generated
-  adjective-and-place name plus a 4-character tag, with a *shuffle* control, and hands
-  the box over on the first keystroke (`client/src/names.ts`; the decision and its
-  reasoning
+  two-word name (one entry from each of two 100-word lists), with a *shuffle*
+  control, and hands the box over on the first keystroke (`client/src/names.ts`; the
+  decision and its reasoning
   are `docs/spec-gap.md` #8). A name is a label the server clamps and never
   deduplicates, so this is a convenience with no authority behind it.
 - Legal move dots are a **per-seat** knob: the *New table* card asks separately
@@ -370,20 +370,23 @@ The client tree also carries framework-free checks that need no build step and n
 test framework. Three of them run against `client/src` straight from source (Node
 strips the types on the way in), so they must pass on a tree webpack has never
 built: `npm run check:codes` (the code format and the QR encoder, against the
-vectors the server suite pins), `npm run check:names` (the table-name
-generator: the two 100-word lists, the two-byte index mapping over all 65 536 values
-per index, the tag alphabet, and the 48-character limit read out of `src/actors.ts`
-rather than restated) and `npm run check:bot` (the auto player's four
+vectors the server suite pins), `npm run check:names` (the table-name generator: the
+two 100-word lists, the two-byte index mapping over all 65 536 values
+per index, the pair-and-nothing-else shape of a composed name (no digit, no uppercase,
+no trailing token, bytes past the four nothing reads), the 10 000 pairings all spelling
+distinct names, and the 48-character limit read out of `src/actors.ts` rather than
+restated) and `npm run check:bot` (the auto player's four
 personalities: each style's ranking and promotion read against this server's own
 coordinate-SAN spellings, the seeded pick being uniform and consuming exactly one
 number per turn so a recorded seed still replays, and every dropdown label in
 `index.html` compared with the blurb in `personality.ts` it is built from - the
 last comparison reading the SHIPPED bundle, which is what ties these checks to the
 bytes a browser gets). Loading the
-sources that way means a module in `client/src` must not import a sibling by a
-`.js` specifier Node cannot resolve - which is why `names.ts` spells the code
-alphabet itself instead of importing `codes.js`, with `check-names.mjs` asserting
-the two spellings agree. The fourth, `npm run check:session`, needs a live server
+sources that way means the modules those checks load (`codes.ts`, `qr.ts`, `names.ts`,
+`personality.ts`) must not import a sibling by a `.js` specifier Node cannot resolve -
+all four are import-free today, and `names.ts` stayed that way even when it needed the
+codes' alphabet for its tag, spelling the alphabet itself with `check-names.mjs`
+asserting the two spellings agreed. The fourth, `npm run check:session`, needs a live server
 URL instead of a build, because what it proves is server behaviour the client
 assumes.
 

@@ -121,10 +121,10 @@ reason. The line to keep: anything a *command* is decided on (`format`,
 table-spec section 3 lists "optional table name" among what the form asks for and
 says nothing about its starting state. This build never shows it empty: opening the
 card writes a generated name - one entry from a 100-word adjective list and one from a
-100-word place list, plus a 4-character tag (`client/src/names.ts`, `"mossy loading
-dock 6PQH"`) - *shuffle* mints another, and the first keystroke hands the box to the
-player (`client/src/door.ts`, `suggestTableName`/`nameTyped`), so a visit back to the
-card remints the suggestion but never overwrites a name somebody typed. Why:
+100-word place list, nothing appended (`client/src/names.ts`, `"mossy loading dock"`) -
+*shuffle* mints another, and the first keystroke hands the box to the player
+(`client/src/door.ts`, `suggestTableName`/`nameTyped`), so a visit back to the card
+remints the suggestion but never overwrites a name somebody typed. Why:
 `actors.ts` treats the name as a free-text label clamped to 48 characters (`NAME_MAX`,
 `:320-325`) and lets tables share one, so nothing is being guessed about the visitor -
 their own name is still a field they type - while the default that used to stand there
@@ -133,18 +133,38 @@ headline. The 100 x 100 = 10 000 pairings come from physical, sensory words only
 `haunted`, `abandoned`, `secret` or `bloody` - and nothing filters a combination: an
 odd pairing (`"foggy elevator"`) stays in because one that does not make literal sense
 is what makes a name stick. Each list is numbered 00-99 by its order in the source, so
-two digits apiece name a pairing (`6695` is adjective #66 plus place #95). The tag is
-the part that matters: 10 000 pairings cannot keep a name pasted into a chat pointing
-at one table, and the tag's alphabet is the codes' own (`codes.ts`: no `I L O U`), so it
-can be read aloud on the channel a code would be read aloud on. Because the tag is what
-makes a name point at one table, the draw keeps no state: no used-name list and no bag,
-so a pair that comes round again costs nothing. The suggestion is entropy the client
+two digits apiece name a pairing (`6695` is adjective #66 plus place #95).
+
+The name used to end in a 4-character tag drawn from the codes' alphabet (`"mossy
+loading dock 6PQH"`), on the theory that a name pasted into a chat should keep pointing
+at one table. That theory is wrong for this build, and the tag is gone: a name is not a
+key here. `actors.ts` never looks one up and never deduplicates one, `docs/protocol.md`
+documents `tableName` as an optional free-text label, and the codes are the only thing
+that identifies a table - so the tag bought a property no consumer reads, while putting
+four characters of uppercase base32 into a box the player is meant to read aloud and
+into every headline, link preview and `og:title` the name reaches. Its removal also
+removed the last reason `names.ts` spelled the code alphabet a second time; `codes.ts`
+owns that alphabet now, and `scripts/verify.sh` §1 asserts the shipped bundle contains
+exactly one copy of it.
+
+Repeats are accepted, not designed away. With nothing appended, two draws can spell the
+same string - over 1 500 draws from a 10 000-name space that is the ordinary
+birthday-collision result (measured: 1 364-1 422 distinct of 1 500 draws),
+and it costs nothing, because no lookup depends on a name being unique. So the draw keeps
+no state: no used-name list, no bag, no "not the last one again" memory. This file used
+to carry such a memory as a wrapper (`newNameSuggester`, a `Set` of names one card had
+shown) precisely because the tag's removal would have made a repeat look like a dead
+button; with the tag gone that wrapper was added and then taken out again, and the claim
+is now the opposite way round - `check-names.mjs` asserts statelessness by demanding that
+1500 live draws *do* repeat. The suggestion remains entropy the client
 chooses and the server never trusts: it is sent as an ordinary `tableName`, and no name
 is reserved, deduplicated or looked up. `client/scripts/check-names.mjs` asserts the
 lists, the two-byte index mapping (all 65 536 values per index: every entry reachable,
 each getting 655 or 656 of them, both bytes load-bearing, byte order pinned by hand),
-the separation of index and tag bytes, the alphabet and the length by enumeration;
-`scripts/verify.sh` §1 asserts the generator is actually inside the shipped bundle.
+that the composed name is the pair and nothing else (including that bytes past the four
+the indices read change nothing), that all 10 000 pairings spell distinct names, and the
+length by enumeration; `scripts/verify.sh` §1 asserts the generator is actually inside
+the shipped bundle.
 
 The same prefill is why the create refusal names *which* name it wants. `actors.ts`
 answers a missing player name with "set your player name - the table name is optional",

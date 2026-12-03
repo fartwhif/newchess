@@ -1,13 +1,13 @@
-// The client's own check of the table-name generator: the word lists, the two-byte
-// index mapping, the tag alphabet, and the live generator's output shape.
+// The client's own check of the table-name generator: the two word lists, the
+// two-byte index mapping, and the live generator's output shape.
 //
 // It imports `client/src/names.ts` directly (Node strips the types on the way in),
 // the same way `check-codes.mjs` imports the code format, so it runs before
 // webpack has produced a bundle: `npm run check:names` on a clean tree must pass.
 //
 // Why a name generator needs a gate at all: almost everything about a generated
-// name is arithmetic over two arrays and one byte range, so "it looked fine in the
-// browser" proves almost nothing. The things that could silently break are:
+// name is arithmetic over two arrays, so "it looked fine in the browser" proves
+// almost nothing. The things that could silently break are:
 //
 //   1. a word list that is not 100 entries, which skews the pick and is invisible
 //      in output;
@@ -15,24 +15,28 @@
 //      exactly what `byte % 100` gets wrong and that a 100-entry list cannot hide;
 //   3. a mapping that reads only one of its two bytes, which throws 8 bits of the
 //      suggestion away and leaves 26 of the 100 words unreachable;
-//   4. roles that overlap - a byte that moves both the pair and the tag, or an index
-//      byte nothing reads at all - which would make the tag stop being the
-//      independent part of the name;
-//   5. a tag symbol outside the codes' alphabet, which would put an I/L/O/U into a
-//      name somebody may have to read aloud over the same channel they read a code;
-//   6. a name longer than the server's 48-character clamp, which would silently cut
-//      the tag off the end;
+//   4. an index byte nothing reads at all, which would leave a word unreachable;
+//   5. a name that carries something outside the two lists - a random suffix, a
+//      digit, an uppercase letter - which would put characters into a label the
+//      page renders into a title and a link preview unchanged, and would mean the
+//      name is no longer just the pair;
+//   6. a name longer than the server's 48-character clamp, which would be cut
+//      mid-word on the way in;
 //   7. two pairings that compose to one name, which would hand two tables the same
-//      headline from different words.
+//      headline from different words - now the ONLY way a name stops being unique
+//      to its pairing, since nothing is appended to it;
+//   8. used-name state creeping in: a list, a bag, or a "not the last one again"
+//      memory. A repeat is not a bug here (nothing looks a table name up), so a
+//      check that demanded one would make a future edit add machinery for a
+//      property nothing needs. This file asserts the opposite: draws repeat.
 //
 // All of them are asserted by enumeration rather than by sampling, because the
-// spaces are small enough to walk: 65 536 values per index, 10 000 pairings, and 256
-// values per tag position - a few hundred thousand cheap calls in total.
+// spaces are small enough to walk: 65 536 values per index, 10 000 pairings -
+// a few hundred thousand cheap calls in total.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const { ALPHABET } = await import("../src/codes.ts");
-const { TAG_ALPHABET, suggestName, suggestNameFrom } = await import("../src/names.ts");
+const { suggestName, suggestNameFrom } = await import("../src/names.ts");
 
 let failures = 0;
 let checks = 0;
@@ -55,8 +59,13 @@ function ok(name, condition, detail = "") {
   }
 }
 
+/**
+ * The bytes a name is drawn from. The generator reads the first four; anything
+ * past them is asserted to be ignored, so the harness can hand a longer array and
+ * say "a byte the generator started reading would show up as a different name".
+ */
 function bytes(...values) {
-  const b = new Uint8Array(8);
+  const b = new Uint8Array(Math.max(4, values.length));
   values.forEach((v, i) => {
     b[i] = v;
   });
@@ -66,8 +75,8 @@ function bytes(...values) {
 // The 48 is `src/actors.ts`'s NAME_MAX, and `public/index.html` repeats it as the
 // `maxlength` on both name inputs. Read out of the server source instead of
 // restated as a literal here: a clamp that moves on the server while the generator
-// stands still means every suggested name loses its tag, and this file should
-// notice that rather than agree with the bug.
+// stands still means a suggested name is cut mid-word, and this file should notice
+// that rather than agree with the bug.
 const MAX_NAME = Number(
   /const NAME_MAX = (\d+);/.exec(readFileSync(fileURLToPath(new URL("../../src/actors.ts", import.meta.url)), "utf8"))[1],
 );
@@ -98,11 +107,6 @@ const PLACE = LISTS.PLACES;
 
 check("the adjective list has 100 entries", ADJ.length, 100);
 check("the place list has 100 entries", PLACE.length, 100);
-check("the code alphabet is 32 symbols", ALPHABET.length, 32);
-// `names.ts` spells the alphabet itself instead of importing it (its header says
-// why: the check must run on unbuilt sources), so the copy is the thing to judge -
-// a drift here would quietly let I, L, O or U into a suggested name.
-check("names.ts spells the same alphabet as codes.ts", TAG_ALPHABET, ALPHABET);
 
 // One ASCII word, or two joined by a single space: "train platform" is ONE place,
 // not two entries. Everything downstream composes and splits the name on spaces, so
@@ -118,7 +122,7 @@ for (const [key, words] of Object.entries(LISTS)) {
   }
 }
 // The lists may not overlap: the name is composed, so a shared word produces
-// "still still 6PQH", which is legal and reads like a mistake.
+// "still still", which is legal and reads like a mistake.
 const overlap = ADJ.filter((w) => PLACE.includes(w));
 check("the two lists share no word", overlap.join(","), "");
 // Nor may one entry be another plus a continuation. "dock" beside "loading dock" is
@@ -136,44 +140,42 @@ const spaced = ADJ.filter((w) => w.includes(" "));
 check("every adjective is one word (the pair is read at the first space)", spaced.join(","), "");
 
 // A suggested name reaches a URL fragment, an `og:title`, an event payload and a
-// download filename, so it must survive all of them unchanged: plain ASCII letters
-// (lowercase words and an uppercase tag), the spaces the two slots may carry, and
-// digits. That is asserted per generated name below, not by regex over the lists,
-// so a change in how the name is COMPOSED is caught too.
-const PLAIN = /^[0-9A-Za-z -]+$/;
+// download filename, so it must survive all of them unchanged: lowercase ASCII
+// letters and the spaces the two slots may carry, and NOTHING else - no digit and
+// no uppercase letter, which is the shape the 4-character tag used to end a name
+// with. That is asserted per generated name below, not by regex over the lists, so
+// a change in how the name is COMPOSED is caught too.
+const PLAIN = /^[a-z -]+$/;
 
 /**
- * Split a generated name back into its three parts, or null if it is not shaped
+ * Split a generated name back into its two parts, or null if it is not shaped
  * like one.
  *
- * The tag is the last five characters: a space plus four symbols, and only the
- * generator puts uppercase letters in a name, so the cut from the end is exact. The
- * pair is cut at the first space, which is the slot boundary because every adjective
+ * The cut is at the first space, which is the slot boundary because every adjective
  * is one word (asserted above from the lists). Both halves must be real entries, so
- * a name built from words outside the lists does not parse.
+ * a name built from words outside the lists - or carrying an appended token - does
+ * not parse. A trailing token does not parse either: a place entry never contains a
+ * space-separated third word that is also absent from the list, and the two checks
+ * below (no entry is another entry plus a word; the pair is enumerated) are what
+ * make that true rather than a lucky guess.
  */
 function parseName(name) {
-  const tail = name.slice(-5);
-  const body = name.slice(0, -5);
-  if (!tail.startsWith(" ") || name.length !== body.length + 5) {
-    return null;
-  }
-  const at = body.indexOf(" ");
+  const at = name.indexOf(" ");
   if (at <= 0) {
     return null;
   }
-  const adjective = body.slice(0, at);
-  const place = body.slice(at + 1);
+  const adjective = name.slice(0, at);
+  const place = name.slice(at + 1);
   if (ADJ.indexOf(adjective) < 0 || PLACE.indexOf(place) < 0) {
     return null;
   }
-  return { adjective, place, tag: tail.slice(1) };
+  return { adjective, place };
 }
 
 // Each index role in turn, over all 65 536 values its two bytes can hold, with the
-// other role and the tag bytes moving so nothing is measured against a constant
-// partner. The harness never restates the mapping: it tallies what the generator
-// actually did with each value, and demands only what a uniform pick means.
+// other role's bytes moving so nothing is measured against a constant partner. The
+// harness never restates the mapping: it tallies what the generator actually did
+// with each value, and demands only what a uniform pick means.
 const ROLES = [
   { at: 0, list: "ADJECTIVES", pick: (p) => p.adjective },
   { at: 2, list: "PLACES", pick: (p) => p.place },
@@ -186,10 +188,9 @@ for (const role of ROLES) {
   for (let v = 0; v < 65536; v++) {
     const hi = v >> 8;
     const lo = v & 255;
-    const b = [0, 0, 0, 0, hi, lo, hi ^ lo, (hi + lo) & 0xff];
-    b[role.at] = hi;
-    b[role.at + 1] = lo;
-    const name = suggestNameFrom(bytes(...b));
+    const other = [(hi ^ lo) & 0xff, (hi + lo) & 0xff];
+    const b = bytes(...(role.at === 0 ? [hi, lo, ...other] : [...other, hi, lo]));
+    const name = suggestNameFrom(b);
     const parsed = parseName(name);
     if (!parsed || !PLAIN.test(name) || name.length > MAX_NAME) {
       ok(`role ${role.list} byte pair ${v} produced an unusable name`, false, JSON.stringify(name));
@@ -247,118 +248,109 @@ for (const role of ROLES) {
   const words = role.list === "ADJECTIVES" ? ADJ : PLACE;
   for (const vec of VECTORS) {
     const want = words[vec.value % 100];
-    const b = [0, 0, 0, 0, 9, 8, 7, 6];
-    b[role.at] = vec.hi;
-    b[role.at + 1] = vec.lo;
-    const parsed = parseName(suggestNameFrom(bytes(...b)));
+    const b = role.at === 0 ? bytes(vec.hi, vec.lo, 9, 8) : bytes(9, 8, vec.hi, vec.lo);
+    const parsed = parseName(suggestNameFrom(b));
     check(`role ${role.list}: bytes ${vec.hi},${vec.lo} (${vec.value}) select ${JSON.stringify(want)}`, parsed && role.pick(parsed), want);
   }
 }
 
-// Role independence, byte position by byte position: varying an index byte may only
-// move the pair, and varying a tag byte may only move the tag. A `tagOf` reading
-// bytes 0..3 instead of 4..7 passes every tag check below and still fails here.
-const base = [1, 2, 3, 4, 5, 6, 7, 8];
-const baseParsed = parseName(suggestNameFrom(bytes(...base)));
-ok("the reference name parses", baseParsed !== null, suggestNameFrom(bytes(...base)));
-for (let pos = 0; pos < 8; pos++) {
-  for (let v = 0; v < 256; v++) {
-    const b = base.slice();
-    b[pos] = v;
-    const name = suggestNameFrom(bytes(...b));
-    const parsed = parseName(name);
-    if (!parsed) {
-      ok(`byte ${pos}=${v} produced an unusable name`, false, JSON.stringify(name));
-      continue;
-    }
-    if (pos < 4) {
-      ok(`index byte ${pos}=${v} left the tag alone`, parsed.tag === baseParsed.tag, name);
-    } else {
-      ok(`tag byte ${pos}=${v} left the pair alone`, parsed.adjective === baseParsed.adjective && parsed.place === baseParsed.place, name);
-    }
-  }
-}
-// And every index byte must actually contribute: a position nothing reads would pass
-// the independence loop by doing nothing at all.
+// The name is the pair and nothing else: a byte past the four the indices read may
+// not move it. This is the gate that the removed 4-character tag used to make
+// impossible to state - bytes 4..7 were load-bearing then, so "the tail is ignored"
+// was false - and the one that catches a generator growing a suffix back on.
+const base = [1, 2, 3, 4];
+const baseName = suggestNameFrom(bytes(...base));
+ok("the reference name parses", parseName(baseName) !== null, baseName);
 for (let pos = 0; pos < 4; pos++) {
   let moved = false;
   for (let v = 0; v < 256; v++) {
     const b = base.slice();
     b[pos] = v;
-    const parsed = parseName(suggestNameFrom(bytes(...b)));
-    if (parsed && (parsed.adjective !== baseParsed.adjective || parsed.place !== baseParsed.place)) moved = true;
-  }
-  ok(`index byte ${pos} moves the pair for some value`, moved);
-}
-
-// Each tag position, over every byte value it can come from. A mapping bug confined
-// to one position (say `% 32` written as `% 31`) shows up here as a symbol that is
-// missing or doubled, which the counts below catch by enumeration.
-for (let pos = 0; pos < 4; pos++) {
-  const hits = new Map();
-  for (let v = 0; v < 256; v++) {
-    const b = [7, 19, 23, 41, 0, 0, 0, 0];
-    b[4 + pos] = v;
-    const parsed = parseName(suggestNameFrom(bytes(...b)));
-    if (!parsed) {
-      ok(`tag position ${pos} byte ${v} produced an unusable name`, false, JSON.stringify(suggestNameFrom(bytes(...b))));
+    const name = suggestNameFrom(bytes(...b));
+    if (!parseName(name)) {
+      ok(`byte ${pos}=${v} produced an unusable name`, false, JSON.stringify(name));
       continue;
     }
-    hits.set(parsed.tag[pos], (hits.get(parsed.tag[pos]) ?? 0) + 1);
-    ok(`tag position ${pos} stays inside the alphabet for byte ${v}`, ALPHABET.includes(parsed.tag[pos]), parsed.tag);
+    if (name !== baseName) moved = true;
   }
-  check(`tag position ${pos} hits all 32 symbols`, hits.size, 32);
-  let uniform = true;
-  for (const n of hits.values()) {
-    if (n !== 8) {
-      uniform = false;
-    }
-  }
-  ok(`tag position ${pos} maps 8 bytes to each symbol`, uniform, [...hits.entries()].map(([s, n]) => `${s}=${n}`).join(" "));
+  ok(`byte ${pos} moves the pair for some value`, moved);
+}
+for (const tail of [[0], [7, 7, 7, 7], [255, 0, 128, 64], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]) {
+  const withTail = suggestNameFrom(bytes(...base, ...tail));
+  ok(`a ${tail.length}-byte tail after bytes 0..3 changes nothing`, withTail === baseName, `${JSON.stringify(withTail)} vs ${JSON.stringify(baseName)}`);
 }
 
-// The pair IS the name's content: all 10 000 pairings must have their own name. Both
-// indices are under 100, so one byte per slot reaches every pairing, and the tag
-// varies per pairing so a collision cannot hide in a constant suffix.
-const distinct = new Set();
+// All 10 000 pairings must have their own name. Nothing is appended, so a name that
+// two pairings share is a name two tables share - and the only way to find it is to
+// spell every pairing, which the two byte-per-slot feeds below do (both indices are
+// under 100, so one byte each reaches every pairing).
+const distinct = new Map();
+let collisions = [];
 for (let a = 0; a < 100; a++) {
   for (let b = 0; b < 100; b++) {
-    distinct.add(suggestNameFrom(bytes(0, a, 0, b, a & 0xff, b & 0xff, a, b)));
+    const name = suggestNameFrom(bytes(0, a, 0, b));
+    const seen = distinct.get(name);
+    if (seen === undefined) {
+      distinct.set(name, `${a}/${b}`);
+    } else {
+      collisions.push(`${name}: ${seen} and ${a}/${b}`);
+    }
   }
 }
 check("every adjective-and-place pairing has its own name", distinct.size, 100 * 100);
+check("no two pairings spell one name", collisions.slice(0, 3).join(" | "), "");
+// And the enumeration is the whole space: a name outside the 10 000 pairings cannot
+// be produced by the mapping either, since the pairing enumeration walks it.
+ok("the enumerated names are the two lists composed", [...distinct.keys()].every((n) => parseName(n) !== null));
+
+// The longest name the two lists can compose, checked against the server's clamp
+// where the clamp is written. This used to have 4 characters of tag on the end of
+// it; the sentence is the same one the generator's header states, measured here.
+let longest = "";
+for (const a of ADJ) {
+  for (const p of PLACE) {
+    if ((`${a} ${p}`).length > longest.length) longest = `${a} ${p}`;
+  }
+}
+ok(`the longest pairable name (${JSON.stringify(longest)}, ${longest.length}) fits ${MAX_NAME}`, longest.length <= MAX_NAME, longest);
 
 // Nothing is remembered between draws: the suggestion is a pure function of its
-// bytes, so no used-name list and no bag sits behind it, and the tag alone is what
-// makes a name point at one table. Same bytes must spell the same name every time.
-const once = suggestNameFrom(bytes(66, 66, 99, 99, 1, 2, 3, 4));
+// bytes. Same bytes must spell the same name every time.
+const once = suggestNameFrom(bytes(66, 66, 99, 99));
 let pure = true;
 for (let i = 0; i < 200; i++) {
-  if (suggestNameFrom(bytes(66, 66, 99, 99, 1, 2, 3, 4)) !== once) pure = false;
+  if (suggestNameFrom(bytes(66, 66, 99, 99)) !== once) pure = false;
 }
 ok("the same bytes always spell the same name (no state behind the draw)", pure, once);
-
-// The generator's own bytes, end to end: a plain-text name, a pair from the two
-// lists, a tag from the codes' alphabet, and inside the server's clamp. 1500 draws in
-// a 10 000 x 32^4 space collide about once in a million per pair, i.e. about 0.1
-// times per run, so 1495 distinct is what an independent draw always clears and what
-// a collapsed space (a tag that stopped varying, an index that stopped moving) does
-// not: either failure leaves far fewer than 1500 names to be had.
-const live = new Set();
+// The stronger claim, which is the one that keeps a used-name list from creeping
+// back in: the stateless `suggestName` cannot be refusing to repeat, because a
+// repeat is what 1500 independent draws over a 10 000-name space produces. Measured
+// over 2 000 simulated runs of the real draw, 1 364 to 1 422 of 1 500 names come out
+// distinct (expectation for a uniform space: 1 393.0), so at least 78 repeats show
+// up in every run. The two bounds below answer different questions. The TOP one is
+// the dedupe bar: a card that refused to re-offer a name would answer 1 500 distinct
+// - 1500 draws over 10 000 names never run out of fresh ones - and 1 450 sits about
+// five standard deviations above the measured mean, so no honest run reaches it. The
+// BOTTOM one is the space bar: a generator whose two indices read the same bytes, or
+// whose lists had collapsed to a handful of entries, lands in the tens or hundreds,
+// not the thousands. (A space half this size would land near 1 296, which the bottom
+// bar cannot separate from a real one - that is what the 65 536-value tallies above
+// are for.)
+const live = new Map();
+let shapeBad = null;
 for (let i = 0; i < 1500; i++) {
   const name = suggestName();
   const parsed = parseName(name);
   if (!parsed || !PLAIN.test(name) || name.length > MAX_NAME) {
-    ok(`suggestName() returned something unusable (draw ${i})`, false, JSON.stringify(name));
+    shapeBad = JSON.stringify(name);
     break;
   }
-  ok(
-    `draw ${i} ${name} pairs the lists, spells an alphabet tag and fits ${MAX_NAME} chars`,
-    [...parsed.tag].every((c) => ALPHABET.includes(c)) && name.length <= MAX_NAME,
-  );
-  live.add(name);
+  live.set(name, (live.get(name) ?? 0) + 1);
 }
-ok("1500 draws yield at least 1495 different names", live.size >= 1495, `${live.size} distinct`);
+ok(`1500 draws spell only pair names from the lists${shapeBad ? ` (saw ${shapeBad})` : ""}`, shapeBad === null);
+ok("1500 draws yield between 1350 and 1450 different names (no used-name list, no collapsed space)", live.size >= 1350 && live.size <= 1450, `${live.size} distinct`);
+ok("no generated name carries a digit or an uppercase letter", ![...live.keys()].some((n) => /[0-9A-Z]/.test(n)), [...live.keys()].filter((n) => /[0-9A-Z]/.test(n)).join(", "));
+console.log(`1500 live draws: ${live.size} distinct, most-used name ${Math.max(...live.values())} times`);
 
 console.log(`${checks - failures}/${checks} checks pass`);
 process.exit(failures === 0 ? 0 : 1);

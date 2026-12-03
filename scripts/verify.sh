@@ -455,6 +455,19 @@ grep -q 'btnShuffleName' "public/$BUNDLE" || bad "the shipped bundle never names
 for w in gravelly riverbank; do
   grep -q "$w" "public/$BUNDLE" || bad "the shipped bundle carries no $w: the name generator did not make it into the build"
 done
+# And the tag is gone for good. `codes.ts` is the only module that spells the code
+# alphabet, so a bundle carrying a SECOND copy of it means a second consumer appeared -
+# historically the name generator, which needed it to end every suggestion with four
+# characters of base32 ("mossy loading dock 6PQH"). A name is a label here, not a key:
+# `actors.ts` never looks one up and never deduplicates one, so those four characters
+# bought a property nothing consumes and put noise in a box a player reads aloud.
+# `check-names.mjs` proves the shape on the unbuilt tree; this proves it on the bytes a
+# browser gets, because the image copies `public/` and never compiles `client/`.
+ALPHA=$(grep -o '0123456789ABCDEFGHJKMNPQRSTVWXYZ' "public/$BUNDLE" | wc -l)
+[ "$ALPHA" = 1 ] || bad "the shipped bundle spells the code alphabet $ALPHA times, want exactly 1 (codes.ts): a second copy is the name generator's 4-character tag coming back - if a tag is wanted again deliberately, update this gate and docs/spec-gap.md #8"
+# The suffix itself cannot be grepped out of a minified bundle - it was computed at
+# runtime, so no literal ever carried it - which is why this side checks ownership of
+# the alphabet and `check-names.mjs` checks the composed shape per draw.
 ok "the New table card's suggested name ships in the page and in the bundle that wires it"
 [ -f public/css/style.css ] || bad "public/css/style.css missing"
 for t in 64 128 256 512 1024; do [ -f "public/img/tileset_$t.png" ] || bad "public/img/tileset_$t.png missing"; done

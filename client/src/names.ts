@@ -7,7 +7,7 @@
 // name stays a field they type), and an empty field is how a group chat ends up
 // with four tables called "Table".
 //
-// The shape is an adjective, a place, and a 4-character tag:
+// The shape is an adjective and a place, and nothing else:
 //
 // - 100 adjectives x 100 places = 10 000 pairings, both lists physical, sensory
 //   words only, so no pairing implies a story, a genre or a mood: nothing here
@@ -23,18 +23,20 @@
 //   "loading dock" are each one place), no apostrophe and no accent: the name is
 //   rendered into HTML, into a document title, into a link preview and into an
 //   event payload unchanged, and a percent-encoder has nothing to mangle. The
-//   longest name this can spell ("cluttered train platform XXXX") is 29
-//   characters, well inside the server's 48-character clamp.
-// - the tag because 10 000 pairings alone cannot keep a name you pasted into a
-//   chat pointing at one table. It uses the codes' own alphabet (`codes.ts`: no
-//   `I L O U`), so the tag in a table name can be read aloud over the same channel
-//   that would be reading out a code.
+//   longest name this can spell ("cluttered train platform") is 24 characters,
+//   well inside the server's 48-character clamp.
+// - no random suffix. This build used to append a 4-character tag from the codes'
+//   alphabet, to keep a name pasted into a chat pointing at one table - but a name
+//   is not a key here. `actors.ts` never looks one up, never deduplicates one, and
+//   `docs/protocol.md` documents `tableName` as an optional free-text label, while
+//   the codes are the only thing that identifies a table. So the suffix bought a
+//   property nothing consumes, and cost every suggested name four characters of
+//   noise in a box the player is meant to read aloud.
 //
-// Nothing is stored and nothing is remembered between draws: no used-name list,
-// no bag, no "not the last one again". The tag is what makes a name unique, so a
-// pair that happens to come round again costs nothing, and a suggestion is then a
-// pure draw - 8 uniform bytes, two indices, one tag - minted per visit to the card
-// and dropped the moment the visitor types over it.
+// `suggestName` is stateless: 4 uniform bytes, two indices, nothing remembered. A
+// pair that comes round again is not a problem to solve - nothing looks a name up,
+// and the codes are what point at a table - so nothing here keeps a used-name list,
+// a bag, or a "not the last one again" memory.
 //
 // Uniformity comes from the draw, not from the list length. A byte holds 256
 // values and a list holds 100 entries, so `byte % 100` is not even: it gives 56 of
@@ -43,21 +45,9 @@
 // a worst-case skew of 0.15 % on values the browser's CSPRNG hands out uniform.
 // `scripts/check-names.mjs` tallies all 65 536 values per list instead of trusting
 // that sentence, and asserts the 100-entry lists the tally rests on.
-
-/**
- * The codes' alphabet, spelled again rather than imported from `codes.js`.
- *
- * `scripts/check-names.mjs` loads this module straight out of `src/` - Node
- * strips the types and runs it, which is what lets `npm run check:names` pass on
- * a tree webpack has never built - and Node resolves a specifier by its exact
- * name: `./codes.js` has no `.js` sibling in `src/`, so an import of it is a
- * module-not-found, and `./codes.ts` is what `tsc` refuses (TS2691). The shipped
- * bundle resolves the import fine, so the only way to keep the check build-free
- * is to not need the other module at all. `check-names.mjs` therefore asserts
- * this spelling equals `codes.ts`'s exported `ALPHABET`, which is what keeps the
- * copy honest; nothing else in this file depends on it.
- */
-export const TAG_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+//
+// Nothing else needs the codes' alphabet: the tag that used to end a name was the
+// only thing drawn from it, and it is gone.
 
 /** First word(s): how the place feels, looks, sounds, smells and is kept. */
 const ADJECTIVES: string[] = [
@@ -278,23 +268,14 @@ const PLACES: string[] = [
   "lighthouse",
 ];
 
-/** One symbol per byte, so 32 must divide 256 for the tag to be uniform. */
-function tagOf(bytes: Uint8Array): string {
-  let tag = "";
-  for (let i = 0; i < 4; i++) {
-    tag += TAG_ALPHABET[bytes[4 + i] % TAG_ALPHABET.length];
-  }
-  return tag;
-}
-
 /** Two bytes, big-endian, reduced onto a 100-entry list: 655 or 656 values each. */
 function indexOf(bytes: Uint8Array, at: number): number {
   return (((bytes[at] << 8) | bytes[at + 1]) >>> 0) % ADJECTIVES.length;
 }
 
 /**
- * The name those eight bytes spell: adjective from bytes 0..1, place from bytes
- * 2..3, tag from bytes 4..7.
+ * The name the FIRST FOUR bytes spell: adjective from bytes 0..1, place from
+ * bytes 2..3. Nothing later in the array is read.
  *
  * Split out from `suggestName` because a rule with no random input in it is a
  * rule a test can pin: the harness feeds known bytes and gets a known name, and
@@ -303,24 +284,19 @@ function indexOf(bytes: Uint8Array, at: number): number {
 export function suggestNameFrom(bytes: Uint8Array): string {
   const a = ADJECTIVES[indexOf(bytes, 0)];
   const b = PLACES[indexOf(bytes, 2)];
-  return `${a} ${b} ${tagOf(bytes)}`;
+  return `${a} ${b}`;
 }
 
 /**
- * A fresh suggestion: 8 random bytes, nothing else. No used-name state is read or
- * written, because the tag - not the pair - is what makes the name point at one
- * table.
- *
- * The fallback is the one `newCmdId` in `cmd.ts` carries for the same reason:
- * `crypto.getRandomValues` exists over plain http (unlike `crypto.subtle`), and a
- * browser without even that still gets a name - a table name is a label, so
+ * Four random bytes, with the fallback `newCmdId` in `cmd.ts` carries for the same
+ * reason: `crypto.getRandomValues` exists over plain http (unlike `crypto.subtle`)
+ * and a browser without even that still gets a name - a table name is a label, so
  * `Math.random` is honest entropy here in a way it would not be for a code.
  */
-export function suggestName(): string {
-  const bytes = new Uint8Array(8);
+function drawBytes(): Uint8Array {
+  const bytes = new Uint8Array(4);
   // `crypto` and `getRandomValues` are declared by the DOM lib this tree compiles
-  // against, and are real over plain http too (unlike `crypto.subtle`); the guard
-  // is the same one `newCmdId` in `cmd.ts` carries for a browser without them.
+  // against, and are real over plain http too (unlike `crypto.subtle`).
   if (typeof crypto === "undefined" || typeof crypto.getRandomValues !== "function") {
     for (let i = 0; i < bytes.length; i++) {
       bytes[i] = Math.floor(Math.random() * 256);
@@ -328,5 +304,11 @@ export function suggestName(): string {
   } else {
     crypto.getRandomValues(bytes);
   }
-  return suggestNameFrom(bytes);
+  return bytes;
 }
+
+/** A fresh suggestion: two independent 16-bit draws, no state read or written. */
+export function suggestName(): string {
+  return suggestNameFrom(drawBytes());
+}
+

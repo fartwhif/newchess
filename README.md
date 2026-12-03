@@ -24,6 +24,11 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
   registry and the module contract (`init`, `apply`, `view`, `result`, plus
   `tick` for clocks and `fold` for snapshot hydration); `src/chess/` is the only
   module today. The platform knows seats `0` and `1`, never colours.
+- The *New table* card never shows an empty table name: it prefills a generated
+  two-word name plus a 4-character tag, with a *shuffle* control, and hands the box
+  over on the first keystroke (`client/src/names.ts`; the decision and its reasoning
+  are `docs/spec-gap.md` #8). A name is a label the server clamps and never
+  deduplicates, so this is a convenience with no authority behind it.
 
 ## Transports
 
@@ -275,8 +280,11 @@ says why - never a silent pass.
   printed in its output.
 - **1 artifacts.** Every artifact listed in `scripts/bundle-sha256.txt` is
   shipped and hashes as recorded, `index.html` names exactly one hashed
-  bundle, the css, tilesets and favicon are present, and the copy the image
-  serves is byte-identical to the worktree's.
+  bundle, the css, tilesets and favicon are present, the copy the image serves
+  is byte-identical to the worktree's, and the shipped bundle holds the
+  table-name generator the page's *shuffle* button calls - so a client change
+  that was never rebuilt cannot ship as a stale bundle that still matches its
+  own digest.
 - **2 sqlite.** All the M1 tables exist, WAL is on, and the row counts say the
   app is using them: four codes and two seats per table.
 - **3 tunnel.** `wg0` has received traffic, read from machine-format byte
@@ -325,6 +333,20 @@ name is a hash of its bytes. `public/index.html` names exactly that file and
 rebuild, update the `<script>` reference and the digest line, then rebuild the
 image - the image copies `public/` and never compiles `client/`, so a client
 change is always a host build first.
+
+The client tree also carries framework-free checks that need no build step and no
+test framework. Two of them run against `client/src` straight from source (Node
+strips the types on the way in), so they must pass on a tree webpack has never
+built: `npm run check:codes` (the code format and the QR encoder, against the
+vectors the server suite pins) and `npm run check:names` (the table-name
+generator: the word lists, the byte mapping, the tag alphabet, and the
+48-character limit read out of `src/actors.ts` rather than restated). Loading the
+sources that way means a module in `client/src` must not import a sibling by a
+`.js` specifier Node cannot resolve - which is why `names.ts` spells the code
+alphabet itself instead of importing `codes.js`, with `check-names.mjs` asserting
+the two spellings agree. The third, `npm run check:session`, needs a live server
+URL instead of a build, because what it proves is server behaviour the client
+assumes.
 
 This replaces the old rule that `public/index.js` had to stay byte-for-byte
 identical to the 2023 `webchess2` bundle. That rule was incompatible with the

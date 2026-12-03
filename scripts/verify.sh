@@ -442,6 +442,20 @@ grep -qF "$BUNDLE" public/index.html || bad "index.html does not reference the s
 [ "$(grep -c 'main\.' public/index.html)" = 1 ] || bad "index.html references more than one hashed bundle"
 grep -q 'index\.js' public/index.html && bad "index.html still references the retired 2023 bundle index.js"
 ok "index.html references exactly $BUNDLE"
+# The New table card hands the visitor a suggested table name (`client/src/names.ts`)
+# and a control to mint another. Markup whose handler is missing is a dead button, and
+# a handler whose markup is missing is the same failure from the other side, so both
+# halves are named here: the page carries the button, and the shipped bundle wires it
+# AND carries one word from each of the generator's two lists. A bundle built from a
+# tree without names.ts has neither, which is the failure mode the image hides - it
+# copies `public/` and never compiles `client/`, so a client change that was never
+# rebuilt ships the OLD bundle under a name that still matches its own digest.
+grep -q 'id="btnShuffleName"' public/index.html || bad "the page has no #btnShuffleName, so nothing refills the table name"
+grep -q 'btnShuffleName' "public/$BUNDLE" || bad "the shipped bundle never names #btnShuffleName: the shuffle button in index.html is dead markup"
+for w in zugzwang windmill; do
+  grep -q "$w" "public/$BUNDLE" || bad "the shipped bundle carries no $w: the name generator did not make it into the build"
+done
+ok "the New table card's suggested name ships in the page and in the bundle that wires it"
 [ -f public/css/style.css ] || bad "public/css/style.css missing"
 for t in 64 128 256 512 1024; do [ -f "public/img/tileset_$t.png" ] || bad "public/img/tileset_$t.png missing"; done
 [ -f public/favicon.ico ] || bad "public/favicon.ico missing"

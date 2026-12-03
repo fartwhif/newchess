@@ -101,6 +101,30 @@ form {
   background: #fff;
 }
 
+/* The table name arrives prefilled and is edited in the same box, so the control
+   that refills it sits beside it instead of under it: a field and the button that
+   mints its content are one control, and stacking them reads as two fields.
+   `margin-top` moves from the input to the row so the box still lines up with the
+   other fields in the grid, and `min-width: 0` is what lets the input shrink
+   instead of pushing the button out of the column. */
+.nameRow {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.nameRow > .inp {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+}
+
+.nameRow > .btn {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
 /* The code box is where a pasted credential lands, so it reads at a glance. */
 #inpCode {
   font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;

@@ -26,6 +26,7 @@
 import { createTable, enterCode, isApiError, resolveCode } from "./cmd.js";
 import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
+import { suggestName } from "./names.js";
 import { decodeSession, type Preview } from "./types.js";
 
 export interface DoorResult {
@@ -65,6 +66,10 @@ function doorMessage(code: string, message: string): string {
 export class Door {
   private readonly previewBox: HTMLElement;
   private busy = false;
+  /** The player has typed in the table-name box, so it is theirs, not ours. */
+  private nameTyped = false;
+  /** The exact name this file last wrote there; "" before the first suggestion. */
+  private suggestedTableName = "";
 
   constructor(hooks: DoorHooks) {
     this.previewBox = mustGet("doorPreview");
@@ -109,6 +114,18 @@ export class Door {
         show("clockRows", clock instanceof HTMLInputElement && clock.checked === true);
       });
     }
+    // The table-name box is never left blank: a suggestion goes in when the card
+    // opens, and *shuffle* mints another. The listener is what keeps a suggestion
+    // from landing on top of a name the player is typing.
+    const tableName = byId("inpTableName");
+    if (tableName instanceof HTMLInputElement) {
+      tableName.addEventListener("input", () => {
+        this.nameTyped = true;
+      });
+    }
+    on("btnShuffleName", () => {
+      this.suggestTableName(true);
+    });
   }
 
   /** Which face of the door is up: the code box, or the new-table form. */
@@ -121,6 +138,31 @@ export class Door {
     if (which === "door" && input instanceof HTMLInputElement) {
       input.focus();
     }
+    if (which === "new") {
+      this.suggestTableName(false);
+    }
+  }
+
+  /**
+   * Put a fresh table name in the box, unless the player is using it.
+   *
+   * `force` is the *shuffle* press: it replaces whatever is there, because that is
+   * what asking for another name means. Without it the rule is "the box still says
+   * what we wrote (or nothing)": `show("new")` also runs after *back*, so coming
+   * back to the card remints the suggestion but never throws away a name somebody
+   * typed and then backed out of.
+   */
+  private suggestTableName(force: boolean): void {
+    const el = byId("inpTableName");
+    if (!(el instanceof HTMLInputElement)) {
+      return;
+    }
+    if (!force && (this.nameTyped || el.value !== this.suggestedTableName)) {
+      return;
+    }
+    this.suggestedTableName = suggestName();
+    this.nameTyped = false;
+    el.value = this.suggestedTableName;
   }
 
   /** Put a code in the box (a fragment link brought one) without entering it. */

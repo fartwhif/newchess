@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.31243066.js"></script>
+	<script defer src="/main.871c47bc.js"></script>
 </head>
 
 <body>
@@ -65,9 +65,13 @@
 								<option value="fixed">fixed</option>
 							</select>
 						</label>
-						<label class="field" for="inpTableName">table name (optional)
-							<input class="inp" id="inpTableName" type="text" maxlength="48" placeholder="Table">
-						</label>
+						<div class="field">
+							<label for="inpTableName">table name</label>
+							<span class="nameRow">
+								<input class="inp" id="inpTableName" type="text" maxlength="48" placeholder="Table">
+								<button class="btn" id="btnShuffleName" type="button" title="another suggested name">shuffle</button>
+							</span>
+						</div>
 						<label class="field" for="inpClock">
 							<input id="inpClock" type="checkbox"> use a clock
 						</label>

@@ -108,6 +108,26 @@ auditable per table rather than locked inside a serialized value, at the cost of
 a column per knob a future game might want. Accepted for a platform whose whole
 job is reading those knobs on every command.
 
+**8. The New table card prefills a table name; the spec leaves the field blank.**
+table-spec section 3 lists "optional table name" among what the form asks for and
+says nothing about its starting state. This build never shows it empty: opening the
+card writes a generated two-word name plus a 4-character tag (`client/src/names.ts`,
+`"fianchetto rook 6PQH"`), *shuffle* mints another, and the first keystroke hands
+the box to the player (`client/src/door.ts`, `suggestTableName`/`nameTyped`), so a
+visit back to the card remints the suggestion but never overwrites a name somebody
+typed. Why: `actors.ts` treats the name as a free-text label clamped to 48
+characters (`NAME_MAX`, `:320-325`) and lets tables share one, so nothing is being
+guessed about the visitor - their own name is still a field they type - while the
+default that used to stand there (`actors.ts:548` `|| "Table"`) is what a group chat
+sees as four tables with the same headline. The tag is the part that matters: 32 x 32
+word pairs cannot keep a name pasted into a chat pointing at one table, and the
+tag's alphabet is the codes' own (`codes.ts`: no `I L O U`), so it can be read aloud
+on the channel a code would be read aloud on. The suggestion is entropy the client
+chooses and the server never trusts: it is sent as an ordinary `tableName`, and no
+name is reserved, deduplicated or looked up. `client/scripts/check-names.mjs` asserts
+the lists, the byte mapping, the alphabet and the length by enumeration;
+`scripts/verify.sh` §1 asserts the generator is actually inside the shipped bundle.
+
 ## Open questions the specs left, and the answer this build took
 
 **Who may reissue a spent or unspent invite?** The specs say the invite dies on

@@ -25,8 +25,9 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
   `tick` for clocks and `fold` for snapshot hydration); `src/chess/` is the only
   module today. The platform knows seats `0` and `1`, never colours.
 - The *New table* card never shows an empty table name: it prefills a generated
-  two-word name plus a 4-character tag, with a *shuffle* control, and hands the box
-  over on the first keystroke (`client/src/names.ts`; the decision and its reasoning
+  adjective-and-place name plus a 4-character tag, with a *shuffle* control, and hands
+  the box over on the first keystroke (`client/src/names.ts`; the decision and its
+  reasoning
   are `docs/spec-gap.md` #8). A name is a label the server clamps and never
   deduplicates, so this is a convenience with no authority behind it.
 
@@ -339,8 +340,9 @@ test framework. Two of them run against `client/src` straight from source (Node
 strips the types on the way in), so they must pass on a tree webpack has never
 built: `npm run check:codes` (the code format and the QR encoder, against the
 vectors the server suite pins) and `npm run check:names` (the table-name
-generator: the word lists, the byte mapping, the tag alphabet, and the
-48-character limit read out of `src/actors.ts` rather than restated). Loading the
+generator: the two 100-word lists, the two-byte index mapping over all 65 536 values
+per index, the tag alphabet, and the 48-character limit read out of `src/actors.ts`
+rather than restated). Loading the
 sources that way means a module in `client/src` must not import a sibling by a
 `.js` specifier Node cannot resolve - which is why `names.ts` spells the code
 alphabet itself instead of importing `codes.js`, with `check-names.mjs` asserting

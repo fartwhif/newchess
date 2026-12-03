@@ -111,21 +111,30 @@ job is reading those knobs on every command.
 **8. The New table card prefills a table name; the spec leaves the field blank.**
 table-spec section 3 lists "optional table name" among what the form asks for and
 says nothing about its starting state. This build never shows it empty: opening the
-card writes a generated two-word name plus a 4-character tag (`client/src/names.ts`,
-`"fianchetto rook 6PQH"`), *shuffle* mints another, and the first keystroke hands
-the box to the player (`client/src/door.ts`, `suggestTableName`/`nameTyped`), so a
-visit back to the card remints the suggestion but never overwrites a name somebody
-typed. Why: `actors.ts` treats the name as a free-text label clamped to 48
-characters (`NAME_MAX`, `:320-325`) and lets tables share one, so nothing is being
-guessed about the visitor - their own name is still a field they type - while the
-default that used to stand there (`actors.ts:548` `|| "Table"`) is what a group chat
-sees as four tables with the same headline. The tag is the part that matters: 32 x 32
-word pairs cannot keep a name pasted into a chat pointing at one table, and the
-tag's alphabet is the codes' own (`codes.ts`: no `I L O U`), so it can be read aloud
-on the channel a code would be read aloud on. The suggestion is entropy the client
-chooses and the server never trusts: it is sent as an ordinary `tableName`, and no
-name is reserved, deduplicated or looked up. `client/scripts/check-names.mjs` asserts
-the lists, the byte mapping, the alphabet and the length by enumeration;
+card writes a generated name - one entry from a 100-word adjective list and one from a
+100-word place list, plus a 4-character tag (`client/src/names.ts`, `"mossy loading
+dock 6PQH"`) - *shuffle* mints another, and the first keystroke hands the box to the
+player (`client/src/door.ts`, `suggestTableName`/`nameTyped`), so a visit back to the
+card remints the suggestion but never overwrites a name somebody typed. Why:
+`actors.ts` treats the name as a free-text label clamped to 48 characters (`NAME_MAX`,
+`:320-325`) and lets tables share one, so nothing is being guessed about the visitor -
+their own name is still a field they type - while the default that used to stand there
+(`actors.ts:548` `|| "Table"`) is what a group chat sees as four tables with the same
+headline. The 100 x 100 = 10 000 pairings come from physical, sensory words only - no
+`haunted`, `abandoned`, `secret` or `bloody` - and nothing filters a combination: an
+odd pairing (`"foggy elevator"`) stays in because one that does not make literal sense
+is what makes a name stick. Each list is numbered 00-99 by its order in the source, so
+two digits apiece name a pairing (`6695` is adjective #66 plus place #95). The tag is
+the part that matters: 10 000 pairings cannot keep a name pasted into a chat pointing
+at one table, and the tag's alphabet is the codes' own (`codes.ts`: no `I L O U`), so it
+can be read aloud on the channel a code would be read aloud on. Because the tag is what
+makes a name point at one table, the draw keeps no state: no used-name list and no bag,
+so a pair that comes round again costs nothing. The suggestion is entropy the client
+chooses and the server never trusts: it is sent as an ordinary `tableName`, and no name
+is reserved, deduplicated or looked up. `client/scripts/check-names.mjs` asserts the
+lists, the two-byte index mapping (all 65 536 values per index: every entry reachable,
+each getting 655 or 656 of them, both bytes load-bearing, byte order pinned by hand),
+the separation of index and tag bytes, the alphabet and the length by enumeration;
 `scripts/verify.sh` §1 asserts the generator is actually inside the shipped bundle.
 
 ## Open questions the specs left, and the answer this build took

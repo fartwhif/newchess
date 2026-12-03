@@ -452,7 +452,7 @@ ok "index.html references exactly $BUNDLE"
 # rebuilt ships the OLD bundle under a name that still matches its own digest.
 grep -q 'id="btnShuffleName"' public/index.html || bad "the page has no #btnShuffleName, so nothing refills the table name"
 grep -q 'btnShuffleName' "public/$BUNDLE" || bad "the shipped bundle never names #btnShuffleName: the shuffle button in index.html is dead markup"
-for w in zugzwang windmill; do
+for w in gravelly riverbank; do
   grep -q "$w" "public/$BUNDLE" || bad "the shipped bundle carries no $w: the name generator did not make it into the build"
 done
 ok "the New table card's suggested name ships in the page and in the bundle that wires it"

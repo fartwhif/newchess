@@ -42,6 +42,17 @@ export interface DoorHooks {
   onStatus(message: string, kind: "error" | "info"): void;
 }
 
+/**
+ * The refusal for a new table with no player name, spelled exactly as `actors.ts`
+ * spells the server's own: the door answers this one locally (an empty box is
+ * answerable from the box), and a player who gets past the local check with a name
+ * that clamps to nothing must not meet a different sentence for the same problem.
+ * It names WHICH name, because the card prefills the table name and never the
+ * player's - the old wording read as a complaint about the box that was full.
+ * `scripts/verify.sh` §4 compares this literal with the server's answer.
+ */
+const NO_PLAYER_NAME = "your name is what a new table needs - the table name is optional";
+
 /** The sentences the door shows for the server's failure names. */
 function doorMessage(code: string, message: string): string {
   switch (code) {
@@ -56,9 +67,11 @@ function doorMessage(code: string, message: string): string {
     case "unknown":
     case "unknown_table":
       return "no table has ever issued that code - check the characters, or ask for a fresh link";
-    case "bad_name":
-      return "a player needs a name to sit down with";
     default:
+      // `bad_name` deliberately falls through: the server has two refusals here and
+      // they name different boxes (a create wants the player's name, an enter onto
+      // an empty seat wants the name of the player sitting down), and relabelling
+      // both with one sentence is what made a full table-name box look at fault.
       return message;
   }
 }
@@ -315,7 +328,12 @@ export class Door {
     };
     const name = value("inpMyName").trim();
     if (!name) {
-      hooks.onStatus("a table needs a name to sit down with", "error");
+      // Answered from the box, so no request and no rate-limit token - the same
+      // rule that keeps a mistyped paste off the wire. The sentence is the server's
+      // own wording, and the cursor goes to the box that is actually empty, so the
+      // full TABLE-name box cannot take the blame for it.
+      hooks.onStatus(NO_PLAYER_NAME, "error");
+      focusField("inpMyName");
       return;
     }
     const format = value("inpFormat") || "single";
@@ -372,6 +390,14 @@ function on(id: string, fn: () => void): void {
   const el = byId(id);
   if (el) {
     el.addEventListener("click", fn);
+  }
+}
+
+/** Put the cursor in a box the player has to fix; a missing box is not an error. */
+function focusField(id: string): void {
+  const el = byId(id);
+  if (el instanceof HTMLInputElement) {
+    el.focus();
   }
 }
 

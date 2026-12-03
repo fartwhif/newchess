@@ -137,6 +137,18 @@ each getting 655 or 656 of them, both bytes load-bearing, byte order pinned by h
 the separation of index and tag bytes, the alphabet and the length by enumeration;
 `scripts/verify.sh` §1 asserts the generator is actually inside the shipped bundle.
 
+The same prefill is why the create refusal names *which* name it wants. `actors.ts:546`
+answers a missing player name with "your name is what a new table needs - the table name is
+optional", and the card's own blank-box check reuses that exact sentence and puts the cursor in
+`#inpMyName` (`client/src/door.ts`, `NO_PLAYER_NAME`/`focusField`). It used to read as a
+complaint about the wrong box: the card said "a table needs a name to sit down with" while the
+server's create refusal said "creating a table needs a name to sit down with" and the door
+relabelled every `bad_name` - create and seat-claim alike - as "a player needs a name to sit
+down with", so a visitor who had just found the table-name box filled in was told the table
+lacked one. `scripts/verify.sh` §4 compares the server's live message with the sentence in the
+shipped bundle, which is the only thing that keeps the door's local answer and the server's
+answer the same words for the same empty box.
+
 ## Open questions the specs left, and the answer this build took
 
 **Who may reissue a spent or unspent invite?** The specs say the invite dies on

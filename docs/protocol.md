@@ -253,8 +253,11 @@ no copy of the code at all (measured).
 to `alternate` when a value is outside the known set (`single` / `bestOf` /
 `playN`, `alternate` / `random` / `fixed`); `seriesLen` is forced to 1 for a
 `single` and to at least 1 otherwise. An unknown game or variant is 409
-`unknown_variant`; a non-positive clock pair is 400 `bad_command`; a create
-with no name is 400 `bad_name`.
+`unknown_variant`; a non-positive clock pair is 400 `bad_command`. `name` is the
+**player's own** name and is the required one: a create with no `name`, or one the
+48-character clamp empties (a name of only spaces), is 400 `bad_name` whose message
+names that field - `tableName` is optional and its absence is never an error, so the
+refusal must not read as a complaint about the table-name box.
 
 ### Commands
 

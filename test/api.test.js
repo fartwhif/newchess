@@ -639,6 +639,18 @@ test("create refuses a name it cannot print, a clock it cannot run and a game it
   const noName = await api("POST", "/api/create", { body: { tableName: "no name" } });
   assert.equal(noName.status, 400);
   assert.equal(failureOf(noName), "bad_name");
+  // The sentence has to name WHICH name. The New table card prefills the table name and
+  // never the player's, so a message that just says "a name" reads as a complaint about the
+  // box that was full - which is what this refusal used to say. `scripts/verify.sh` §4
+  // requires the shipped client bundle to carry this same sentence, so the door that answers
+  // an empty box locally and the server that answers a name clamping to nothing cannot drift
+  // into giving one problem two different excuses.
+  assert.match(noName.json.message, /your name/, noName.json.message);
+  // Spaces are the same refusal: `clampName` blanks them, so a player who typed nothing but
+  // spaces must not seat themselves as a name nobody can print.
+  const blankName = await api("POST", "/api/create", { body: { name: "   ", tableName: "Spaces" } });
+  assert.equal(blankName.status, 400, blankName.text);
+  assert.equal(failureOf(blankName), "bad_name", "a name of only spaces is refused too");
   const badClock = await api("POST", "/api/create", { body: { name: "Matt", clock: { wMs: 0, bMs: 5 } } });
   assert.equal(badClock.status, 400);
   assert.equal(failureOf(badClock), "bad_command");

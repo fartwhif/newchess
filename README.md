@@ -294,7 +294,10 @@ says why - never a silent pass.
 - **4 codes.** A new table mints watch, invite, resume and organizer at
   7/9/13/13 check-valid characters; each kind previews as itself; `typo`,
   `length`, `alphabet` and `unknown` are four different answers; a spent
-  invite is `claimed`, a replaced one `rotated`, an aged-out table `expired`.
+  invite is `claimed`, a replaced one `rotated`, an aged-out table `expired`;
+  and a create with no player name is `bad_name` naming *that* field, in the
+  server's own words and the shipped bundle's alike (the door answers a blank
+  name box locally, so both halves must say the same thing about the same box).
 - **5 transport.** The bearer header is the only proof of a session; the 256 KB
   ceiling is refused without echoing the body; an `enter` failure never puts
   the code it was given back on the wire; everything under `/api/` is

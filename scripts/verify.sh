@@ -596,6 +596,24 @@ for pair in "invite $INVITE" "resume $RESUME" "organizer $ORG"; do
 done
 ok "resolve previews invite, resume and organizer codes as their own kinds"
 
+# Which name a create wants, and who else says it. The New table card prefills the
+# TABLE name and never the player's, so the old sentence ("a table needs a name to sit
+# down with") landed on the one box the visitor had already found filled in. The gate is
+# the wording itself, plus the fact that the client says the same thing: `client/src/door.ts`
+# answers a blank "your name" box locally - no request, no rate-limit token - so a player
+# can meet the door's sentence and the server's sentence for one problem, and two different
+# excuses for one problem is the confusing part. Comparing the server's live answer with the
+# shipped bundle is what catches the drift; grepping a hardcoded copy in both would only
+# prove the two literals were edited together.
+NAMELESS=$(post /api/create '{"game":"chess","variant":"standard","tableName":"Only a table name"}')
+[ "$(printf '%s' "$NAMELESS" | jqr .code)" = bad_name ] \
+  || bad "a create with a table name and no player name answered $(printf '%s' "$NAMELESS" | jqr .code), want bad_name"
+NMSG=$(printf '%s' "$NAMELESS" | jqr .message)
+case "$NMSG" in *"your name"*) : ;; *) bad "the create refusal reads '$NMSG', which does not name the player's own field" ;; esac
+grep -qF "$NMSG" "public/$BUNDLE" \
+  || bad "the shipped bundle's blank-name refusal is not the server's sentence ('$NMSG'): the door and the server give one problem two different excuses"
+ok "a create with no player name is bad_name naming that field, in the server's words and the bundle's"
+
 # The failure classes. A mis-typed character is `typo`; a code of a length this server never
 # issues is `length`; a character outside the alphabet is `alphabet`; a code that decodes
 # perfectly but was never minted is `unknown`. Four answers, because a user who fat-fingered a

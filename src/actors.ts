@@ -543,7 +543,7 @@ export class TableActor {
       }
       const myName = clampName(input.name);
       if (!myName) {
-        throw new CommandError("bad_name", "creating a table needs a name to sit down with");
+        throw new CommandError("bad_name", "your name is what a new table needs - the table name is optional");
       }
       const tableName = clampName(input.tableName) || "Table";
       const colorSeed = encodeCode("invite");

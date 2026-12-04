@@ -567,6 +567,7 @@ class Page implements Client {
       case "seat.ready":
       case "presence.joined":
       case "presence.left":
+      case "presence.nudged":
       case "game.started":
       case "game.ended":
       case "intermission.started":

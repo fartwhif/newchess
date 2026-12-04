@@ -59,6 +59,22 @@ export interface FinishedGame {
   reason: string;
   winnerSeat: SeatOrNone;
 }
+/**
+ * `table.lastNudge`: the last time one seat asked another to come back, or null.
+ *
+ * Three fields and no read/unread bit: the only thing this client stores is its
+ * session token, and there is nowhere honest to put an "I saw it" flag. The row's
+ * AGE is the message - `4 min ago` says what a flag could not - and a nudge older
+ * than the cooldown is history, not a notification.
+ */
+export interface NudgeInfo {
+  /** The seat that was asked. */
+  to: Seat;
+  /** The seat that asked. */
+  from: Seat;
+  /** The server's instant the row was written. */
+  at: number;
+}
 
 /** The table half of the projection. */
 export interface TableInfo {
@@ -103,6 +119,11 @@ export interface TableInfo {
    * projection written before the field existed, which means the standard start.
    */
   start: string | null;
+  /**
+   * The last nudge on this table, or null when nobody has nudged anybody. Absent on a
+   * projection written before the nudge existed, which reads the same as null.
+   */
+  lastNudge: NudgeInfo | null;
 }
 
 /** One code the server let this principal see, already filtered server-side. */
@@ -132,6 +153,10 @@ export interface Projection {
   legalTargets?: LegalTarget[];
   clocks?: { w: number; b: number } | null;
   clockAtMs?: number;
+  /** The per-move budget in ms; absent or null means the table set no deadline. */
+  moveMs?: number | null;
+  /** The server's own instant the side to move is due; absent or null means no deadline. */
+  dueAtMs?: number | null;
   seatColor?: { 0: Side; 1: Side };
   mySeat?: SeatOrNone;
   myColor?: Side | null;
@@ -255,6 +280,7 @@ export function tableOf(p: Projection): TableInfo {
     sides: "alternate",
     clocks: null,
     start: null,
+    lastNudge: null,
     gameNo: 0,
     games: [],
     wins: { 0: 0, 1: 0 },

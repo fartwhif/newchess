@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.ca250680.js"></script>
+	<script defer src="/main.3cffa2bb.js"></script>
 </head>
 
 <body>
@@ -200,12 +200,19 @@
 					<button class="btn small" id="btnReady" type="button">ready</button>
 					<button class="btn small" id="btnRematch" type="button">rematch</button>
 					<button class="btn small" id="btnEndSeries" type="button">end series</button>
-					<button class="btn small" id="btnClaimWin" type="button">claim the win</button>
+					<!-- The nudge. `claim the win` already tells you the other chair has been empty for
+					     hours and answers it with a 7-day rule; this asks the person to come back now.
+					     A nudge is a log row, not a push: a seat that returns in an hour reads that it
+					     was asked, and so does anybody holding the watch link. -->
+					<button class="btn small" id="btnNudge" type="button">nudge</button>
 					<button class="btn small" id="btnLeave" type="button">leave</button>
 					<button class="btn small" id="btnAbout" type="button">about</button>
 					<button class="btn small" id="btnFullscreen" type="button">fullscreen</button>
 				</div>
-				<div id="noteLine" class="hidden"></div>
+				<!-- The other half of the nudge: the seat that was asked reads this, drawn from the row's
+				     age rather than from an "unread" flag, because this tab stores no state that an
+				     "I saw it" bit could honestly live in. -->
+				<p id="nudgeLine" class="hidden"></p>
 				<p id="connectionLine"></p>
 			</section>
 

@@ -316,3 +316,27 @@ export function formatAway(ms: number): string {
   const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? "" : "s"}`;
 }
+
+/**
+ * How long ago an instant was, spelled for the nudge: the row's AGE is the message,
+ * because this client stores nothing that an "I have seen this" flag could live in.
+ * Minutes are the unit that matters at first (`4 min ago` is the sentence the plan
+ * prescribes) and the spelling then falls back to the hours and days `formatAway`
+ * uses, so one age reads the same however it is phrased on the page.
+ */
+export function formatAgo(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) {
+    return "just now";
+  }
+  const m = Math.floor(s / 60);
+  if (m < 60) {
+    return `${m} min ago`;
+  }
+  const h = Math.floor(m / 60);
+  if (h < 24) {
+    return `${h} hour${h === 1 ? "" : "s"} ago`;
+  }
+  const d = Math.floor(h / 24);
+  return `${d} day${d === 1 ? "" : "s"} ago`;
+}

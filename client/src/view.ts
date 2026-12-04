@@ -15,9 +15,9 @@
 // never a trust-me value. A tick handler that only repaints the clock cannot
 // drift, because it re-reads the same two fields every second.
 
-import type { Client, Projection, Seat } from "./types.js";
+import type { Client, Projection, Seat, TableInfo } from "./types.js";
 import { colorOfSeat, freeSeatOf, hintsForSeat, runningClock, tableOf } from "./types.js";
-import { byId, clear, formatAway, formatClock, make, replaceText, setText, show } from "./display.js";
+import { byId, clear, formatAgo, formatAway, formatClock, make, replaceText, setText, show } from "./display.js";
 
 /** Seconds a watcher may hold their own view back, from `watch.ts`'s selector. */
 export interface DelayChoice {
@@ -78,6 +78,9 @@ export class SidePanel {
     on("btnClaimWin", () => {
       void this.act("propose", { kind: "abandon" });
     });
+    on("btnNudge", () => {
+      void this.act("nudge");
+    });
     on("btnLeave", () => {
       void this.act("leave");
     });
@@ -114,6 +117,7 @@ export class SidePanel {
     this.paintIntermission(p, t.intermission, t.seatReady);
     this.paintClock(p);
     this.paintTools(p, t.intermission, t.seriesResult !== null, t.gameNo > 0);
+    this.paintNudge(p, t);
     this.paintResult(p, t);
   }
 
@@ -375,6 +379,27 @@ export class SidePanel {
         btn.title = `the other seat has been away for ${formatAway(Date.now() + this.clockOffset - Number(since))}`;
       }
     }
+    // The nudge asks what *Claim the win* waits seven days to be allowed to take, so it
+    // appears off the same server fact the seat list paints: the other chair is claimed
+    // and nobody is representing it. No third rule for "somebody is away" is invented
+    // here, and a nameless chair gets no button because the server refuses a nudge to a
+    // seat nobody holds.
+    const away = seated && other !== null && !finished && t.seatNames[other] !== null && t.seatPresent[other] === false;
+    show("btnNudge", away);
+    if (away && since !== null) {
+      const btn = byId("btnNudge");
+      if (btn) {
+        // A running deadline belongs in this sentence: a seat gone three hours with 41
+        // seconds to move is a different emergency from one gone three hours with no
+        // clock at all, and both numbers are the server's (`dueAtMs`, and the colours it
+        // dealt this game).
+        const due = this.dueInMsFor(p, other);
+        const gone = formatAway(Date.now() + this.clockOffset - Number(since));
+        btn.title = due === null
+          ? `they have been away for ${gone} - ask them to come back`
+          : `they have been away for ${gone} and their move is due in ${formatClock(due)}`;
+      }
+    }
     for (const id of ALWAYS) {
       show(id, true);
     }
@@ -402,6 +427,33 @@ export class SidePanel {
             : "the series is over";
     replaceText(el, `${words} (${t.wins[0]}-${t.wins[1]})`);
     show("resultRow", true);
+  }
+
+  /**
+   * The recipient's half of the nudge: `<name> nudged you (4 min ago)`, drawn from
+   * `table.lastNudge` and the row's own age - never from a flag this tab would have to
+   * remember, which is why a seat that closed its laptop and came back an hour later
+   * reads the sentence an open tab read. Only the seat that was asked sees it; the other
+   * seat is the one that pressed the button.
+   */
+  private paintNudge(p: Projection, t: TableInfo): void {
+    const n = t.lastNudge;
+    if (n === null || n.to !== p.mySeat) {
+      show("nudgeLine", false);
+      return;
+    }
+    const from = t.seatNames[n.from] ?? "the other seat";
+    replaceText(byId("nudgeLine"), `${from} nudged you (${formatAgo(Date.now() + this.clockOffset - Number(n.at))})`);
+    show("nudgeLine", true);
+  }
+
+  /** How long the given seat has until its move is due, or null when nothing is due. */
+  private dueInMsFor(p: Projection, seat: Seat): number | null {
+    const due = Number(p.dueAtMs ?? 0);
+    if (!due || !p.moveMs || colorOfSeat(p, seat) !== p.turn) {
+      return null;
+    }
+    return Math.max(0, due - (Date.now() + this.clockOffset));
   }
 }
 

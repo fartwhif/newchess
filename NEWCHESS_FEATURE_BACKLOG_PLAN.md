@@ -348,8 +348,11 @@ table with 4-char join codes, a `meta` JSON column on every version, and an exac
      `bundle-sha256.txt` in place, printing the new digests. `verify.sh` §1 becomes
      `bash scripts/check-bundle.sh || bad "bundle"`.
    - Keep the fidelity note as a comment naming the original digest and how to re-derive
-     it (`git show 000ecf6:public/index.js | sha256sum`), so "byte-identical to the webchess2
-     dist build" stays checkable after the client diverges.
+     it (`git show 5a621ce:public/index.js | sha256sum`), so "byte-identical to the webchess2
+     dist build" stays checkable after the client diverges. (`5a621ce` is where the poll-era
+     commit landed in the 2026-12-03 mesh-address scrub; the pre-scrub SHA `000ecf6` no longer
+     resolves, and `git show 5a621ce:public/index.js | sha256sum` answers
+     `11ee3ec7…` today.)
    - Extend §2's `node:sqlite` probe (`verify.sh:23-30` is the pattern to copy) to assert
    `select count(*) from game` ≥ 1, `PRAGMA table_info(game)` = **12** columns (step 2's model:
    id, joinCode, kind, name, state, whiteCode, blackCode, result, headId, parentId, createdAt,

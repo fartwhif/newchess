@@ -66,6 +66,9 @@ export class SidePanel {
     on("btnDraw", () => {
       void this.act("propose", { kind: "draw" });
     });
+    on("btnTakeback", () => {
+      void this.act("propose", { kind: "takeback" });
+    });
     on("btnReady", () => {
       void this.act("ready");
     });
@@ -220,7 +223,7 @@ export class SidePanel {
     const gameProposals = Array.isArray(p.proposals) ? p.proposals : [];
     if (offer) {
       const mine = offer.mine === true;
-      const label = offer.kind === "draw" ? "a draw" : offer.kind;
+      const label = offerLabel(offer.kind, offer.arg);
       el.appendChild(
         make(
           "span",
@@ -249,7 +252,7 @@ export class SidePanel {
     // from a different field of the projection.
     const incoming = gameProposals.find((x) => !x.mine);
     if (incoming) {
-      el.appendChild(make("span", "offerText", `your opponent offers ${incoming.kind}`));
+      el.appendChild(make("span", "offerText", `your opponent offers ${offerLabel(incoming.kind, incoming.arg)}`));
       for (const [text, accept] of [
         ["Answer", true],
         ["Decline", false],
@@ -266,7 +269,7 @@ export class SidePanel {
     }
     const mine = gameProposals.find((x) => x.mine);
     if (mine) {
-      el.appendChild(make("span", "offerText", `you offer ${mine.kind} - waiting for your opponent`));
+      el.appendChild(make("span", "offerText", `you offer ${offerLabel(mine.kind, mine.arg)} - waiting for your opponent`));
       show("offerRow", true);
       return;
     }
@@ -355,6 +358,7 @@ export class SidePanel {
     const hasMove = playing && !intermission && !finished && !p.result;
     show("btnResign", seated && hasMove);
     show("btnDraw", seated && hasMove);
+    show("btnTakeback", seated && hasMove);
     show("btnReady", seated && intermission);
     show("btnEndSeries", seated && playing && !finished);
     show("btnRematch", seated && finished);
@@ -467,6 +471,21 @@ function seatColorMs(p: Projection, seat: Seat, whiteMs: number, blackMs: number
     return blackMs;
   }
   return 0;
+}
+
+/**
+ * An offer's own words. A draw is the one kind the page names in prose; every other kind
+ * names an amount, and an answerer who cannot see the amount is consenting to something
+ * they have to guess at, so the count rides in the sentence (`you offer takeback (2 plies)
+ * - waiting for your opponent`). The number comes from the offer's `arg`, never from a
+ * default this file assumes: an offer of 4 plies has to say 4 plies back.
+ */
+function offerLabel(kind: string, arg?: Record<string, unknown>): string {
+  if (kind === "draw") {
+    return "a draw";
+  }
+  const plies = Number(arg?.plies ?? 0);
+  return plies > 0 ? `${kind} (${plies} ${plies === 1 ? "ply" : "plies"})` : kind;
 }
 
 function describeFormat(

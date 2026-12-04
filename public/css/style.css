@@ -670,6 +670,15 @@ form {
   font-weight: 700;
 }
 
+/* A takeback in the move list: the log kept every row it ever wrote, so the record shows
+   the undo instead of pretending the taken plies never happened. */
+.undoCell {
+  grid-column: 2 / span 2;
+  padding: 2px 4px;
+  color: #7a6c58;
+  font-style: italic;
+}
+
 #seqSlider {
   width: 100%;
 }

@@ -35,6 +35,13 @@ export interface GameProposal {
   openedAt: number;
   lapsesAt: number;
   mine: boolean;
+  /**
+   * The offerer's own numbers, echoed back verbatim: `{plies}` for a takeback, `{ms}` for
+   * an extension. An answerer has to be able to say what they consented to, so the amount
+   * rides in the offer's sentence. Absent means the kind's own default, which is the
+   * server's default and not a number this file gets to assume.
+   */
+  arg?: Record<string, unknown>;
 }
 
 /** `table.offer`: the one series-level offer, or null. */
@@ -44,6 +51,8 @@ export interface TableOffer {
   bySeat: Seat;
   openedAt: number;
   mine: boolean;
+  /** The offerer's numbers, as in `GameProposal.arg`; absent means the kind's default. */
+  arg?: Record<string, unknown>;
 }
 
 /** `projection.result` and `table.seriesResult`. */

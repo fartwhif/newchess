@@ -162,19 +162,63 @@ export function foldMoveOnto(board: Record<string, string>, payload: Record<stri
   }
   board[to] = piece;
 }
+/**
+ * The whole board a `game.undone` row carries, in the shape this file draws from.
+ *
+ * A takeback row is a checkpoint, not an instruction to walk the board backwards: the
+ * row states the position the game returned to, so a recording folds to the same board
+ * the server folds to without this file re-deriving anything. `null` answers for the
+ * rows that do not carry it - which is not only old files: while a game that hides
+ * information is still running, its log read nulls `restored` on purpose, because the
+ * field is the whole board and the whole board is what the game is hiding.
+ */
+function boardFromRestored(v: unknown): Record<string, string> | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    return null;
+  }
+  const map = (v as Record<string, unknown>).board;
+  if (map === null || typeof map !== "object" || Array.isArray(map)) {
+    return null;
+  }
+  const out: Record<string, string> = {};
+  let named = 0;
+  for (const [sq, piece] of Object.entries(map as Record<string, unknown>)) {
+    if (typeof piece !== "string" || !/^[a-h][1-8]$/.test(sq)) {
+      return null;
+    }
+    out[sq] = piece;
+    if (piece !== "blank") {
+      named++;
+    }
+  }
+  // A board with no piece on it is not a position, and 64 empty keys is what a
+  // truncated row looks like once JSON has had its way with it.
+  return named > 0 ? out : null;
+}
+
 
 /**
- * The board a list of `game.move` events describes, starting from the position the
- * recording says it began from (`start`: a normalized FEN, or null/absent for the
- * standard start). Exported and pure so a check can drive the claim it carries -
- * "the file alone draws the game the log recorded", which for a game from a pasted
- * position is exactly the claim nobody should have to take on faith.
+ * The board a recording describes: the position it began from, the moves it logged,
+ * and any `game.undone` checkpoint it logged along the way. Exported and pure so a
+ * check can drive the claim it carries - "the file alone draws the game the log
+ * recorded", which for a game from a pasted position, or one with a takeback in it,
+ * is exactly the claim nobody should have to take on faith.
  */
 export function boardFromLog(events: StreamEvent[], start?: string | null): Record<string, string> {
-  const board: Record<string, string> = boardFromFen(start) ?? { ...STANDARD_START };
+  let board: Record<string, string> = boardFromFen(start) ?? { ...STANDARD_START };
   for (const e of events) {
     if (e.type === "game.move") {
       foldMoveOnto(board, e.payload);
+    } else if (e.type === "game.undone") {
+      // Assign, never unwind: the row names the position the game returned to, so an
+      // undo cannot drift here and this file needs none of the castling, en-passant
+      // or repetition bookkeeping that walking the moves backwards would have to
+      // guess at. A null `restored` (a redacted dark read, or an old file) is not a
+      // claim about the board, so it changes nothing.
+      const restored = boardFromRestored(e.payload.restored);
+      if (restored !== null) {
+        board = restored;
+      }
     }
   }
   return board;
@@ -234,6 +278,51 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
             ? "checkmate"
             : "stalemate - draw"
           : p.status,
+    };
+  }
+  if (ev.type === "game.undone") {
+    // A takeback row is a checkpoint: the board is ASSIGNED from the row rather than
+    // unwound, exactly as `boardFromLog` does it, so an undo cannot drift here and this
+    // file never re-derives the castling rights, the en-passant square or the
+    // repetition counts that walking the moves backwards would have to guess at. The
+    // clocks come from the row too - a takeback refunds nobody's thinking time.
+    const restored = payload.restored as Record<string, unknown> | null;
+    const board = restored === null ? null : boardFromRestored(restored);
+    if (board === null || restored === null) {
+      // The one case a row does not state the board: a log read of a game that hides
+      // information while it is still running nulls `restored` on purpose. The board
+      // this tab is holding is then the PRE-undo one, which is a statement the log no
+      // longer supports, so the dots go and the line says what happened instead of
+      // letting a stale board sit under it. The authoritative refresh re-derives the
+      // position from this seat's own eyes a moment later.
+      return {
+        ...p,
+        legalTargets: [] as LegalTarget[],
+        lastMove: null,
+        ply: Number(payload.ply ?? p.ply ?? 0),
+        clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
+        clockAtMs: Number(payload.clockAtMs ?? p.clockAtMs ?? 0),
+        status: `a takeback was accepted - ${Number(payload.taken ?? 0)} plies taken back`,
+      };
+    }
+    return {
+      ...p,
+      board,
+      // `restored` carries the position's own side to move, so no arithmetic about how
+      // many plies went back is needed to know whose turn it is again.
+      turn: restored.turn === "black" || restored.turn === "white" ? restored.turn : p.turn,
+      castling: typeof restored.castling === "string" ? restored.castling : p.castling,
+      epTarget:
+        restored.epTarget === undefined ? (p.epTarget ?? null) : (restored.epTarget as string | null) ?? null,
+      halfmove: Number(restored.halfmove ?? p.halfmove ?? 0),
+      fullmove: Math.max(1, Number(restored.fullmove ?? p.fullmove ?? 1)),
+      ply: Number(payload.ply ?? p.ply ?? 0),
+      lastMove: null,
+      check: false,
+      legalTargets: [] as LegalTarget[],
+      clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
+      clockAtMs: Number(payload.clockAtMs ?? p.clockAtMs ?? 0),
+      status: `a takeback was accepted - ${Number(payload.taken ?? 0)} plies taken back`,
     };
   }
   if (ev.type === "clock.tick") {
@@ -528,40 +617,81 @@ export class HistoryPanel {
     this.paintMoveList();
   }
 
-  /** The move list: the log's own SAN strings, two columns, with the scrub line marked. */
+  /**
+   * The move list: the log's own SAN strings, two columns, with the scrub line marked,
+   * and a row of its own for every `game.undone` the log wrote. The undo is in the list
+   * because the record IS the transparency: an undo appended a row rather than editing
+   * the moves out of existence, and a reader of the file is owed the difference. The
+   * row number comes from the move rows' own `fullmove`, because a takeback renumbers
+   * the tail of the list and a client-side counter would then disagree with the server.
+   */
   private paintMoveList(): void {
     const el = byId("moveList");
     if (!el) {
       return;
     }
     clear(el);
-    const moves = this.events.filter((e) => e.type === "game.move");
-    if (moves.length === 0) {
+    const plies = this.events.filter((e) => e.type === "game.move" || e.type === "game.undone");
+    if (!plies.some((e) => e.type === "game.move")) {
       el.appendChild(make("p", "note", "no moves yet"));
       return;
     }
-    for (let i = 0; i < moves.length; i += 2) {
-      const row = make("div", "moveRow");
-      row.appendChild(make("span", "moveNo", `${i / 2 + 1}.`));
-      for (const idx of [i, i + 1]) {
-        const ev = moves[idx];
-        if (!ev) {
-          row.appendChild(make("span", "moveCell", ""));
-          continue;
+    let white: StreamEvent | null = null;
+    for (const ev of plies) {
+      if (ev.type === "game.undone") {
+        if (white !== null) {
+          el.appendChild(this.moveRow([white, null]));
+          white = null;
         }
-        const cell = make("button", "moveCell", String(ev.payload.san ?? ""));
-        cell.type = "button";
-        if (ev.seq === this.index) {
-          cell.classList.add("moveCell-current");
-        }
-        cell.addEventListener("click", () => {
-          this.stopPlay();
-          void this.scrubTo(ev.seq);
-        });
-        row.appendChild(cell);
+        el.appendChild(this.undoRow(ev));
+        continue;
       }
-      el.appendChild(row);
+      if (white === null) {
+        white = ev;
+        continue;
+      }
+      el.appendChild(this.moveRow([white, ev]));
+      white = null;
     }
+    if (white !== null) {
+      el.appendChild(this.moveRow([white, null]));
+    }
+  }
+
+  /** One move number and its two plies (the black column is blank when there was none). */
+  private moveRow(plies: (StreamEvent | null)[]): HTMLElement {
+    const row = make("div", "moveRow");
+    const first = plies[0];
+    const no = first ? Number(first.payload.fullmove ?? 0) : 0;
+    row.appendChild(make("span", "moveNo", `${no > 0 ? no : "?"}.`));
+    for (const ev of plies) {
+      if (!ev) {
+        row.appendChild(make("span", "moveCell", ""));
+        continue;
+      }
+      const cell = make("button", "moveCell", String(ev.payload.san ?? ""));
+      cell.type = "button";
+      if (ev.seq === this.index) {
+        cell.classList.add("moveCell-current");
+      }
+      cell.addEventListener("click", () => {
+        this.stopPlay();
+        void this.scrubTo(ev.seq);
+      });
+      row.appendChild(cell);
+    }
+    return row;
+  }
+
+  /** A takeback, spelled as what it is: the row names how many plies it took back. */
+  private undoRow(ev: StreamEvent): HTMLElement {
+    const row = make("div", "moveRow");
+    row.appendChild(make("span", "moveNo", ""));
+    const taken = Number(ev.payload.taken ?? 0);
+    row.appendChild(
+      make("span", "undoCell", taken > 0 ? `undo - ${taken} ${taken === 1 ? "ply" : "plies"} taken back` : "undo"),
+    );
+    return row;
   }
 
   stop(): void {

@@ -286,13 +286,43 @@ export function fetchGames(): Promise<ApiResponse> {
 }
 
 /**
- * The save affordance: an absolute URL for a link, because the export is a
- * download and not a fetch. The watch code is the credential this URL is
- * allowed to carry.
+ * `GET /api/live`: the directory of tables somebody is listing.
+ *
+ * No token, because a watch code is public by definition and this answer leaks
+ * only facts a watch link already leaks; the route is a read, not the guessing
+ * attack, so it rides no credential. It is retried on the one failure that proved
+ * nothing about the request (no answer at all), never on a status code - the
+ * directory has its own rate bucket, and re-sending a 429 spends a second token.
  */
-export function downloadUrl(watchCode: string, gameNo: number | null): string {
+export function fetchLive(): Promise<ApiResponse> {
+  return getJson("/api/live", { retry: true });
+}
+
+/**
+ * The save affordances: absolute URLs for links, because both exports are a
+ * download and not a fetch. The watch code is the credential these URLs are
+ * allowed to carry.
+ *
+ * The two differ ONLY in the format the server renders the same rows into, and
+ * both carry `?download` so the pair is consistent - the JSON file and the PGN
+ * file are saved, not shown. `g` is the game the replay panel is showing: a
+ * series exports one file per game, because a multi-game series has no single
+ * result for the file to name.
+ */
+function downloadPath(watchCode: string, gameNo: number | null, format: string | null): string {
   const g = gameNo && gameNo > 0 ? `&g=${gameNo}` : "";
-  return `${location.origin}/w/${watchCode}/events?download${g}`;
+  const f = format !== null ? `format=${format}&` : "";
+  return `${location.origin}/w/${watchCode}/events?${f}download${g}`;
+}
+
+/** The log itself as a file, which is what *open a saved game* reads back. */
+export function downloadUrl(watchCode: string, gameNo: number | null): string {
+  return downloadPath(watchCode, gameNo, null);
+}
+
+/** The same rows as a PGN: a rendering of the log, never a second truth. */
+export function pgnDownloadUrl(watchCode: string, gameNo: number | null): string {
+  return downloadPath(watchCode, gameNo, "pgn");
 }
 
 /** The live stream for a watch code, as an `EventSource` URL. */

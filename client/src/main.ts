@@ -575,6 +575,7 @@ class Page implements Client {
       case "proposal.opened":
       case "proposal.resolved":
       case "code.rotated":
+      case "table.listed":
       case "table.expired":
         return p;
       default:

@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.b9da6fe7.js"></script>
+	<script defer src="/main.3d1e9b81.js"></script>
 </head>
 
 <body>
@@ -33,6 +33,19 @@
 					</div>
 				</form>
 				<div id="doorPreview" class="hidden"></div>
+				<!-- The live list: the one way onto a table with no code, and the reason a listed
+				     table's watch link stops being a link you had to be given. No timer: this
+				     client asks once per door opening, and `refresh` is how you ask again, because
+				     a watcher count the server never pushes is only ever true at the instant the
+				     read answered. -->
+				<div id="livePane">
+					<div class="liveHead">
+						<h3>live now</h3>
+						<button class="btn small" id="btnLiveRefresh" type="button">refresh</button>
+					</div>
+					<div id="liveList"></div>
+					<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
+				</div>
 			</div>
 
 		<div id="newPane" class="hidden">
@@ -228,6 +241,11 @@
 				     age rather than from an "unread" flag, because this tab stores no state that an
 				     "I saw it" bit could honestly live in. -->
 				<p id="nudgeLine" class="hidden"></p>
+				<!-- `nudgeLine` above is a row the log wrote; this one is news about THIS tab - the
+				     server's own sentence for a button it refused, an ack that came back replayed,
+				     a code worth copying. `#doorStatus` does the same job on the door, and this is
+				     its in-play sibling: the page module paints both. -->
+				<div id="noteLine" class="hidden"></div>
 				<!-- The per-move deadline, read from the server's own `moveMs` and `dueAtMs`: this client
 				     adds nothing to `at + perMove`, because a second answer about when a move is due is a
 				     second clock. The box below is the amount an `extend` or `shorten` offers, and it rides
@@ -253,7 +271,16 @@
 					<button class="btn small" id="btnForward" type="button">&gt;</button>
 					<button class="btn small hidden" id="btnLive" type="button">live</button>
 					<a class="btn small" id="lnkExport" href="#">export</a>
+					<!-- Two renderings of the same rows: `export` is the log's own JSON, which is
+					     what *open a saved game* reads back, and `pgn` is the same rows rendered as
+					     a game file. Both are links to a download, because a save should be a link
+					     and not a clipboard dance, and both name the game the panel is showing. -->
+					<a class="btn small" id="lnkPgn" href="#">pgn</a>
 				</div>
+				<!-- The honest thing to say beside a second rendering is which one is the truth:
+				     a takeback leaves the undone plies out of this file, and the JSON beside it
+				     still carries every row the log ever wrote. -->
+				<p class="note">pgn is a rendering of the log - the log is the truth</p>
 				<label class="field" for="inpImport">or open a saved game
 					<input id="inpImport" type="file" accept="application/json">
 				</label>
@@ -263,6 +290,14 @@
 			<section id="sharePanel" class="hidden">
 				<h3>Share this table</h3>
 				<div id="shareBody"></div>
+				<!-- The organizer's one piece of admin. The box appears only when the server's own
+				     code list contains this table's organizer code - the seat that code names is
+				     the only seat that may list - and its state is the projection's `listed`, never
+				     a remembered click: a refused command rolls the box back to what the log says. -->
+				<label class="field hidden" for="inpListTable" id="listRow">
+					<input id="inpListTable" type="checkbox"> list this table
+				</label>
+				<p id="listStatus" class="hidden"></p>
 				<p id="shareStatus"></p>
 			</section>
 

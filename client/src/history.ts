@@ -30,8 +30,15 @@
 // square the en-passant pawn is removed from) needs no legality test. Legality
 // stays the server's; an imported file is a recording, and a recording cannot
 // make a move that was never committed.
+//
+// The two export links are one affordance with two renderings: `export` is the
+// log's own JSON (the format *open a saved game* reads back) and `pgn` is the same
+// rows rendered as a game file. Both urls come from `cmd.ts`, which is why they
+// cannot drift apart on a `g` or a `download`, and neither file is a second source
+// of truth: the log is the truth, so a log with a takeback in it renders as the
+// moves that remain and the undone plies are simply not in the file.
 
-import { fetchEvents, viewAt } from "./cmd.js";
+import { downloadUrl, fetchEvents, pgnDownloadUrl, viewAt } from "./cmd.js";
 import { byId, clear, make, replaceText, setText, show } from "./display.js";
 import {
   boardOf,
@@ -468,9 +475,20 @@ export class HistoryPanel {
       // once, so the slider has a range and the move list has its lines.
       void this.loadRange(1, null);
     }
+    // Both save links come from `cmd.ts`, built from the same two facts (the watch
+    // code this panel scrubs, and the game number the projection names), so the pair
+    // cannot drift apart on a `g` or a `download`: `export` is the log's own JSON and
+    // `pgn` is the same rows rendered as a game file, and both are files not pages.
+    const exportGameNo = t && t.gameNo > 0 ? t.gameNo : null;
     const exportLink = byId("lnkExport");
-    if (exportLink instanceof HTMLAnchorElement && this.watchCode) {
-      exportLink.href = `/w/${this.watchCode}/events?download${t && t.gameNo > 0 ? `&g=${t.gameNo}` : ""}`;
+    const pgnLink = byId("lnkPgn");
+    if (this.watchCode) {
+      if (exportLink instanceof HTMLAnchorElement) {
+        exportLink.href = downloadUrl(this.watchCode, exportGameNo);
+      }
+      if (pgnLink instanceof HTMLAnchorElement) {
+        pgnLink.href = pgnDownloadUrl(this.watchCode, exportGameNo);
+      }
     }
     show("historyPanel", this.watchCode !== null);
     this.paint();

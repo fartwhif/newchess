@@ -239,6 +239,60 @@ form {
   font-size: 0.9rem;
 }
 
+/* ---------------------------------------------------------------- live now */
+
+/* The door's browse affordance: the tables somebody is listing, read once per door
+   opening. A rule rather than more margin separates it from the code box because it
+   is a different kind of thing - the code box is what you came to do, this is what
+   else there is.
+
+   A failed read changes only `#liveList`. The strip writes its one sentence into
+   that box and leaves the heading and the honest line below it exactly as they are,
+   because a transport failure is not news about other people's tables. */
+#livePane {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* The heading and the button that asks again are one row, because the button is a
+   verb on the heading and not a fourth thing to do on the door. */
+.liveHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.liveHead h3 {
+  margin: 0;
+  font-size: 0.9rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #5b5347;
+}
+
+/* A whole row is the link - headline and watcher count together - so the click
+   target is the row rather than the two words inside it that happen to be blue. */
+.liveRow {
+  display: block;
+  padding: 6px 0;
+  border-bottom: 1px solid #e0d6c6;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.liveRow:hover {
+  color: #1c5aa8;
+}
+
+.liveCount {
+  color: #6b6154;
+  font-size: 0.85rem;
+}
+
 /* ------------------------------------------------------------------ the board */
 
 #boardWrap {
@@ -504,7 +558,8 @@ form {
 #delayLine,
 #botNote,
 #seqLine,
-#shareStatus {
+#shareStatus,
+#listStatus {
   color: #5b5347;
   font-size: 0.88rem;
 }

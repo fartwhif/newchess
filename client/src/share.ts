@@ -27,8 +27,9 @@
 //     having saved it, which is what silences the leave-the-tab nag in `main.ts`.
 
 import type { Client, CodeEntry, Projection } from "./types.js";
-import { codesOf, tableOf } from "./types.js";
+import { codesOf, listedOf, tableOf } from "./types.js";
 import { byId, clear, make, setText, show } from "./display.js";
+import { LISTED_LINE } from "./live.js";
 import { encodeQr, qrFits, qrSvg } from "./qr.js";
 
 /** What a code's link looks like, and where the credential sits in it. */
@@ -57,6 +58,14 @@ export class SharePanel {
   private rows: Row[] = [];
   /** Codes this principal has ever been shown, so a reveal is not a surprise. */
   private readonly revealedKinds = new Set<string>();
+  /**
+   * What the organizer's checkbox is currently asking for, or null when nothing is
+   * in flight. It exists for one reason: `render` repaints the box from the
+   * projection, and between the press and the ack the projection still says the
+   * OLD state - so without this the box would flip back under the finger mid-flight
+   * and then flip forward again when the ack landed.
+   */
+  private listPending: boolean | null = null;
 
   constructor(client: Client) {
     const body = byId("shareBody");
@@ -65,6 +74,15 @@ export class SharePanel {
     }
     this.client = client;
     this.body = body;
+    const box = byId("inpListTable");
+    if (box instanceof HTMLInputElement) {
+      // `change` and not `click`: a press on the LABEL toggles the box too, and a
+      // listener on the input would miss the half of the presses made on the words
+      // beside it.
+      box.addEventListener("change", () => {
+        void this.setListed(box.checked === true);
+      });
+    }
   }
 
   /**
@@ -86,11 +104,67 @@ export class SharePanel {
           : "you are at this table with no seat";
     setText("shareStatus", `${who} - this table is kept for ${t.expiresInDays} more days after the last move`);
   }
+  /**
+   * The organizer's checkbox: whether the box exists, what it shows, and what the
+   * line under it says.
+   *
+   * The box appears when the server's own code list contains this table's organizer
+   * code, because that list is where the server states who may list a table:
+   * `codesFor` shows an organizer code to the seat the row names and to nobody else,
+   * so a box on this panel means a credential in this tab's hand rather than a guess
+   * about who is in charge. A watcher holding no code gets no box; a seat admitted by
+   * some other kind of code that presses anyway gets the server's refusal, and then
+   * the box goes back to what the log says.
+   *
+   * A finished series hides the box rather than waiting for a refusal, because the
+   * same commit that ends a series takes the table off the list: the state the box
+   * would change is already settled, and an affordance for a settled thing is noise
+   * beside the codes you are about to share.
+   */
+  private paintList(p: Projection, codes: CodeEntry[]): void {
+    const t = tableOf(p);
+    const may = codes.some((c) => c.kind === "organizer") && t.seriesResult === null;
+    show("listRow", may);
+    const on = this.listPending ?? listedOf(p);
+    const box = byId("inpListTable");
+    if (box instanceof HTMLInputElement) {
+      box.checked = on;
+      box.disabled = this.listPending !== null;
+    }
+    show("listStatus", may);
+    if (may) {
+      setText("listStatus", on ? LISTED_LINE : "not on the live list - only somebody's code can find it");
+    }
+  }
+
+  /**
+   * `setListed`, as an ordinary command: its ack is stored and replayable, so a
+   * retry writes nothing, and the ack's projection is what the box reads next time
+   * round - the same path `rotate` below takes.
+   */
+  private async setListed(on: boolean): Promise<void> {
+    if (this.listPending !== null) {
+      return;
+    }
+    this.listPending = on;
+    this.repaint();
+    const out = await this.client.command("setListed", { on });
+    this.listPending = null;
+    if (!out.ok) {
+      // The server's own sentence, in the channel this panel already uses for a
+      // refused command (a refused rotate answers there too); then the box goes back
+      // to the projection, because a checkbox that stayed where a refused press put
+      // it is the client claiming an authority the server just refused.
+      this.client.note(out.message, "error");
+    }
+    this.repaint();
+  }
 
   render(p: Projection): void {
     const codes = codesOf(p);
     const watch = codes.find((c) => c.kind === "watch")?.code ?? null;
     this.statusLine(p);
+    this.paintList(p, codes);
     clear(this.body);
     if (codes.length === 0) {
       this.body.appendChild(make("p", "note", "no code is yours to share from this page."));

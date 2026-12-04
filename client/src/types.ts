@@ -155,6 +155,11 @@ export interface TableInfo {
    * projection written before the nudge existed, which reads the same as null.
    */
   lastNudge: NudgeInfo | null;
+  /**
+   * Whether this table is on the live list anybody can browse. Absent on a
+   * projection written before the column existed, which reads as not listed.
+   */
+  listed: boolean;
 }
 
 /** One code the server let this principal see, already filtered server-side. */
@@ -251,11 +256,33 @@ export interface Preview {
    * whole board.
    */
   hides: boolean;
+  /**
+   * Whether the table this code points at is on the live list anybody can browse.
+   * The door reports it, so a preview says whether the table it is previewing can
+   * already be found without this code - the same sentence the organizer's checkbox
+   * uses in play, read here off `preview` because a door holds no session.
+   */
+  listed: boolean;
   seat: SeatOrNone;
   seatNames: (string | null)[];
   myRole: Role;
   expiresInDays: number;
   headline: string;
+}
+
+/**
+ * One row of `GET /api/live`: the directory of tables somebody is listing.
+ *
+ * `line` is the directory's OWN headline for the row, and `watchers` is a live
+ * subscriber count rather than a log row - both are stated by the server and
+ * repeated by nobody here. The strip that paints them adds the watcher count to
+ * the line and nothing else, because a row you can click is the whole point.
+ */
+export interface LiveTable {
+  /** The public watch code: without it the row is not a link. */
+  watch: string;
+  line: string;
+  watchers: number;
 }
 
 /** One row of an event stream, as SSE or a WS push delivers it. */
@@ -338,6 +365,7 @@ export function tableOf(p: Projection): TableInfo {
     sides: "alternate",
     clocks: null,
     start: null,
+    listed: false,
     lastNudge: null,
     gameNo: 0,
     games: [],
@@ -407,6 +435,15 @@ export function isSeated(p: Projection): boolean {
 export function freeSeatOf(p: Projection): SeatOrNone {
   const names = tableOf(p).seatNames;
   return names[0] === null ? 0 : names[1] === null ? 1 : null;
+}
+/**
+ * Whether the table this projection describes is on the live list. An absent
+ * `listed` (a projection from before the column existed, or a log folded to a
+ * point before it) reads as NOT listed: the directory is an opt-in, and the
+ * honest reading of "the server never said" is "nobody listed it".
+ */
+export function listedOf(p: Projection): boolean {
+  return tableOf(p).listed === true;
 }
 
 /** The clock still running, in ms left, or null when no clock is running. */
@@ -501,6 +538,50 @@ export function checkedKingSquare(p: Projection): string | null {
     }
   }
   return null;
+}
+/**
+ * The rows of a `GET /api/live` answer, in the order the server sent them: the
+ * directory sorts itself newest-`listedAt` first and this client does not answer
+ * that question a second time. `null` means the answer is not a directory at all,
+ * which is a different sentence from "the list is empty" - the first says the
+ * server and this page disagree about the route, the second says nobody opted in.
+ *
+ * `line` is used verbatim when the row carries it. The fallback spells only the
+ * two seats (with `(waiting)` for an empty chair, which is what `view.ts` and the
+ * server's own headline already say) rather than inventing the directory's status
+ * words: a fallback that also guessed at `game 2 (1-0)` would be a second answer
+ * about what stage a series is at, and this client has no stage to answer from.
+ */
+export function liveTablesOf(res: unknown): LiveTable[] | null {
+  if (res === null || typeof res !== "object" || Array.isArray(res)) {
+    return null;
+  }
+  const raw = (res as Record<string, unknown>).tables;
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const out: LiveTable[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") {
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    // A row with no watch code has nothing to open, so it is not a row: a listing
+    // you cannot click is a paragraph.
+    if (typeof r.watch !== "string" || r.watch === "") {
+      continue;
+    }
+    const names = Array.isArray(r.seatNames) ? r.seatNames : [];
+    const seats =
+      `${typeof names[0] === "string" ? names[0] : "(waiting)"} vs ` +
+      `${typeof names[1] === "string" ? names[1] : "(waiting)"}`;
+    out.push({
+      watch: r.watch,
+      line: typeof r.line === "string" && r.line !== "" ? r.line : seats,
+      watchers: Number(r.watchers) > 0 ? Math.trunc(Number(r.watchers)) : 0,
+    });
+  }
+  return out;
 }
 
 /** The stream a table's own log is called, in the server's spelling. */

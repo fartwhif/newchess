@@ -26,6 +26,7 @@
 import { createTable, enterCode, isApiError, resolveCode } from "./cmd.js";
 import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
+import { LISTED_LINE, LiveStrip } from "./live.js";
 import { suggestName } from "./names.js";
 import { decodeSession, describePace, type Preview } from "./types.js";
 
@@ -80,13 +81,18 @@ function doorMessage(code: string, message: string): string {
 export class Door {
   private readonly previewBox: HTMLElement;
   private busy = false;
-  /** The player has typed in the table-name box, so it is theirs, not ours. */
+  /** The door's live list, read once per door opening and again on *refresh*. */
+  private readonly live: LiveStrip;
   private nameTyped = false;
   /** The exact name this file last wrote there; "" before the first suggestion. */
   private suggestedTableName = "";
 
   constructor(hooks: DoorHooks) {
     this.previewBox = mustGet("doorPreview");
+    // The live strip belongs to the door pane and is read by the door, because it
+    // is the door's third face: not "paste a code" and not "make a table", but
+    // "there are tables you could be watching and nobody gave you their link".
+    this.live = new LiveStrip();
     const form = byId("doorForm");
     if (form) {
       form.addEventListener("submit", (ev) => {
@@ -154,7 +160,13 @@ export class Door {
     }
     if (which === "new") {
       this.suggestTableName(false);
+      return;
     }
+    // The list is read here, and nowhere else, because this is the one moment the
+    // strip is on screen and worth its one request. No timer: `show("door")` also
+    // runs on a resume that bounced back to the door and on *back*, which is as
+    // fresh as a visitor needs and is not a poll.
+    this.live.open();
   }
 
   /**
@@ -276,6 +288,14 @@ export class Door {
     // hiding variant appeared.
     if (preview.hides === true) {
       lines.push("hidden information - you see only what your pieces can see");
+    }
+    // Whether the table is already findable without this code is news about the
+    // table, not about the code: an invite into a listed table points at a game
+    // anybody could have found from the door anyway, and that is worth knowing
+    // before you treat the link as a secret. The words are the live module's own,
+    // so the preview and the organizer's checkbox cannot phrase one state twice.
+    if (preview.listed === true) {
+      lines.push(LISTED_LINE);
     }
     for (const line of lines) {
       this.previewBox.appendChild(make("p", "previewLine", line));

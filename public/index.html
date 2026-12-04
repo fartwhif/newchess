@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.b7346ab8.js"></script>
+	<script defer src="/main.b9da6fe7.js"></script>
 </head>
 
 <body>
@@ -43,6 +43,11 @@
 						<label class="field" for="inpVariant">game
 							<select class="inp" id="inpVariant">
 								<option value="chess:standard">Chess - standard</option>
+								<!-- The fallback for a door that never reached `/api/version`: `fillVariants`
+								     clears and rebuilds this box from the server's own registry, so this line
+								     is what a visitor sees when that read failed, and it has to name the same
+								     variant the registry names. -->
+								<option value="chess:dark">chess - Dark</option>
 							</select>
 						</label>
 						<label class="field" for="inpMyName">your name
@@ -231,6 +236,10 @@
 				<label class="field hidden" for="inpPaceMinutes" id="paceRow">minutes to offer
 					<input class="inp" id="inpPaceMinutes" type="number" min="1" max="1440" value="5">
 				</label>
+				<!-- A spectator of a game that hides information is not missing anything: they are
+				     seeing the one point of view watching was ever meant to give. The line says which
+				     eyes they are looking through, because the alternative is a board that looks broken. -->
+				<p id="fogLine" class="hidden"></p>
 				<p id="connectionLine"></p>
 			</section>
 

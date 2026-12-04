@@ -196,17 +196,25 @@ export class BoardView {
    * `board.ts` because that same list is what the click path reads (`mayMoveFrom`,
    * `aimed`): handing the sighted-blind seat an empty list would take away its
    * ability to move at all, not just the hint of where to move.
+   *
+   * `lit` is the fog: the server's own list of squares this viewer can see, or null
+   * when nothing is hidden. A square outside it is dimmed, NOT painted empty - "the
+   * server stopped telling me about this square" is not "this square is empty", and a
+   * viewer who cannot tell the two apart would refuse a move into the dark. A
+   * `captures` flag of `null` (an unseen target square) paints a plain dot: the server
+   * would not say whether something is standing there, so a ring would be a guess.
    */
   render(
-    board: Record<string, string>,
-    targets: { from: string; to: string; captures: boolean }[],
+    board: Record<string, string | null>,
+    targets: { from: string; to: string; captures: boolean | null }[],
     marks: { selected: string | null; lastMove: { from: string; to: string } | null; checkSquare: string | null },
     showDots: boolean,
+    lit: Set<string> | null,
   ): void {
     const dots = new Map<string, string>();
     if (showDots) {
       for (const t of targets) {
-        dots.set(t.to, t.captures ? "dot-capture" : "dot");
+        dots.set(t.to, t.captures === true ? "dot-capture" : "dot");
       }
     }
     for (const name of SQUARES) {
@@ -222,6 +230,9 @@ export class BoardView {
         marks.lastMove !== null && (marks.lastMove.from === name || marks.lastMove.to === name),
       );
       sq.mark("sq-check", marks.checkSquare === name);
+      // Last, because `paint` rewrites the whole class list: the dim is a claim about
+      // the SQUARE, not about what stands on it, so it has to survive a piece changing.
+      sq.mark("sq-unlit", lit !== null && !lit.has(name));
     }
   }
 

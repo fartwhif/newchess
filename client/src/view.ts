@@ -16,7 +16,7 @@
 // drift, because it re-reads the same two fields every second.
 
 import type { Client, PaceConfig, Projection, Seat, TableInfo } from "./types.js";
-import { colorOfSeat, describePace, freeSeatOf, hintsForSeat, runningClock, tableOf } from "./types.js";
+import { colorOfSeat, describePace, freeSeatOf, hintsForSeat, litOf, runningClock, tableOf } from "./types.js";
 import { byId, clear, formatAgo, formatAway, formatClock, make, replaceText, setText, show } from "./display.js";
 
 /** Seconds a watcher may hold their own view back, from `watch.ts`'s selector. */
@@ -46,6 +46,10 @@ export class SidePanel {
   /** The server's clock, offset from this tab's by the last projection's stamp. */
   private clockOffset = 0;
   private last: Projection | null = null;
+  /** The table this tab has already been briefed about fog for, so the briefing is
+   *  once per table rather than once per repaint, and not once per tab forever: a
+   *  second table this tab opens has different pieces to have lost sight of. */
+  private fogSaidFor: string | null = null;
 
   constructor(client: Client) {
     this.client = client;
@@ -132,6 +136,7 @@ export class SidePanel {
     this.paintTools(p, t.intermission, t.seriesResult !== null, t.gameNo > 0);
     this.paintNudge(p, t);
     this.paintResult(p, t);
+    this.paintFog(p, t);
   }
 
   /** Stop the clock repaint; `main.ts` calls it when the screen is torn down. */
@@ -494,6 +499,32 @@ export class SidePanel {
     const from = t.seatNames[n.from] ?? "the other seat";
     replaceText(byId("nudgeLine"), `${from} nudged you (${formatAgo(Date.now() + this.clockOffset - Number(n.at))})`);
     show("nudgeLine", true);
+  }
+
+  /**
+   * What a game that hides information says about itself, on both sides of the seat.
+   *
+   * The seated player gets the briefing once per table, on the note channel: it is the
+   * one rule their board now follows that their eyes cannot infer (a piece that walks
+   * into an unlit square is not gone, it is unlit, and the difference is why they
+   * should not try to take what they cannot see). A spectator gets a standing line
+   * instead, because their point of view is not a handicap to be warned about, it is
+   * what they chose: the watcher sees the side to move's eyes, so watching buys them
+   * nothing either player did not have. Which squares are lit is the server's list
+   * (`lit`), never this file's guess about a variant name.
+   */
+  private paintFog(p: Projection, t: TableInfo): void {
+    const foggy = litOf(p) !== null;
+    const watching = p.myRole === "watcher";
+    setText("fogLine", foggy && watching ? "you are seeing this game from the side to move's eyes" : "");
+    show("fogLine", foggy && watching);
+    if (foggy && p.myRole === "player" && this.fogSaidFor !== t.tableId) {
+      this.fogSaidFor = t.tableId;
+      this.client.note(
+        "dark chess: you see your pieces and what they can reach; a piece that walks into the dark is gone from your board until it shows itself",
+        "info",
+      );
+    }
   }
 
   /** How long the given seat has until its move is due, or null when nothing is due. */

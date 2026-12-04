@@ -427,6 +427,21 @@ form {
   box-shadow: inset 0 0 0 4px var(--bad);
 }
 
+/* Dark chess: a square the server's `lit` list does not name. The dim is the whole
+   statement. The board map carries `null` at that key, which paints a piece-free tile,
+   and this rule is what keeps "the server is not telling me about this square" from
+   reading as "this square is empty" - a viewer who could not tell those apart would
+   refuse to move into the dark.
+
+   Brightness rather than a box-shadow ring or a second background, because a square can
+   be dimmed AND selected, last-moved or checked at the same time: those three are all
+   `box-shadow` rules and `box-shadow` is one property, so a shadow here would replace
+   whichever highlight the board also painted. A filter composes with all of them and
+   dims the tile and the sprite together, which is what fog does. */
+.sq-unlit {
+  filter: brightness(0.42) saturate(0.55);
+}
+
 /* The promotion picker sits over the board, at the promotion row's own height,
    because the choice has to be made before the command goes. */
 #promotionPicker {
@@ -484,6 +499,7 @@ form {
 #nudgeLine,
 #connectionLine,
 #moveDue,
+#fogLine,
 #scoreRow,
 #delayLine,
 #botNote,

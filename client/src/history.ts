@@ -140,11 +140,18 @@ export function boardFromFen(fen: unknown): Record<string, string> | null {
  * rook that castled (`from2`/`to2`), and the pawn an en-passant capture removed
  * (`from2` is that pawn's square). So a board can be walked forward without
  * knowing any rule - a recording, not a re-derivation.
+ *
+ * A payload that does not NAME the piece changes nothing, because it is not a claim
+ * about the board: a log read of a game that hides information nulls `piece` while it
+ * keeps `from` and `to` - the squares a move touched are public, which piece moved is
+ * not. Folding such a row anyway would blank `from` and blank `to`, inventing a board
+ * the file never stated, so the fold stops at what the rows say and `paintMoveList`
+ * says on the line that the board is therefore the file's best answer.
  */
-export function foldMoveOnto(board: Record<string, string>, payload: Record<string, unknown>): void {
+export function foldMoveOnto(board: Record<string, string | null>, payload: Record<string, unknown>): void {
   const from = String(payload.from ?? "");
   const to = String(payload.to ?? "");
-  const piece = String(payload.piece ?? "");
+  const piece = typeof payload.piece === "string" ? payload.piece : "";
   if (!from || !to || !piece) {
     return;
   }
@@ -235,7 +242,12 @@ export function boardFromLog(events: StreamEvent[], start?: string | null): Reco
 export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
   const payload = ev.payload;
   if (ev.type === "game.move") {
-    const board: Record<string, string> = { ...boardOf(p) };
+    // The copy is the CURRENT belief, and a row that does not name its piece changes
+    // nothing in it (`foldMoveOnto`): a game that hides information keeps the squares
+    // public and withholds which piece moved, so the board this tab holds is the one a
+    // moment ago, not an invented one. `applyEvent` schedules the authoritative refresh
+    // right after this fold, and that read answers the position from this seat's eyes.
+    const board: Record<string, string | null> = { ...boardOf(p) };
     foldMoveOnto(board, payload);
     const colors = p.seatColor;
     const moverSeat = payload.seat;
@@ -257,7 +269,9 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
         san: String(payload.san ?? ""),
         ply: Number(payload.ply ?? 0),
       },
-      check: payload.check === true,
+      // A redacted row states `check: null`, and null is not false: the file is not
+      // telling this reader whether anybody is in check.
+      check: payload.check === null ? null : payload.check === true,
       legalTargets: [] as LegalTarget[],
       clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
       clockAtMs: Number(payload.at ?? p.clockAtMs ?? 0),
@@ -302,6 +316,7 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
         ply: Number(payload.ply ?? p.ply ?? 0),
         clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
         clockAtMs: Number(payload.clockAtMs ?? p.clockAtMs ?? 0),
+        check: null,
         status: `a takeback was accepted - ${Number(payload.taken ?? 0)} plies taken back`,
       };
     }
@@ -318,7 +333,10 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
       fullmove: Math.max(1, Number(restored.fullmove ?? p.fullmove ?? 1)),
       ply: Number(payload.ply ?? p.ply ?? 0),
       lastMove: null,
-      check: false,
+      // `restored` names a board, not a verdict: whether that position is a check is
+      // the server's read of the position, so this says "not stated" and the
+      // authoritative refresh answers it from this seat's own eyes.
+      check: null,
       legalTargets: [] as LegalTarget[],
       clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
       clockAtMs: Number(payload.clockAtMs ?? p.clockAtMs ?? 0),
@@ -605,7 +623,7 @@ export class HistoryPanel {
             ply: Number(last.payload.ply ?? 0),
           }
         : null,
-      check: last ? last.payload.check === true : false,
+      check: last ? (last.payload.check === null ? null : last.payload.check === true) : null,
       status: `replaying a saved game - ${upto.length} of ${this.events.length} events`,
     });
   }
@@ -647,6 +665,18 @@ export class HistoryPanel {
       el.appendChild(make("p", "note", "no moves yet"));
       return;
     }
+    // A file read while its game was still hiding information names the squares every
+    // move touched but not the pieces that moved, and this board was folded from those
+    // rows: the reader has to know the board is the file's best answer, not the truth.
+    if (plies.some((e) => e.type === "game.move" && typeof e.payload.san !== "string")) {
+      el.appendChild(
+        make(
+          "p",
+          "note",
+          "this file was read while the game was still hidden - the squares are named, the pieces are not, so this board is the file's best answer",
+        ),
+      );
+    }
     let white: StreamEvent | null = null;
     for (const ev of plies) {
       if (ev.type === "game.undone") {
@@ -680,7 +710,7 @@ export class HistoryPanel {
         row.appendChild(make("span", "moveCell", ""));
         continue;
       }
-      const cell = make("button", "moveCell", String(ev.payload.san ?? ""));
+      const cell = make("button", "moveCell", plyText(ev));
       cell.type = "button";
       if (ev.seq === this.index) {
         cell.classList.add("moveCell-current");
@@ -708,6 +738,30 @@ export class HistoryPanel {
   stop(): void {
     this.stopPlay();
   }
+}
+
+/**
+ * What one ply's cell says.
+ *
+ * The server's own spelling first (`san`, which is `from` + `to` plus a promotion
+ * letter - no piece letter, no disambiguation), because that is what the log stores.
+ * When the file nulls it - a read of a game that hides information - the two squares
+ * are still named, so the cell shows them joined by a hyphen rather than pretending to
+ * be the server's spelling: the hyphen is the mark that says "this is not a san, this
+ * is what the read was allowed to keep". Scrubbing still works, because it follows
+ * `seq`, not the text.
+ */
+function plyText(ev: StreamEvent): string {
+  const san = ev.payload.san;
+  if (typeof san === "string" && san !== "") {
+    return san;
+  }
+  const from = ev.payload.from;
+  const to = ev.payload.to;
+  if (typeof from === "string" && typeof to === "string" && from && to) {
+    return `${from}-${to}`;
+  }
+  return "(no move named)";
 }
 
 /**

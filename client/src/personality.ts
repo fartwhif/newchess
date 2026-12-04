@@ -11,7 +11,12 @@
 // spelled out. A target arrives with four flags the server stated about it
 // (`captures`, `ep`, `castle`, `promotes`), its own coordinate spelling, and the
 // piece names the PUBLIC board states at its two squares. That is the whole
-// vocabulary. In particular there is no check information here: `legalTargets`
+// vocabulary. In a variant that hides information part of it is not stated: `captures`
+// arrives `null` for a target square this viewer cannot see, and the board names
+// nothing at an unlit square. An unknown is neither a bonus nor a penalty (see
+// `materialGain`), so a dark bot is handicapped by what it cannot see rather than paid
+// a fake opinion about it.
+// In particular there is no check information here: `legalTargets`
 // carries no `check` field (the verdict lives on the `game.move` payload), so no
 // personality claims to prefer a check, and none of them generates a move,
 // filters an illegal one, or evaluates a position. A personality is an ORDER over
@@ -34,7 +39,8 @@ export interface TargetFacts {
   from: string;
   to: string;
   san: string;
-  captures: boolean;
+  /** Stated by the server; `null` means the target square is unlit, i.e. unknown. */
+  captures: boolean | null;
   ep: boolean;
   castle: boolean;
   promotes: boolean;
@@ -59,7 +65,7 @@ const PIECE_VALUE: Record<string, number> = {
 };
 
 /** `pawn-white` -> 1; `blank`, an unknown name or a missing square -> 0. */
-function valueAt(board: Record<string, string>, square: string): number {
+function valueAt(board: Record<string, string | null>, square: string): number {
   const wire = board[square];
   if (typeof wire !== "string") {
     return 0;
@@ -78,8 +84,17 @@ function valueAt(board: Record<string, string>, square: string): number {
  * (`a7a8Q`), because that is what distinguishes the four targets that share one
  * from/to. Then subtract the piece that moved: `Rxd5` with a rook is not the same
  * deal as `Pxd5` with a pawn, and only the board says which was which.
+ *
+ * A `captures` of `null` - a dark seat aiming at a square it cannot see - scores 0,
+ * the score of a quiet move. Not `valueAt`, which reads an unlit square as empty and
+ * would price the move as though the mover knew it were empty (a penalty for not
+ * knowing), and not a guess that something was taken (a bonus). A personality that
+ * cannot see d5 knows nothing about what lands there, so this says nothing either.
  */
-function materialGain(t: TargetFacts, board: Record<string, string>): number {
+function materialGain(t: TargetFacts, board: Record<string, string | null>): number {
+  if (t.captures === null) {
+    return 0;
+  }
   const taken = t.ep ? PIECE_VALUE.pawn : valueAt(board, t.to);
   const arriving = t.promotes ? PIECE_VALUE[promotedPiece(t.san)] ?? 0 : 0;
   return taken + arriving - valueAt(board, t.from);
@@ -131,7 +146,7 @@ interface Personality {
   /** What the dropdown offers and the status line quotes, in one clause. */
   blurb: string;
   /** Higher wins; a tie is broken by the seeded PRNG, never by list order. */
-  score(t: TargetFacts, board: Record<string, string>): number;
+  score(t: TargetFacts, board: Record<string, string | null>): number;
 }
 
 const PERSONALITIES: Record<BotStyle, Personality> = {
@@ -159,7 +174,7 @@ const PERSONALITIES: Record<BotStyle, Personality> = {
         ? 40
         : t.promotes
           ? 30
-          : t.captures
+          : t.captures === true
             ? 10 + Math.max(0, materialGain(t, board))
             : 20,
   },
@@ -171,7 +186,7 @@ const PERSONALITIES: Record<BotStyle, Personality> = {
   flashy: {
     blurb: "promotions, then captures, whatever it costs",
     score: (t, board) =>
-      (t.promotes ? 60 : 0) + (t.captures ? 30 : 0) + (t.castle ? 20 : 0) + (t.ep ? 1 : 0) + materialGain(t, board),
+      (t.promotes ? 60 : 0) + (t.captures === true ? 30 : 0) + (t.castle ? 20 : 0) + (t.ep ? 1 : 0) + materialGain(t, board),
   },
 };
 
@@ -205,7 +220,7 @@ export function chooseTarget<T extends TargetFacts>(
   targets: T[],
   next: () => number,
   style: BotStyle,
-  board: Record<string, string>,
+  board: Record<string, string | null>,
 ): T | null {
   if (!Array.isArray(targets) || targets.length === 0) {
     return null;

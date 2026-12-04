@@ -20,7 +20,14 @@ export interface LegalTarget {
   from: string;
   to: string;
   san: string;
-  captures: boolean;
+  /**
+   * Whether this target takes something. `null` is not `false`: a variant that hides
+   * information answers `null` when the target square is one this viewer cannot see,
+   * because a capture implies an occupant and the server will not guess at one. A
+   * `null` has to be ranked as unknown - no bonus, no penalty - by anything that
+   * prices a target, which is the honest handicap `client/src/personality.ts` states.
+   */
+  captures: boolean | null;
   ep: boolean;
   castle: boolean;
   promotes: boolean;
@@ -168,12 +175,33 @@ export interface Projection {
   variant?: string;
   ply?: number;
   turn?: Side;
-  board?: Record<string, string>;
+  /**
+   * The board as the server drew it for THIS viewer. A variant that hides information
+   * answers `null` at the keys it is not describing, which is why nothing may read a
+   * null as a claim that the square is empty - see `boardOf`.
+   */
+  board?: Record<string, string | null>;
+  /**
+   * The squares this viewer can see, in a variant that hides information. ABSENT (not
+   * empty, not `null`) for a variant that hides nothing, so a standard game ships the
+   * bytes it always did and `Array.isArray` is the only hides-information test a client
+   * needs - no list of variant names to keep up to date. The server names the lit
+   * squares; anything outside that list is fog, and the board map carries `null` at
+   * those keys rather than `"blank"`, because "no evidence anything is here" is a
+   * different statement from "nothing is here".
+   */
+  lit?: string[];
   castling?: string;
   epTarget?: string | null;
   halfmove?: number;
   fullmove?: number;
-  check?: boolean;
+  /**
+   * Whether the side to move is in check. `null` means the server is not telling this
+   * seat: in a hiding variant the verdict goes to the mover and to watchers only,
+   * because telling a player that their OPPONENT is in check names where an attacker
+   * stands. Never a quiet `false`.
+   */
+  check?: boolean | null;
   legalTargets?: LegalTarget[];
   clocks?: { w: number; b: number } | null;
   clockAtMs?: number;
@@ -216,6 +244,13 @@ export interface Preview {
    * `K6/8/8/8/8/8/8/1K w - - 0 1` are the same position is the server's business.
    */
   start: string | null;
+  /**
+   * Whether this table's variant hides information (dark chess). The module declares
+   * it; the preview reports it, so the door never keeps its own list of which variant
+   * names mean fog and never shows a dark table as though the player would see the
+   * whole board.
+   */
+  hides: boolean;
   seat: SeatOrNone;
   seatNames: (string | null)[];
   myRole: Role;
@@ -326,10 +361,32 @@ export function tableOf(p: Projection): TableInfo {
   };
 }
 
-export function boardOf(p: Projection): Record<string, string> {
+/**
+ * The board map as the server drew it for THIS viewer.
+ *
+ * A variant that hides information leaves every key present and answers `null` at the
+ * ones it is not describing: "I stopped telling you what stands here", not "nothing
+ * stands here". Nothing may read a null as a claim about the square, which is why the
+ * paint paths use `?? "blank"` (draw the absence, then dim it) and why a log fold skips
+ * a move whose `piece` the file does not name instead of inventing one.
+ */
+export function boardOf(p: Projection): Record<string, string | null> {
   return typeof p.board === "object" && p.board !== null ? p.board : {};
 }
 
+/**
+ * The lit squares as a set, or null when nothing is hidden.
+ *
+ * `null` means "paint every square normally", which is a different instruction from "no
+ * square is lit", so a caller can tell an ordinary game from a foggy one without naming
+ * a variant. The list is the server's own: this client never works out visibility from
+ * the board, because that is a rules question and the rules live on the server.
+ */
+export function litOf(p: Projection): Set<string> | null {
+  return Array.isArray(p.lit) ? new Set(p.lit.map((s) => String(s))) : null;
+}
+
+/** The mover's own legality list, with `captures: null` where the target is unlit. */
 export function targetsOf(p: Projection): LegalTarget[] {
   return Array.isArray(p.legalTargets) ? p.legalTargets : [];
 }

@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.2b7d555a.js"></script>
+	<script defer src="/main.ca250680.js"></script>
 </head>
 
 <body>
@@ -100,7 +100,16 @@
 						<label class="field hidden" for="inpClockMinutes" id="clockRows">minutes each
 							<input class="inp" id="inpClockMinutes" type="number" min="1" max="600" value="10">
 						</label>
+						<label class="field" for="inpStart">start position
+							<input class="inp" id="inpStart" type="text" maxlength="512" autocomplete="off"
+								spellcheck="false" placeholder="standard">
+						</label>
 					</div>
+					<!-- The hint the server owns the rule for, spelled out on the card because the
+					     box accepts a FEN copied from anywhere and the card does not check it: the
+					     position goes to the server's own validator, which refuses the positions a
+					     FEN can spell and chess cannot be. -->
+					<p class="note">paste a FEN - the server checks it before anybody sits down</p>
 					<div class="btnRow">
 						<button class="btn primary" id="btnCreate" type="submit">Create table</button>
 						<button class="btn" id="btnDoorBack" type="button">back</button>

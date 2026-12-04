@@ -184,6 +184,14 @@ export interface CreateFields {
   tableName?: string;
   /** Per-seat legal move dots, `[this seat, the other seat]`. Omitted means both seats see them. */
   hints?: [boolean, boolean];
+  /**
+   * A FEN string for the position every game at this table starts from, or omitted
+   * for the standard start. The server validates it and answers a bad one with its
+   * own `bad_config` sentence, so this file sends the box's text verbatim (trimmed)
+   * and never repairs it: a client that fixed up a FEN would be a second parser,
+   * and a second parser is a second answer about what the position means.
+   */
+  start?: string;
 }
 
 /**

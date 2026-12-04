@@ -261,6 +261,14 @@ export class Door {
     if (handicap !== null) {
       lines.push(handicap);
     }
+    // A pasted start position is news for the same reason a handicap is: it changes
+    // what the game IS, and this preview is the last look before the code is spent.
+    // The standard start gets no line, because "the usual chess start" is not worth
+    // saying about every table on the page.
+    const startLine = describeStart(preview);
+    if (startLine !== null) {
+      lines.push(startLine);
+    }
     for (const line of lines) {
       this.previewBox.appendChild(make("p", "previewLine", line));
     }
@@ -362,6 +370,11 @@ export class Door {
       return el instanceof HTMLInputElement ? el.checked !== false : true;
     };
     const hints: [boolean, boolean] = [checked("inpHintMe"), checked("inpHintOther")];
+    // Blank means "the standard start", and it travels as an omitted field rather than
+    // as something the server has to recognize as empty: the validator's whole job is
+    // answering what a pasted FEN means, and an empty string is a string it would have
+    // to refuse. Trimming is the paste's trailing newline, not an edit of the position.
+    const start = value("inpStart").trim();
     const variant = value("inpVariant") || "chess:standard";
     const [game, variantName] = variant.includes(":") ? variant.split(":") : ["chess", variant];
     this.busy = true;
@@ -376,6 +389,7 @@ export class Door {
         name,
         tableName: value("inpTableName").trim() || undefined,
         hints,
+        ...(start ? { start } : {}),
       });
       if (isApiError(res)) {
         hooks.onStatus(doorMessage(res.code, res.message), "error");
@@ -429,6 +443,22 @@ function describeHandicap(preview: Preview): string | null {
   }
   const names = blind.map(label);
   return `${names.join(" and ")} play${names.length === 1 ? "s" : ""} without the legal move dots - that is how this table was set up`;
+}
+
+/**
+ * The one line a pasted start position deserves on the preview, or null when this
+ * table starts where chess starts.
+ *
+ * The test is the server's own: `start` is the normalized FEN, or null for the
+ * standard start. The door never parses the FEN to work out whether it is the
+ * standard one, because that question has a right answer only in the validator
+ * that owns the position, and a preview that disagreed with the create call about
+ * it would promise one game and deliver another.
+ */
+function describeStart(preview: Preview): string | null {
+  return typeof preview.start === "string" && preview.start !== ""
+    ? "starts from a position you pasted, not the standard one"
+    : null;
 }
 
 function on(id: string, fn: () => void): void {

@@ -104,7 +104,7 @@ export class SidePanel {
     document.title = t.headline;
     setText("headline", t.headline);
     setText("statusLine", typeof p.status === "string" ? p.status : "");
-    setText("tableMeta", describeFormat(t.format, t.seriesLen, t.sides, t.clocks, t.gameNo, t.intermission));
+    setText("tableMeta", describeFormat(t.format, t.seriesLen, t.sides, t.clocks, t.gameNo, t.intermission, t.start));
     setText("plyLine", `${Number(p.ply ?? 0)} moves played${p.fullmove ? ` - move ${p.fullmove}` : ""}`);
     setText("connectionLine", this.client.scrubbing() ? "replay" : "");
 
@@ -424,6 +424,8 @@ function describeFormat(
   clocks: { wMs: number; bMs: number } | null,
   gameNo: number,
   intermission: boolean,
+  /** The normalized FEN this table's games start from, or null for the standard start. */
+  start: unknown,
 ): string {
   const series =
     format === "single"
@@ -431,7 +433,12 @@ function describeFormat(
       : `${SERIES_LABELS[format] ?? format} ${seriesLen}`;
   const clock = clocks ? `${formatClock(clocks.wMs)} / ${formatClock(clocks.bMs)}` : "no clock";
   const game = gameNo > 0 ? (intermission ? `between games` : `game ${gameNo}`) : "waiting for both seats";
-  return `${series} - ${sides} sides - ${clock} - ${game}`;
+  // The position this series is played from, named only when it is not the one every
+  // chess table starts at. The server states it (`table.start`), so this is a read and
+  // not a judgement - and a series that replays one pasted position three times is one
+  // fact about the table, not three facts about the games.
+  const position = typeof start === "string" && start !== "" ? " - from a position you pasted" : "";
+  return `${series} - ${sides} sides - ${clock}${position} - ${game}`;
 }
 
 function on(id: string, fn: () => void): void {

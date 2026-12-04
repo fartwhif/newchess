@@ -43,10 +43,10 @@ import {
 } from "./types.js";
 
 /**
- * The standard start position, by square. This is the only chess fact in this
- * file, and it is only used to *draw a recording* of a game the server already
- * played; the one variant this build plays starts here, and an imported file from
- * any other position would render wrong rather than falsely legal.
+ * The standard start position, by square. This is the only chess fact in this file
+ * apart from the FEN reader below, and both are only used to *draw a recording* of a
+ * game the server already played: a recording states the position it began from, and
+ * this is what gets drawn when the file does not state one.
  */
 const STANDARD_START: Record<string, string> = {};
 {
@@ -61,6 +61,76 @@ const STANDARD_START: Record<string, string> = {};
       STANDARD_START[`${f}${rank}`] = "blank";
     }
   }
+}
+
+/**
+ * The pieces a FEN placement field names, in the wire vocabulary `projection.board`
+ * uses. A lowercase letter is black, an uppercase one white - the only reason this
+ * file knows chess letters at all is that a recording's `start` field is a FEN,
+ * because a FEN is the format another site hands you.
+ */
+const FEN_PIECE: Record<string, string> = {
+  p: "pawn",
+  n: "knight",
+  b: "bishop",
+  r: "rook",
+  q: "queen",
+  k: "king",
+};
+
+/**
+ * The board a recording says it started from, or null when it did not say.
+ *
+ * Deliberately dumb, and that is the point: this reader only has to survive a string
+ * the server already validated and normalized (eight rows, piece letters, empty
+ * counts, then the fields after the placement field, which a board does not need),
+ * because a position a FEN can *spell* but chess cannot *be* never reaches a
+ * recording - the create call refused it before anybody sat down. So there is no
+ * legality test here, no king count, no "is this the standard start": a reader with
+ * opinions would be a second validator, and the server's answer about a position is
+ * the only answer that has to be right.
+ *
+ * An unreadable field answers null, which draws the standard start rather than a
+ * half-parsed board: a file that cannot say where it began is exactly the file this
+ * reader existed to serve before the `start` field did.
+ */
+export function boardFromFen(fen: unknown): Record<string, string> | null {
+  if (typeof fen !== "string") {
+    return null;
+  }
+  const rows = fen.trim().split(/\s+/)[0].split("/");
+  if (rows.length !== 8) {
+    return null;
+  }
+  const board: Record<string, string> = {};
+  for (let r = 0; r < 8; r++) {
+    // A FEN names rank 8 first; the wire board is keyed by square name.
+    const rank = 8 - r;
+    let file = 0;
+    for (const ch of rows[r]) {
+      const code = ch.charCodeAt(0);
+      if (code >= 49 && code <= 56) {
+        // `5` stands for five empty squares.
+        for (let i = 0; i < code - 48; i++) {
+          if (file > 7) {
+            return null;
+          }
+          board[`${"abcdefgh".slice(file++, file)}${rank}`] = "blank";
+        }
+        continue;
+      }
+      const kind = FEN_PIECE[ch.toLowerCase()];
+      if (kind === undefined) {
+        return null;
+      }
+      const color = code >= 97 ? "black" : "white";
+      board[`${"abcdefgh".slice(file++, file)}${rank}`] = `${kind}-${color}`;
+    }
+    if (file !== 8) {
+      return null;
+    }
+  }
+  return board;
 }
 
 /**
@@ -93,9 +163,15 @@ export function foldMoveOnto(board: Record<string, string>, payload: Record<stri
   board[to] = piece;
 }
 
-/** The board a list of `game.move` events describes, starting from the standard position. */
-export function boardFromLog(events: StreamEvent[]): Record<string, string> {
-  const board: Record<string, string> = { ...STANDARD_START };
+/**
+ * The board a list of `game.move` events describes, starting from the position the
+ * recording says it began from (`start`: a normalized FEN, or null/absent for the
+ * standard start). Exported and pure so a check can drive the claim it carries -
+ * "the file alone draws the game the log recorded", which for a game from a pasted
+ * position is exactly the claim nobody should have to take on faith.
+ */
+export function boardFromLog(events: StreamEvent[], start?: string | null): Record<string, string> {
+  const board: Record<string, string> = boardFromFen(start) ?? { ...STANDARD_START };
   for (const e of events) {
     if (e.type === "game.move") {
       foldMoveOnto(board, e.payload);
@@ -181,6 +257,12 @@ export class HistoryPanel {
   private timer: number | undefined = undefined;
   /** An imported recording: a local replay, with no server to scrub against. */
   private imported: StreamEvent[] | null = null;
+  /**
+   * The position the imported recording says it began from (its `start`: a normalized
+   * FEN, or null for the standard start). Only the local fold needs it - a live board
+   * is the server's own - which is why it travels with `imported` and nowhere else.
+   */
+  private start: string | null = null;
   private slider: HTMLInputElement | null = null;
   private busy = false;
 
@@ -202,6 +284,7 @@ export class HistoryPanel {
     on("btnLive", () => {
       this.stopPlay();
       this.imported = null;
+      this.start = null;
       this.index = this.head;
       this.client.followHead();
       this.paint();
@@ -229,6 +312,7 @@ export class HistoryPanel {
   setSource(watchCode: string | null, gameNo: number): void {
     if (this.watchCode !== watchCode || this.gameNo !== gameNo) {
       this.imported = null;
+      this.start = null;
       this.events = [];
       this.head = 0;
       this.index = 0;
@@ -375,11 +459,13 @@ export class HistoryPanel {
   private async loadFile(file: File): Promise<void> {
     try {
       const parsed = JSON.parse(await file.text()) as unknown;
-      const events = importedEvents(parsed);
-      if (events === null) {
+      const recording = importedRecording(parsed);
+      if (recording === null) {
         this.client.note("that file is not a newchess event export", "error");
         return;
       }
+      const { events, start } = recording;
+      this.start = start;
       this.imported = events;
       this.events = events;
       this.head = events.length > 0 ? events[events.length - 1].seq : 0;
@@ -404,7 +490,7 @@ export class HistoryPanel {
       return;
     }
     const upto = this.events.slice(0, Math.max(0, this.index));
-    const board = boardFromLog(upto);
+    const board = boardFromLog(upto, this.start);
     const last = upto.filter((e) => e.type === "game.move").pop();
     this.client.applyProjection({
       ...p,
@@ -483,8 +569,17 @@ export class HistoryPanel {
   }
 }
 
-/** The shape `?download` writes, read back for a local replay. */
-function importedEvents(parsed: unknown): StreamEvent[] | null {
+/**
+ * The shape `?download` writes, read back for a local replay: its rows, and the
+ * position the file says the game began from.
+ *
+ * `start` comes from the doc, not from a row, because a GAME-stream file holds only
+ * that game's rows - the table's `table.created` row lives on another stream - so a
+ * recording of a game from a pasted position would otherwise lose the one fact a
+ * local fold cannot do without. A file written before the field existed reads null,
+ * which is the standard start, which is what every such file meant.
+ */
+function importedRecording(parsed: unknown): { events: StreamEvent[]; start: string | null } | null {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return null;
   }
@@ -510,9 +605,17 @@ function importedEvents(parsed: unknown): StreamEvent[] | null {
       stream: typeof e.stream === "string" ? e.stream : undefined,
     });
   }
+  // The position the file says it began from, in the precedence the two shapes
+  // allow: the doc's own `start` (which every export carries, of either stream),
+  // then a `table.created` row's `start` (the table-stream file's shape - a game
+  // stream never carries that row), then null, which is the standard start. A file
+  // written before either field existed reads null, which is what it always meant.
+  const created = out.find((e) => e.type === "table.created");
+  const fromDoc = typeof doc.start === "string" && doc.start !== "" ? doc.start : null;
+  const fromRow = typeof created?.payload.start === "string" && created.payload.start !== "" ? created.payload.start : null;
   // A game export is the interesting one; a table export (no `g`) has no board, so
   // it replays as an empty board with the table's own events.
-  return out;
+  return { events: out, start: fromDoc ?? fromRow };
 }
 
 function on(id: string, fn: () => void): void {

@@ -96,6 +96,13 @@ export interface TableInfo {
    * Absent on a projection written before the knob existed, which means on.
    */
   hints: boolean[];
+  /**
+   * The normalized FEN every game at this table starts from, or null for the standard
+   * start. The server's own answer to "what position are we playing", so nothing here
+   * compares it against a FEN to work out whether the start was pasted. Absent on a
+   * projection written before the field existed, which means the standard start.
+   */
+  start: string | null;
 }
 
 /** One code the server let this principal see, already filtered server-side. */
@@ -153,6 +160,14 @@ export interface Preview {
   clocks: { wMs: number; bMs: number } | null;
   /** Per-seat legal move dots, `[seat A, seat B]`: what the setup chose, shown on the door. */
   hints: boolean[];
+  /**
+   * The normalized FEN this table's games start from, or null for the standard start.
+   * The server answers null rather than the standard FEN so "not the standard start"
+   * is one null test and not a string comparison a client could get wrong about -
+   * whose normalization decides whether `k/8/8/8/8/8/8/K w - - 0 1` and
+   * `K6/8/8/8/8/8/8/1K w - - 0 1` are the same position is the server's business.
+   */
+  start: string | null;
   seat: SeatOrNone;
   seatNames: (string | null)[];
   myRole: Role;
@@ -239,6 +254,7 @@ export function tableOf(p: Projection): TableInfo {
     seriesLen: 1,
     sides: "alternate",
     clocks: null,
+    start: null,
     gameNo: 0,
     games: [],
     wins: { 0: 0, 1: 0 },

@@ -15,8 +15,8 @@
 // never a trust-me value. A tick handler that only repaints the clock cannot
 // drift, because it re-reads the same two fields every second.
 
-import type { Client, Projection, Seat, TableInfo } from "./types.js";
-import { colorOfSeat, freeSeatOf, hintsForSeat, runningClock, tableOf } from "./types.js";
+import type { Client, PaceConfig, Projection, Seat, TableInfo } from "./types.js";
+import { colorOfSeat, describePace, freeSeatOf, hintsForSeat, runningClock, tableOf } from "./types.js";
 import { byId, clear, formatAgo, formatAway, formatClock, make, replaceText, setText, show } from "./display.js";
 
 /** Seconds a watcher may hold their own view back, from `watch.ts`'s selector. */
@@ -83,6 +83,16 @@ export class SidePanel {
     });
     on("btnNudge", () => {
       void this.act("nudge");
+    });
+    // The pace offers. Each one is an equal grant - the module adds or takes the same
+    // `ms` from BOTH seats' bank and pushes both deadlines - so the only thing this file
+    // supplies is the amount, and it supplies it in the offer's `arg`, where the answerer
+    // can read it.
+    on("btnExtend", () => {
+      void this.act("propose", { kind: "extend", arg: paceArg() });
+    });
+    on("btnShorten", () => {
+      void this.act("propose", { kind: "shorten", arg: paceArg() });
     });
     on("btnLeave", () => {
       void this.act("leave");
@@ -314,19 +324,24 @@ export class SidePanel {
   // ------------------------------------------------------------------ clocks
 
   private paintClock(p: Projection): void {
-    const el = byId("clocks");
-    if (!el) {
-      return;
-    }
     const t = tableOf(p);
-    if (!t.clocks && !p.clocks) {
+    const now = Date.now() + this.clockOffset;
+    this.paintDeadline(p, now);
+    // The bank the faces show: the game's own clocks if it has any, else the table's
+    // configured bank. A deadline-only table has NEITHER, and its faces stay hidden - a
+    // `00:00` on a table with no bank would be a claim about time nobody set.
+    const bank =
+      p.clocks ??
+      (t.clocks !== null && typeof t.clocks.wMs === "number" && typeof t.clocks.bMs === "number"
+        ? { w: t.clocks.wMs, b: t.clocks.bMs }
+        : null);
+    if (bank === null) {
       show("clocks", false);
       return;
     }
-    const now = Date.now() + this.clockOffset;
     const live = runningClock(p, now);
-    const w = live ? live.w : Number(p.clocks?.w ?? t.clocks?.wMs ?? 0);
-    const b = live ? live.b : Number(p.clocks?.b ?? t.clocks?.bMs ?? 0);
+    const w = live ? live.w : bank.w;
+    const b = live ? live.b : bank.b;
     // Which clock is whose depends on the colours, which the projection states;
     // the white clock sits beside the white pip so a flipped board still reads.
     const byColor: Record<string, HTMLElement | null> = {
@@ -343,6 +358,26 @@ export class SidePanel {
       }
     }
     show("clocks", true);
+  }
+
+  /**
+   * The per-move deadline, spelled from the two fields the server owns: `moveMs` (what
+   * one move gets) and `dueAtMs` (the server's instant the side to move is due). This
+   * file never computes `at + perMove`, because a second answer about when a move is due
+   * is a second clock, and a pair of numbers that disagree is the pair a player argues
+   * about.
+   */
+  private paintDeadline(p: Projection, now: number): void {
+    const budget = Number(p.moveMs ?? 0);
+    const due = Number(p.dueAtMs ?? 0);
+    const who = p.turn === "white" || p.turn === "black" ? p.turn : null;
+    if (!budget || !due || who === null || p.result) {
+      show("moveDue", false);
+      return;
+    }
+    const left = Math.max(0, due - now);
+    replaceText(byId("moveDue"), `${who} to move - ${formatLeft(left)} left of their deadline`);
+    show("moveDue", true);
   }
 
   // ------------------------------------------------------------------ tools
@@ -364,6 +399,16 @@ export class SidePanel {
     show("btnRematch", seated && finished);
     show("btnLeave", seated && !finished);
     show("btnAuto", seated === false || !playing);
+    // The pace offers exist while a game is in play AND the table has a pace to change: a
+    // table with no bank and no deadline has nothing for `extend` to add to, and the server
+    // says so (`that table has no clock to extend`). The minutes box appears with the
+    // buttons, because an offer needs an amount and the box is the only place one is
+    // chosen. Both offers change THIS game only - the table's configured pace is a row and
+    // does not move - which is why the offer text names an amount and not a rule.
+    const paceOffer = seated && hasMove && (tableOf(p).clocks !== null || typeof p.moveMs === "number");
+    show("btnExtend", paceOffer);
+    show("btnShorten", paceOffer);
+    show("paceRow", paceOffer);
 
     // *Claim the win* is the abandonment affordance, and the server's own numbers
     // decide when it appears: the other seat's `absentSince` must be older than
@@ -472,6 +517,23 @@ function seatColorMs(p: Projection, seat: Seat, whiteMs: number, blackMs: number
   }
   return 0;
 }
+/**
+ * The amount an `extend` or `shorten` offers, in ms: the box's minutes, read the way the
+ * create card reads its boxes. A blank or unparseable box falls back to the box's own
+ * default value, never to a number this file invented.
+ */
+function paceArg(): { ms: number } {
+  const el = byId("inpPaceMinutes");
+  const minutes = el instanceof HTMLInputElement ? Math.trunc(Number(el.value) || 5) : 5;
+  return { ms: Math.max(1, minutes) * 60_000 };
+}
+
+/** Time left, spelled as a person reads it: seconds under a minute, clock face above it. */
+function formatLeft(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return s < 60 ? `${s} s` : formatClock(ms);
+}
+
 
 /**
  * An offer's own words. A draw is the one kind the page names in prose; every other kind
@@ -485,14 +547,20 @@ function offerLabel(kind: string, arg?: Record<string, unknown>): string {
     return "a draw";
   }
   const plies = Number(arg?.plies ?? 0);
-  return plies > 0 ? `${kind} (${plies} ${plies === 1 ? "ply" : "plies"})` : kind;
+  if (plies > 0) {
+    return `${kind} (${plies} ${plies === 1 ? "ply" : "plies"})`;
+  }
+  // `extend` and `shorten` name minutes, because that is the unit the box asks for and
+  // the unit a player thinks in; the wire carries ms and the sentence does not.
+  const ms = Number(arg?.ms ?? 0);
+  return ms > 0 ? `${kind} (${Math.round(ms / 60_000)} min)` : kind;
 }
 
 function describeFormat(
   format: string,
   seriesLen: number,
   sides: string,
-  clocks: { wMs: number; bMs: number } | null,
+  clocks: PaceConfig | null,
   gameNo: number,
   intermission: boolean,
   /** The normalized FEN this table's games start from, or null for the standard start. */
@@ -502,7 +570,7 @@ function describeFormat(
     format === "single"
       ? SERIES_LABELS.single
       : `${SERIES_LABELS[format] ?? format} ${seriesLen}`;
-  const clock = clocks ? `${formatClock(clocks.wMs)} / ${formatClock(clocks.bMs)}` : "no clock";
+  const clock = describePace(clocks);
   const game = gameNo > 0 ? (intermission ? `between games` : `game ${gameNo}`) : "waiting for both seats";
   // The position this series is played from, named only when it is not the one every
   // chess table starts at. The server states it (`table.start`), so this is a read and

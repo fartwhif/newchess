@@ -84,6 +84,21 @@ export interface NudgeInfo {
   /** The server's instant the row was written. */
   at: number;
 }
+/**
+ * A table's configured pace, in the one shape the server uses for it in both places it
+ * appears (`table.clocks` and `preview.clocks`).
+ *
+ * Each field says "not configured" as `null` rather than by being absent or zero, so a
+ * reader never has to guess whether 0 means no bank or an expired one; the whole object is
+ * null when the table has no pace at all. `wMs`/`bMs` is the bank, `perMoveMs` the budget a
+ * single move must fit inside.
+ */
+export interface PaceConfig {
+  wMs: number | null;
+  bMs: number | null;
+  perMoveMs: number | null;
+}
+
 
 /** The table half of the projection. */
 export interface TableInfo {
@@ -95,7 +110,7 @@ export interface TableInfo {
   format: string;
   seriesLen: number;
   sides: string;
-  clocks: { wMs: number; bMs: number } | null;
+  clocks: PaceConfig | null;
   gameNo: number;
   games: FinishedGame[];
   wins: { 0: number; 1: number };
@@ -191,8 +206,7 @@ export interface Preview {
   format: string;
   seriesLen: number;
   sides: string;
-  clocks: { wMs: number; bMs: number } | null;
-  /** Per-seat legal move dots, `[seat A, seat B]`: what the setup chose, shown on the door. */
+  clocks: PaceConfig | null;
   hints: boolean[];
   /**
    * The normalized FEN this table's games start from, or null for the standard start.
@@ -353,6 +367,31 @@ export function runningClock(
   const w = clocks.w - (turn === "white" ? elapsed : 0);
   const b = clocks.b - (turn === "black" ? elapsed : 0);
   return { side: turn, ms: Math.max(0, turn === "white" ? w : b), w: Math.max(0, w), b: Math.max(0, b) };
+}
+
+/**
+ * The one sentence either screen says about a table's pace, spelled from the server's own
+ * configured numbers. Exported because the door preview and the table screen describe the
+ * same setup to the same two people, and a paraphrase in either one is a second opinion
+ * about what the table means: `no clock`, `10 minutes each`, `a move every 5 min`, or both
+ * clauses when the table set both.
+ */
+export function describePace(clocks: PaceConfig | null): string {
+  if (clocks === null) {
+    return "no clock";
+  }
+  const bank =
+    typeof clocks.wMs === "number" && typeof clocks.bMs === "number"
+      ? `${Math.max(1, Math.round(clocks.wMs / 60_000))} minutes each`
+      : null;
+  const due =
+    typeof clocks.perMoveMs === "number"
+      ? `a move every ${Math.max(1, Math.round(clocks.perMoveMs / 60_000))} min`
+      : null;
+  if (bank !== null && due !== null) {
+    return `${bank} - ${due} to play`;
+  }
+  return bank ?? due ?? "no clock";
 }
 
 /** The colour a seat is playing in the current game, or null. */

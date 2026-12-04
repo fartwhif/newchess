@@ -27,7 +27,7 @@ import { createTable, enterCode, isApiError, resolveCode } from "./cmd.js";
 import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
 import { suggestName } from "./names.js";
-import { decodeSession, type Preview } from "./types.js";
+import { decodeSession, describePace, type Preview } from "./types.js";
 
 export interface DoorResult {
   /** The canonical code that got this tab in, or null when it created the table. */
@@ -356,11 +356,22 @@ export class Door {
     const format = value("inpFormat") || "single";
     const seriesLen = format === "single" ? 1 : Math.max(1, Math.trunc(Number(value("inpSeriesLen")) || 1));
     const clockEl = byId("inpClock");
-    let clock: { wMs: number; bMs: number } | null = null;
+    // The bank and the deadline are two independent settings that land in one field: the
+    // minutes box counts only when its checkbox is on, the deadline box counts whenever
+    // it holds a number, and a table with neither sends no pace at all. Nothing here
+    // clamps the deadline to the box's own min/max, because the server owns the range and
+    // its refusal is the sentence that reaches the door status line.
+    const pace: { wMs?: number; bMs?: number; perMoveMs?: number } = {};
     if (clockEl instanceof HTMLInputElement && clockEl.checked) {
       const minutes = Math.max(1, Math.trunc(Number(value("inpClockMinutes")) || 10));
-      clock = { wMs: minutes * 60_000, bMs: minutes * 60_000 };
+      pace.wMs = minutes * 60_000;
+      pace.bMs = minutes * 60_000;
     }
+    const deadlineMinutes = Math.trunc(Number(value("inpMoveDeadline")) || 0);
+    if (deadlineMinutes > 0) {
+      pace.perMoveMs = deadlineMinutes * 60_000;
+    }
+    const clock = pace.wMs !== undefined || pace.perMoveMs !== undefined ? pace : null;
     // The per-seat knobs, read as checkbox state in the order the boxes sit in the
     // form: `[this seat, the other seat]`. A seat's dots are on unless its box was
     // unchecked - the same rule the server reads the body by (`hintsOf` in
@@ -415,8 +426,7 @@ function describeSeries(preview: Preview): string {
       : preview.sides === "random"
         ? "colours drawn at random"
         : "fixed colours";
-  const clock = preview.clocks ? ` - ${Math.round(preview.clocks.wMs / 60_000)} minutes each` : " - no clock";
-  return `${format} - ${sides}${clock}`;
+  return `${format} - ${sides} - ${describePace(preview.clocks)}`;
 }
 
 /**

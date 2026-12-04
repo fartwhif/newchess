@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.65cfb6d6.js"></script>
+	<script defer src="/main.b7346ab8.js"></script>
 </head>
 
 <body>
@@ -104,12 +104,19 @@
 							<input class="inp" id="inpStart" type="text" maxlength="512" autocomplete="off"
 								spellcheck="false" placeholder="standard">
 						</label>
+						<label class="field" for="inpMoveDeadline">move deadline
+							<input class="inp" id="inpMoveDeadline" type="number" min="1" max="43200" placeholder="none">
+						</label>
 					</div>
 					<!-- The hint the server owns the rule for, spelled out on the card because the
 					     box accepts a FEN copied from anywhere and the card does not check it: the
 					     position goes to the server's own validator, which refuses the positions a
 					     FEN can spell and chess cannot be. -->
 					<p class="note">paste a FEN - the server checks it before anybody sits down</p>
+					<!-- The pace rule the server awards on its own, spelled on the card because a deadline
+					     can end a game while nobody is at the board and the box beside it is minutes, not a
+					     sentence. -->
+					<p class="note">a move left longer than the deadline loses the game - nothing else expires</p>
 					<div class="btnRow">
 						<button class="btn primary" id="btnCreate" type="submit">Create table</button>
 						<button class="btn" id="btnDoorBack" type="button">back</button>
@@ -198,6 +205,8 @@
 					<button class="btn small" id="btnResign" type="button">resign</button>
 					<button class="btn small" id="btnDraw" type="button">offer draw</button>
 					<button class="btn small" id="btnTakeback" type="button">takeback</button>
+					<button class="btn small" id="btnExtend" type="button">extend</button>
+					<button class="btn small" id="btnShorten" type="button">shorten</button>
 					<button class="btn small" id="btnReady" type="button">ready</button>
 					<button class="btn small" id="btnRematch" type="button">rematch</button>
 					<button class="btn small" id="btnEndSeries" type="button">end series</button>
@@ -214,6 +223,14 @@
 				     age rather than from an "unread" flag, because this tab stores no state that an
 				     "I saw it" bit could honestly live in. -->
 				<p id="nudgeLine" class="hidden"></p>
+				<!-- The per-move deadline, read from the server's own `moveMs` and `dueAtMs`: this client
+				     adds nothing to `at + perMove`, because a second answer about when a move is due is a
+				     second clock. The box below is the amount an `extend` or `shorten` offers, and it rides
+				     in the offer's `arg` so the answerer reads the amount in the sentence. -->
+				<p id="moveDue" class="hidden"></p>
+				<label class="field hidden" for="inpPaceMinutes" id="paceRow">minutes to offer
+					<input class="inp" id="inpPaceMinutes" type="number" min="1" max="1440" value="5">
+				</label>
 				<p id="connectionLine"></p>
 			</section>
 

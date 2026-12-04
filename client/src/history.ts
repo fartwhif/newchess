@@ -330,7 +330,18 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
     if (!clocks || typeof clocks.w !== "number" || typeof clocks.b !== "number") {
       return p;
     }
-    return { ...p, clocks: { w: clocks.w, b: clocks.b }, clockAtMs: Number(payload.at ?? p.clockAtMs ?? 0) };
+    // `dueAtMs` rides a tick row only when the pace changed: an accepted `extend` or
+    // `shorten` writes a tick that ASSIGNS the new bank and the new deadline in one row, so
+    // the fold assigns both instead of accruing. An ordinary tick carries no `dueAtMs` and
+    // must not clear one - the deadline is state, and only the row that changed it is
+    // allowed to say what it is now.
+    return {
+      ...p,
+      clocks: { w: clocks.w, b: clocks.b },
+      clockAtMs: Number(payload.at ?? p.clockAtMs ?? 0),
+      dueAtMs: typeof payload.dueAtMs === "number" ? payload.dueAtMs : (p.dueAtMs ?? null),
+      moveMs: typeof payload.moveMs === "number" ? payload.moveMs : (p.moveMs ?? null),
+    };
   }
   return p;
 }

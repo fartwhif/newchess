@@ -179,7 +179,15 @@ export interface CreateFields {
   format: string;
   seriesLen: number;
   sides: string;
-  clock: { wMs: number; bMs: number } | null;
+  /**
+   * The pace this table's games run on: `wMs`/`bMs` is the bank (both or neither),
+   * `perMoveMs` the budget a single move must fit inside, and at least one of the three
+   * has to be there - the server refuses an empty object rather than guess what a table
+   * with no pace was asking for. A correspondence table therefore sends `perMoveMs`
+   * ALONE: an omitted bank means "no bank", where a 0 would be a number the validator
+   * has to give a meaning.
+   */
+  clock: { wMs?: number; bMs?: number; perMoveMs?: number } | null;
   name: string;
   tableName?: string;
   /** Per-seat legal move dots, `[this seat, the other seat]`. Omitted means both seats see them. */

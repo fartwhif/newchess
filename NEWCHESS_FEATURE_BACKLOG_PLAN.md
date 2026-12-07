@@ -1548,5 +1548,8 @@ no longer byte-identical to webchess2's shipped build (with where the original d
 - **Two browsers legitimately race to post the same end-of-game verdict** (Phase 2 step 10):
   `op=result` overwrites and answers 200 for a duplicate. Do not make it reject a second
   matching verdict; the client's own "game over" gate is what stops further moves.
-- Existing-branching assumption: `nas` is the only remote (`git remote -v`), so commits are
-  pushed with `git push nas main`; GitHub is out of scope by the repo's own decision (A6).
+- Existing-branching assumption: `git remote -v` names `nas` (the private local mirror) and `github`
+  (`git@github.com:fartwhif/newchess.git`, public since 2026-12-06). Push `nas` and `github` on every
+  landing, in that order; GitHub's `main` carries ruleset `28748290` (deletion + non_fast_forward on
+  `~ALL`, no bypass), so a force-push needs its enforcement toggled first, and a web-UI edit on that
+  repo re-adds the owner's real email to public history (see the identity fix of 2026-12-06).

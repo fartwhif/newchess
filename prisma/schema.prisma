@@ -33,11 +33,43 @@ model Table {
   seriesLen Int
   /// fixed | random | alternate - how seat 0's colour is chosen per game.
   sides    String
+  /// The bank each seat starts a game with, in ms, or NULL for a table with no bank.
+  /// Both-or-neither by rule (`src/actors.ts`), and read on every command, which is
+  /// why they are columns and not `config` JSON.
   clockWMs Int?
   clockBMs Int?
-  /// Open proposals as JSON array [{id, kind, bySeat, openedAt, lapsesAt,
-  /// arg}]. The table actor is the single writer, so an array column is enough
-  /// and it keeps "does this proposal lapse now?" a row read, not a log scan.
+  /// The budget one move must fit inside, in ms, or NULL when no deadline is set.
+  /// A column with the banks rather than in the config blob because it is a rule a
+  /// command is decided on (a deadline flag is a game end) and because
+  /// `table.created.clocks.perMove` must be reproducible from the row, not from a
+  /// serialized value a future field could drift. It changes nothing about the
+  /// banks: a table can have one, the other, or both.
+  clockPMs BigInt?
+  /// On the public "live now" list (`GET /api/live`). A column pair, not a flag in
+  /// the config blob, because the directory must answer from ONE indexed query with
+  /// zero actors resident - loading twenty actors to build a list is a DoS anyone
+  /// holding a URL can cause, and idle actors are evicted by design.
+  /// `listedAt` is the ordering key (newest first) and nothing else: a listed table
+  /// that has been listed a week is not more live than one listed a minute ago.
+  /// Not a second truth: the pair is reproducible from the stream's `table.listed`
+  /// rows, and both are cleared by the same commit that writes `table.finished` and
+  /// by the sweep that tombstones the row, so the directory cannot hold a finished
+  /// or dead table.
+  listed   Boolean @default(false)
+  listedAt BigInt?
+  /// The table actor's series envelope, as JSON: `{v:1, colorSeed, gameNo, games,`
+  /// `seriesOffset, intermission, seriesResult, offer, absentSince, lastNudge,`
+  /// `organizerTokens}`. Not a proposal list - the log's `proposal.opened`/`proposal.resolved`
+  /// rows are the proposals - and the envelope is the only copy of which game of the series is
+  /// in play, who leads it, whether it is in an intermission, which table-level offer is open
+  /// and when each seat last went away. `store.commitCommand` writes it in the SAME transaction
+  /// as the table-stream rows it describes, inside the guarded UPDATE that advances `seq`, so a
+  /// commit that lands on a seq conflict changes the envelope no more than it changes the log;
+  /// the sole exception is the organizer-authority record, which `enter` stamps when a code is
+  /// spent and which no row accompanies. `store.sweepExpired` and `cancel` clear it to `"[]"`,
+  /// because a dead table has no series to keep.
+  /// Decided rather than re-derived from the log because re-deriving `gameNo` and the
+  /// win counts on every command is a log scan per read.
   pending  String  @default("[]")
   /// Every instant on this platform is epoch MILLISECONDS. That is over 2^31 by
   /// 2038-01-01 and is already over it for a `createdAt` stamped today, so every
@@ -53,6 +85,13 @@ model Table {
 
   @@index([expiresAt])
   @@index([status, expiresAt])
+  /// `GET /api/live` answers from this one: listed tables that are still live
+  /// (lobby or running) and not yet expired, newest `listedAt` first. The equality
+  /// columns come before the range column so the index can serve the filter; the
+  /// order key is named in the query's ORDER BY, not added to the index, because the
+  /// result is at most `limit` rows and SQLite may then use a temp b-tree for the
+  /// sort - which is the whole list, not one table's log.
+  @@index([listed, status, expiresAt])
   @@map("tables")
 }
 
@@ -153,14 +192,22 @@ model Event {
 }
 
 /// Idempotency, one row per accepted command. `cmdId` is client-generated, so
-/// a retry after a lost ack is a lookup, not a second move: the stored `ack` is
-/// replayed verbatim and no event is written. Scoped to the table, because the
-/// table actor is the single writer for both of a table's streams.
+/// a retry after a lost ack is a lookup, not a second move: the stored `ack` answers
+/// the retry and no event is written. Scoped to the table, because the table actor is
+/// the single writer for both of a table's streams.
+///
+/// What the `ack` column holds is the log's WHOLE rows plus the `gameNo` they were
+/// answered against - never a rendering of them. A rendering is chosen per reader and per
+/// moment (a variant that hides information nulls some payload keys until its game ends),
+/// while this row must answer a retry years later; storing a rendering here is what made a
+/// retry of a dark game's ply disagree with a read of the same seqs about one row. The actor
+/// renders these rows on the way out. See `docs/spec-gap.md` #23 and `src/actors.ts`'s
+/// `ackKeys` / `settle`.
 model Command {
   tableId String
   cmdId   String
   seq     Int
-  /// The exact ack body this command produced, JSON.
+  /// The ack body this command produced, JSON: `{ok, seq, gameNo, events}` with whole rows.
   ack     String
 
   @@id([tableId, cmdId])

@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.3d1e9b81.js"></script>
+	<script defer src="/main.cccd0394.js"></script>
 </head>
 
 <body>
@@ -228,10 +228,14 @@
 					<button class="btn small" id="btnReady" type="button">ready</button>
 					<button class="btn small" id="btnRematch" type="button">rematch</button>
 					<button class="btn small" id="btnEndSeries" type="button">end series</button>
-					<!-- The nudge. `claim the win` already tells you the other chair has been empty for
-					     hours and answers it with a 7-day rule; this asks the person to come back now.
-					     A nudge is a log row, not a push: a seat that returns in an hour reads that it
-					     was asked, and so does anybody holding the watch link. -->
+					<!-- The two answers to an empty other chair. `claim the win` is the one the
+					     server already gates - the other seat has been absent longer than
+					     `abandonAfterMs`, and the command re-checks that number when it lands - so it
+					     is a 7-day rule with no waiting room. The nudge is the in-between answer: it
+					     asks the person to come back now, and it is a log row rather than a push, so a
+					     seat that returns in an hour reads that it was asked and so does anybody
+					     holding the watch link. -->
+					<button class="btn small" id="btnClaimWin" type="button">claim the win</button>
 					<button class="btn small" id="btnNudge" type="button">nudge</button>
 					<button class="btn small" id="btnLeave" type="button">leave</button>
 					<button class="btn small" id="btnAbout" type="button">about</button>

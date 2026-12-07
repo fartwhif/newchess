@@ -11,14 +11,16 @@ import {
   actorForTable,
   createActor,
   CommandError,
+  residentSubCount,
   sweep,
   type Preview,
   type Subscriber,
   type TableActor,
 } from "./actors";
 import { decodeAnyCode, hmacLookup } from "./codes";
-import { listModules } from "./games";
-import { gameStream, tableStream } from "./store";
+import { getModule, isModuleError, listModules, type ExportContext } from "./games";
+import { gameStream, listListed, loadTable, readEvents, tableStream } from "./store";
+import { hidingFor, REDACTION_NOTE } from "./hiding";
 
 /**
  * The transports: one Express app plus a WebSocket server sharing it.
@@ -45,6 +47,14 @@ const VERSION = process.env.APP_VERSION ?? "dev";
 const MAX_BODY_BYTES = 256 * 1024;
 /** The events a replay may carry in one response. */
 const MAX_REPLAY_EVENTS = 2000;
+/** `/api/live`'s row cap: default and ceiling, clamped silently rather than refused
+ *  (the repo clamps a cursor instead of refusing it). */
+const LIST_DEFAULT = 20;
+const LIST_MAX = 50;
+/** The statuses a live-now row may carry: a decided series has nothing to watch.
+ *  `expired`/`cancelled` are excluded by the same query, and the sweep clears
+ *  `listed` on tombstone, so this set is a belt on a column that is already true. */
+const LIVE_STATUSES: Record<string, true> = { lobby: true, live: true };
 
 /**
  * `CommandError.code` -> HTTP status. Named codes, one table, so a client can
@@ -115,6 +125,14 @@ function noStore(res: Response): Response {
  *
  * Guess odds with these numbers: a 60-bit resume code against 20/min is about
  * 1 in 10^18 per guess; a 40-bit invite behind 20/min is about 1 in 10^12.
+ *
+ * `list` is the only bucket guarding a read that asks for no credential. That is
+ * deliberate: codes are the guess target and codes are POSTed (§7), so a
+ * directory read is not the guessing attack - it cannot confirm a guess, because
+ * it answers the same rows whether or not the table it names is in them. The
+ * bucket exists so a door page cannot be turned into a scanner: the row cap
+ * already bounds the WORK one read costs (one indexed query, no actors), the
+ * bucket bounds how often one address may ask.
  */
 interface Bucket {
   tokens: number;
@@ -125,11 +143,16 @@ const BUCKETS: Record<string, Map<string, Bucket>> = {
   resolve: new Map(),
   enter: new Map(),
   cmd: new Map(),
+  list: new Map(),
 };
 const RATE: Record<string, { perMinute: number; burst: number }> = {
   resolve: { perMinute: 10, burst: 5 },
   enter: { perMinute: 20, burst: 5 },
   cmd: { perMinute: 60, burst: 20 },
+  // A door page reads the directory once when it opens and once per *refresh*
+  // press, and it runs no timer. 30/min with a burst of 10 is that pattern with
+  // room for a reload, and far below what a scanner would want.
+  list: { perMinute: 30, burst: 10 },
 };
 
 function allowed(cls: string, ip: string): boolean {
@@ -340,6 +363,155 @@ function requestedStreams(tableId: string, requested: unknown): Set<string> {
   }
   return streams;
 }
+/** One live-now headline, from a row and nothing else. */
+function lineFor(row: {
+  name: string;
+  status: string;
+  format: string;
+  seriesLen: number;
+  pending: string;
+  seatNames: (string | null)[];
+}): string {
+  const names: (string | null)[] = [row.seatNames[0] ?? null, row.seatNames[1] ?? null];
+  const vs = `${names[0] ?? "(waiting)"} vs ${names[1] ?? "(waiting)"}`;
+  let env: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.pending) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      env = parsed as Record<string, unknown>;
+    }
+  } catch {
+    // A tombstone's cleared envelope ("[]") and a hand-edited row both land here.
+    // The line still names the players; the pace words it cannot know are absent.
+  }
+  const games = Array.isArray(env.games) ? (env.games as { winnerSeat?: unknown }[]) : [];
+  const offset = Number(env.seriesOffset) || 0;
+  const wins = [0, 0];
+  for (let i = offset; i < games.length; i++) {
+    const w = games[i]?.winnerSeat;
+    if (w === 0 || w === 1) {
+      wins[w] += 1;
+    }
+  }
+  const score = wins[0] || wins[1] ? ` (${wins[0]}-${wins[1]})` : "";
+  if (env.seriesResult) {
+    return `${vs} - series decided${score}`;
+  }
+  if (row.format === "single") {
+    return `${vs} - one game${score}`;
+  }
+  // `game N` only while both chairs are filled: a lobby's game 1 has no player
+  // yet, and "Men vs (waiting) - game 1 (0-0)" reads as an invitation that has
+  // already been accepted.
+  if (names[0] !== null && names[1] !== null) {
+    const played = games.length - offset;
+    const n = Math.max(1, Number(env.gameNo) || played + 1);
+    return `${vs} - game ${n}${score}`;
+  }
+  return `${vs} - best of ${row.seriesLen}`;
+}
+
+// --------------------------------------------------------------- log reads
+
+/**
+ * The row-level facts a log read may need from the table itself - which game it is, which
+ * variant hides what, whose name holds which colour - without loading its actor: two
+ * indexed reads, no fold. A route that already holds the actor still uses these rather than
+ * the actor's private state for the table's IDENTITY, because the actor's belief about the
+ * row is a cache of the row, and the hiding rule must be answerable from the truth it guards
+ * (the actor's own copy is used only for its statuses, which it changes in its own turn).
+ *
+ * `id` is on the returned row on purpose: it is half of what a `Hiding` handle is built from
+ * (`src/hiding.ts`), so a route that holds this holds the rule's whole input.
+ */
+async function tableMeta(tableId: string): Promise<{
+  table: { id: string; name: string; gameId: string; variant: string; status: string; clockWMs: number | null; clockBMs: number | null; clockPMs: number | null };
+  seats: { seat: number; displayName: string | null }[];
+}> {
+  const { table, seats } = await loadTable(tableId);
+  return { table, seats };
+}
+
+/** The `table.created` row's payload: the table's own birth certificate. */
+async function createdRow(tableId: string): Promise<Record<string, unknown> | undefined> {
+  const rows = await readEvents(tableStream(tableId), 1, 1);
+  const first = rows[0];
+  return first && first.type === "table.created"
+    ? (first.payload as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * The facts one game's text export is rendered from, in the shape `exportFile`
+ * is declared to take. The platform only GATHERS them - the rows, the table's
+ * own columns, the seat names and the colour map the `game.started` row already
+ * carries - and never interprets them, which is the same division that lets the
+ * module own its move payloads.
+ */
+function exportContext(
+  tableId: string,
+  table: { name: string; variant: string; clockWMs: number | null; clockBMs: number | null; clockPMs: number | null },
+  seats: { seat: number; displayName: string | null }[],
+  created: Record<string, unknown> | undefined,
+  events: { seq: number; ts: number; actor: string; type: string; payload: unknown }[],
+  gameNo: number,
+  site: string,
+): ExportContext {
+  // The colour map is read out of the rows because it is a per-game fact: in an
+  // `alternate` series a seat's colour changes with the game number, and only
+  // this game's `game.started` row names the mapping the actor derived.
+  const seatColor: Record<string, string> = {};
+  for (const e of events) {
+    if (e.type !== "game.started") {
+      continue;
+    }
+    const sc = (e.payload as Record<string, unknown> | null)?.seatColor as Record<string, unknown> | null;
+    if (sc) {
+      for (const [seat, color] of Object.entries(sc)) {
+        seatColor[seat] = String(color);
+      }
+    }
+  }
+  const nameHolding = (color: string): string | null => {
+    for (const s of seats) {
+      if (seatColor[String(s.seat)] === color) {
+        return s.displayName;
+      }
+    }
+    return null;
+  };
+  return {
+    events,
+    gameNo,
+    tableId,
+    tableName: table.name,
+    variant: table.variant,
+    // The canonical start STRING, from the row that carries it - never a
+    // re-derivation, because the row is what a replay and a file must reproduce.
+    start: typeof created?.start === "string" ? created.start : null,
+    // The pace the table CONFIGURED. What the game actually ran under is in the
+    // rows (an accepted `extend` moves the clocks there), and the file names the
+    // rule the table was created with, which is what `[TimeControl]` means.
+    clock:
+      table.clockWMs !== null || table.clockBMs !== null || table.clockPMs !== null
+        ? {
+            wMs: table.clockWMs ?? null,
+            bMs: table.clockBMs ?? null,
+            perMoveMs: table.clockPMs ?? null,
+          }
+        : null,
+    whiteName: nameHolding("white"),
+    blackName: nameHolding("black"),
+    site,
+  };
+}
+
+/** The door this read was answered on, for the file's `[Site]` header. */
+function siteFor(req: Request, code: string): string {
+  const proto = String(req.get("x-forwarded-proto") ?? "").split(",")[0].trim() || "http";
+  const host = req.get("host") ?? "";
+  return host ? `${proto}://${host}/w/${code}` : `/w/${code}`;
+}
 
 // ------------------------------------------------------------------ the app
 
@@ -395,22 +567,37 @@ export function createApp(publicDir: string): AppHandle {
     rateGuard("enter"),
     route(async (req, res) => {
       const b = body(req);
+      const rawClock = b.clock && typeof b.clock === "object" ? (b.clock as Record<string, unknown>) : null;
       const { actor, session } = await createActor({
         game: String(b.game ?? "chess"),
         variant: String(b.variant ?? "standard"),
         format: b.format === undefined ? undefined : String(b.format),
         seriesLen: b.seriesLen === undefined ? undefined : Number(b.seriesLen),
         sides: b.sides === undefined ? undefined : String(b.sides),
-        clock:
-          b.clock && typeof b.clock === "object"
-            ? { wMs: Number((b.clock as Record<string, unknown>).wMs), bMs: Number((b.clock as Record<string, unknown>).bMs) }
-            : null,
+        // Raw numbers, unvalidated: `create` in the actor is the one place that
+        // decides what a pace means (the bank is both-or-neither, at least one of
+        // the three, the deadline's range), so a body cannot mean one thing to the
+        // route and another to the row it lands in. An absent field stays absent:
+        // `NaN` is not "no bank", and an empty pace object is refused rather than
+        // guessed at.
+        clock: rawClock
+          ? {
+              wMs: rawClock.wMs === undefined ? undefined : Number(rawClock.wMs),
+              bMs: rawClock.bMs === undefined ? undefined : Number(rawClock.bMs),
+              perMoveMs: rawClock.perMoveMs === undefined ? undefined : Number(rawClock.perMoveMs),
+            }
+          : null,
         name: b.name === undefined ? undefined : String(b.name),
         tableName: b.tableName === undefined ? undefined : String(b.tableName),
         // Raw on purpose: `hintsOf` in the actor is the one place that decides what a
         // value means, so a body cannot mean one thing to the route and another to the
         // row it lands in.
         hints: b.hints,
+        // Raw too, for the same reason: the game module - not this route - owns the
+        // start position. `create` calls the module's `normalizeStart` and stores the
+        // canonical string it returned, so the platform never parses a FEN, exactly as
+        // it never parses a piece name.
+        start: b.start === undefined ? undefined : String(b.start),
       });
       send(res, 200, { ok: true, ...session, tableId: actor.tableId });
     }),
@@ -493,6 +680,70 @@ export function createApp(publicDir: string): AppHandle {
     send(res, 200, { ok: true, version: VERSION, games: listModules() });
   });
 
+  /**
+   * The live-now directory: the one read on this platform that asks for no
+   * credential and names tables a reader has never met.
+   *
+   * It is safe to be unauthenticated for the same reason a watch link is: every
+   * fact a row carries is a fact a watch link already shows (a name, the two
+   * seats' names, the variant, the format, where the series stands, and the
+   * watch code itself - a watch code is public by definition). What it does NOT
+   * show is a credential a reader does not already hold, so listing a table costs
+   * the organizer nothing they were keeping secret.
+   *
+   * The rows come from ONE indexed query in the store, with zero actors resident:
+   * loading an actor faults in its state, and a directory that did that per row
+   * would let anyone holding the door URL make the server load other people's
+   * tables. So the headline line is composed here, from the row plus the
+   * envelope JSON in `pending`, and it is deliberately weaker than the actor's
+   * own `table.headline` - enough for a reader to choose what to open, at no cost
+   * to the tables they did not open.
+   */
+  router.get(
+    "/api/live",
+    rateGuard("list"),
+    route(async (req, res) => {
+      const asked = Number(req.query.limit ?? LIST_DEFAULT);
+      // Clamped, not refused: the repo clamps a cursor rather than blaming the
+      // client for the number it sent, and a 404-shaped answer to `?limit=999`
+      // would teach a door page to stop asking.
+      const limit = Number.isFinite(asked)
+        ? Math.min(LIST_MAX, Math.max(1, Math.trunc(asked)))
+        : LIST_DEFAULT;
+      const now = Date.now();
+      const rows = await listListed(limit);
+      const tables: Record<string, unknown>[] = [];
+      for (const r of rows) {
+        // A row with no openable link is not a row: the watch code is the click.
+        if (typeof r.watch !== "string" || r.watch === "") {
+          continue;
+        }
+        tables.push({
+          watch: r.watch,
+          name: r.name,
+          status: r.status,
+          game: r.gameId,
+          variant: r.variant,
+          format: r.format,
+          seriesLen: r.seriesLen,
+          seatNames: r.seatNames,
+          line: lineFor(r),
+          // Ephemeral like `seatPresent`, and deliberately 0 rather than null when
+          // no process is holding this table: a directory that says "unknown"
+          // about its own tables would make the reader think the read broke.
+          watchers: residentSubCount(r.id),
+          listedAt: r.listedAt,
+          expiresInDays: Math.max(0, Math.ceil((r.expiresAt - now) / 86_400_000)),
+        });
+      }
+      // A changing list, and no per-reader difference to key a cache on: every
+      // reader of this URL gets the same bytes, so `Vary` would only teach a
+      // proxy to keep more copies of one answer.
+      res.setHeader("Cache-Control", "no-cache");
+      send(res, 200, { ok: true, limit, tables });
+    }),
+  );
+
   // The public door: a watch code is the one credential that belongs in a URL.
   router.get(
     "/w/:code",
@@ -513,32 +764,136 @@ export function createApp(publicDir: string): AppHandle {
       // `preview`; these are the routes a saved link actually hits.)
       await actor.assertDoor(req.params.code);
       const tableId = actor.tableId;
-      const gameNo = Number(req.query.g ?? 0);
-      const streamId = Number.isInteger(gameNo) && gameNo > 0 ? gameStream(tableId, gameNo) : tableStream(tableId);
+      const askedGame = Number(req.query.g ?? 0);
+      const formatRaw = req.query.format;
+      if (formatRaw !== undefined && formatRaw !== "json" && formatRaw !== "pgn") {
+        throw new CommandError("bad_command", "format is pgn or json");
+      }
+      const wantPgn = formatRaw === "pgn";
       const from = Number(req.query.from ?? 1);
       const toRaw = req.query.to;
       const to = toRaw === undefined ? null : Number(toRaw);
-      const events = await actor.eventsFrom(streamId, from, to);
-      // `download` is the save affordance: the same JSON, as a file, with a
-      // name, so an export is a link and not a clipboard dance.
+
+      // ---- the text file: one game, whole, rendered by the module that wrote the rows.
+      if (wantPgn) {
+        const meta = await tableMeta(tableId);
+        const mod = getModule(meta.table.gameId);
+        // Checked before anything about the game, because this refusal is about the
+        // GAME, not about which game: a table of a game that ships no text format
+        // says so whatever `?g=` the reader named.
+        if (!mod?.exportFile) {
+          throw new CommandError("bad_command", "that game exports no text format");
+        }
+        // `g` is optional on the export and the game a reader means when they name
+        // none is the one being played now - the rule `/w/<code>/view` already
+        // applies to an absent `g`. A lobby table has no such game and says so.
+        let gameNo = Number.isInteger(askedGame) && askedGame > 0 ? askedGame : 0;
+        if (gameNo === 0) {
+          const now = (await actor.projectionFor("watcher", null)).table as Record<string, unknown> | undefined;
+          gameNo = Number(now?.gameNo) || 0;
+          if (gameNo === 0) {
+            throw new CommandError("bad_command", "nothing has been played on this table yet");
+          }
+        }
+        const gameStreamId = gameStream(tableId, gameNo);
+        // The hiding rule, asked once and used twice below: while this game's rows are
+        // still withheld its file does not exist at all, and the moment they are not
+        // withheld is exactly the moment its bytes are forever. Both are the same fact -
+        // `keysForGame` answers null the instant the rows are public - and the file is
+        // the one rendering that COULD not be per-reader, so it gets served only when
+        // there is nothing left to hide.
+        const hiding = hidingFor(meta.table);
+        const hidden = await hiding.keysForGame(meta.table.status, gameNo);
+        if (hidden !== null) {
+          fail(
+            res,
+            409,
+            "bad_command",
+            "that game is still hidden - the file would say more than the board is telling you",
+          );
+          return;
+        }
+        // The file IS the game, so a `?from`/`?to` window is not honoured here: a
+        // file that starts at ply 9 is not a file anyone can open. The rows are the
+        // whole-truth read, which is what `eventsFrom` answers: a renderer must never be
+        // handed a withheld null it would then write out as a move nobody can read.
+        const rows = await actor.eventsFrom(gameStreamId, 1, null);
+        const file = mod.exportFile(
+          exportContext(
+            tableId,
+            meta.table,
+            meta.seats,
+            await createdRow(tableId),
+            rows,
+            gameNo,
+            siteFor(req, req.params.code),
+          ),
+        );
+        if (isModuleError(file)) {
+          throw new CommandError(file.code, file.message);
+        }
+        // Immutability here is the stronger test than the range one: the rows this file
+        // is rendered from have had their last word, so today's bytes are the bytes this
+        // URL will always answer with - for a standard game that means its `game.ended`
+        // row exists, and for any table that has stopped playing it means nothing about
+        // these rows can change any more.
+        res.setHeader(
+          "Cache-Control",
+          (await hiding.gameIsFinal(meta.table.status, gameNo))
+            ? "public, max-age=31536000, immutable"
+            : "no-cache",
+        );
+        if (req.query.download !== undefined) {
+          res.setHeader(
+            "Content-Disposition",
+            `attachment; filename="newchess-${tableId}-game${gameNo}.pgn"`,
+          );
+        }
+        res.status(200).setHeader("Content-Type", file.mediaType).send(file.text);
+        return;
+      }
+
+      // ---- the JSON log. The rows, the head and the withholding are all answered by ONE
+      // read of ONE stream: `readRows` is the only place the hiding rule touches a range,
+      // so the `redacted` flag, the sentence that explains it, the cache header and the
+      // bytes below them are one answer rather than three questions asked next to each
+      // other. A route that asked the rule separately could describe rows it had not
+      // withheld anything from as `redacted`, and could pin a range whose rendering was
+      // about to flip.
+      const namedGame = Number.isInteger(askedGame) && askedGame > 0 ? askedGame : 0;
+      const streamId = namedGame > 0 ? gameStream(tableId, namedGame) : tableStream(tableId);
+      const read = await actor.readRows(streamId, from, to);
+      const events = read.rows;
+      // `download` is the save affordance: the same JSON, as a file, with a name, so an
+      // export is a link and not a clipboard dance. It is never immutable: a saved file
+      // has no cache to invalidate, and naming it `no-cache` costs a reader nothing.
       if (req.query.download !== undefined) {
         res.setHeader("Content-Disposition", `attachment; filename="newchess-${tableId}.json"`);
         res.setHeader("Cache-Control", "no-cache");
-        res
-          .status(200)
-          .type("json")
-          .send(JSON.stringify({ tableId, stream: streamId, from, to, events }, null, 1));
+        const body0 = read.withheld
+          ? { tableId, stream: streamId, from, to, redacted: true, note: REDACTION_NOTE, events }
+          : { tableId, stream: streamId, from, to, events };
+        res.status(200).type("json").send(JSON.stringify(body0, null, 1));
         return;
       }
-      const head = await actor.streamHeadOf(streamId);
-      // A range that reaches the head can still change; a range below it is
-      // immutable, which is what lets a replay scrub without re-fetching.
-      const sealed = to !== null && to < head;
+      // A range that reaches the head can still change; a range below it is immutable,
+      // which is what lets a replay scrub without re-fetching. A HIDING table's rows are
+      // not pinned even below the head: the stored bytes do not change, but their
+      // RENDERING flips the moment the game ends or the table stops playing, and a cache
+      // that had kept the withheld copy would go on serving a finished game as though it
+      // were still in play.
+      const sealed = to !== null && to < read.head && !read.withheld;
       res.setHeader(
         "Cache-Control",
         sealed ? "public, max-age=31536000, immutable" : "no-cache",
       );
-      send(res, 200, { ok: true, stream: streamId, head, events });
+      send(
+        res,
+        200,
+        read.withheld
+          ? { ok: true, stream: streamId, head: read.head, redacted: true, note: REDACTION_NOTE, events }
+          : { ok: true, stream: streamId, head: read.head, events },
+      );
     }),
   );
 
@@ -601,7 +956,13 @@ export function createApp(publicDir: string): AppHandle {
       // recovery for a connection that ended before its snapshot, and the
       // subscriber has to leave the actor's fan-out when the write fails.
       try {
-        const tail = lastEventId < head ? await actor.eventsFrom(streamId, lastEventId + 1, head) : [];
+        // The catch-up tail is the same rendering this reader's sockets are being given
+        // live, so it goes through the reader's read and not the whole-truth one: a watcher
+        // who reconnects mid hidden-information game must not get the withheld plies back
+        // whole from the gap-fill alone, which would make the log they hold depend on the
+        // moment they happened to drop.
+        const tail =
+          lastEventId < head ? (await actor.readRows(streamId, lastEventId + 1, head)).rows : [];
         for (const e of tail) {
           sub.send(JSON.stringify({ seq: e.seq, ts: e.ts, actor: e.actor, type: e.type, payload: e.payload }), e.seq);
         }
@@ -877,8 +1238,13 @@ function watchPage(preview: Preview, publicDir: string): string {
     indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
   }
   const title = esc(preview.headline);
+  // The pasted start is the one table fact a chat preview would otherwise keep to
+  // itself: a link that opens on a position nobody expected surprises the clicker,
+  // and a description that only says "watch it live" lets the surprise arrive late.
+  // `start` is the module's canonical string or null, so this is a read and not a parse.
   const desc = esc(
-    `${preview.seatNames.filter((n) => n !== null).length} of 2 seats taken - watch it live, no account needed`,
+    `${preview.seatNames.filter((n) => n !== null).length} of 2 seats taken - watch it live, no account needed` +
+      (preview.start === null || preview.start === "" ? "" : " - starts from a position"),
   );
   const meta = [
     `<meta property="og:title" content="${title}">`,

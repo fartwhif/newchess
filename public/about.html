@@ -67,24 +67,31 @@ promotion
 castling
 en passant
 check, mate, and stalemate
-resign, draw
+resign, draw, takeback
 repetition
 50 move draw
 clocks/time
+a per-move deadline (the async pace)
 board outline / labels
 move history
 replay
 rewind
 save/load
+a game that starts where you say it does
+pgn export
+dark chess - you see only what your pieces can see
 multiple simultaneous games per server
 player names
-watch link, invite link, resume code
+watch link, invite link, resume code, list a table
+ask the away chair to come back (nudge)
 </pre>
 
 			<h2>Todo</h2>
 			<pre>
 tournaments (bracket formats, seeding, an organizer console)
-async and manual paces
+manual pace (you press ready; nothing is on a clock)
+increments (the spare part of a move's budget carrying over)
+swapSides (colours are derived from the log, so swapping them is a log change)
 webhooks
 watcher chat
 accounts / player profiles
@@ -109,7 +116,9 @@ multi-stage formats (a group stage then a knockout)
 				resume code (13), which is the thing to keep. A resume code takes the
 				seat it belongs to, so a second device with the same code takes over the
 				first one's chair rather than being refused. Rotating a code retires the
-				old one and the sessions that used it.</p>
+				old one and the sessions that used it. A fourth code, the organizer's (13),
+				is issued with the table: it opens the same chair a resume opens, and it is
+				the one that puts a table on the live-now list.</p>
 			<p>Your browser keeps exactly one thing: this tab's session token. No
 				cookies, no local storage, no analytics identifier. A code you type is
 				posted in a request body, never put in a URL, so it does not end up in
@@ -117,8 +126,8 @@ multi-stage formats (a group stage then a knockout)
 
 			<h2>Read more</h2>
 			<p>The design and the wire protocol live in the repository: <a href="./docs/protocol.md">the protocol</a>,
-				<a href="./docs/table-spec.md">the table spec</a>, and <a href="./docs/tournament-spec.md">the
-					tournament spec</a>.</p>
+				<a href="./docs/table-spec.md">the table spec</a>, <a href="./docs/tournament-spec.md">the
+					tournament spec</a>, and <a href="./docs/feature-specs.md">the spec this build implements</a>.</p>
 			<h2>What runs here</h2>
 			<p>The server is Node with a SQLite log; the client is plain TypeScript -
 				<code>fetch</code>, <code>WebSocket</code> and <code>EventSource</code>,

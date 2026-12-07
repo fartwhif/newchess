@@ -26,6 +26,7 @@ const registry = require("../dist/games/index.js");
 require("../dist/games/chess.js");
 const chess = require("../dist/chess/module.js");
 const rules = require("../dist/chess/rules.js");
+const fen = require("../dist/chess/fen.js");
 
 const m = chess.chessModule;
 
@@ -126,9 +127,11 @@ const TIMED_CONFIG = { ...START_CONFIG, clock: { wMs: 100000, bMs: 100000 } };
 
 // ------------------------------------------------------------------------- registry
 
-test("the registry resolves chess, and only chess/standard", () => {
+test("the registry resolves chess, and lists the variants chess ships", () => {
   assert.equal(registry.getModule("chess"), m, "the leaf registered the module");
-  assert.deepEqual(registry.listModules(), [{ id: "chess", variants: { standard: "Standard" } }]);
+  // F1 added `dark`, so this pins the registry's own inventory: the variants the
+  // module declares, and no module it does not have.
+  assert.deepEqual(registry.listModules(), [{ id: "chess", variants: { standard: "Standard", dark: "Dark" } }]);
   assert.equal(registry.getModule("go"), null);
 
   const ok = registry.resolveModule("chess", "standard");
@@ -150,7 +153,7 @@ test("the registry resolves chess, and only chess/standard", () => {
 
 test("the module's shape is the contract's shape", () => {
   assert.equal(m.id, "chess");
-  assert.deepEqual(m.variants, { standard: "Standard" });
+  assert.deepEqual(m.variants, { standard: "Standard", dark: "Dark" });
   for (const fn of ["init", "apply", "view", "result", "fold", "tick"]) {
     assert.equal(typeof m[fn], "function", `${fn} is implemented`);
   }
@@ -188,7 +191,8 @@ test("init refuses a config it cannot honour, and says which part", () => {
     [{ seatColor: { 0: "white", 1: "brown" } }, 'seatColor."1"'],
     [{ clock: { wMs: 0, bMs: 100 } }, "both be positive"],
     [{ clock: { wMs: 100, bMs: Number.NaN } }, "both be positive"],
-    [{ clock: { wMs: 100 } }, "both be positive"],
+  // A bank is two numbers or none; one chair with no clock is a typo, not a handicap.
+  [{ clock: { wMs: 100 } }, "both be set or both absent"],
     [{ position: { board: { a1: "rook-white" }, turn: "white" } }, "position.board.a2 is not a piece name"],
     [{ position: { board: { ...empty64, a1: "castle-white" }, turn: "white" } }, "position.board.a1 is not a piece name"],
     [{ position: { board: { ...empty64, a1: "king-white", h8: "king-black" }, turn: "white", castling: "Kx" } }, "subset of KQkq"],
@@ -553,7 +557,8 @@ test("apply honours the nowMs its fourth argument names", () => {
   const offer = m.apply(st, 1, { type: "propose", kind: "draw" }, 6500);
   assert.ok(Array.isArray(offer));
   assert.deepEqual(offer[0].payload, {
-    proposalId: offer[0].payload.proposalId, kind: "draw", bySeat: 1, openedAt: 6500,
+    // F5/F6 gave every offer an `arg`; a draw's holds nothing, and the key travels.
+    proposalId: offer[0].payload.proposalId, kind: "draw", bySeat: 1, openedAt: 6500, arg: undefined,
   });
   assert.equal(m.view(st, "watcher", null).proposals[0].openedAt, 6500);
   assert.equal(m.view(st, "watcher", null).proposals[0].lapsesAt, 6500 + chess.CONSTANTS_FOR_TEST.PROPOSAL_TTL_MS);
@@ -706,7 +711,7 @@ test("a draw offer opens, is answerable once, and lapses in the projection", () 
   assert.deepEqual(opened.map((e) => e.type), ["proposal.opened"]);
   const id = opened[0].payload.proposalId;
   assert.match(id, /^[0-9a-z]{7}$/, "a deterministic short id derived from the state");
-  assert.deepEqual(opened[0].payload, { proposalId: id, kind: "draw", bySeat: 0, openedAt: 5000 });
+  assert.deepEqual(opened[0].payload, { proposalId: id, kind: "draw", bySeat: 0, openedAt: 5000, arg: undefined });
 
   const listed = m.view(st, "watcher", null).proposals;
   assert.deepEqual(listed, [{
@@ -748,11 +753,13 @@ test("an accepted offer ends the game as agreement, by the seat that said yes", 
   refuse(other, null, { type: "respond", proposalId: "abc", accept: true }, "not_your_seat");
 });
 
-test("the chess module accepts only a draw proposal, and one open offer per side", () => {
+test("the chess module offers draw, takeback, extend and shorten, and one open offer per side", () => {
   const st = state({}, { position: false });
-  for (const kind of ["takeback", "extend", "shorten", "swapSides", "endSeries", "rematch"]) {
+  // F5 and F6 made `takeback`, `extend` and `shorten` real offers; these are the
+  // kinds still refused, and the sentence names the four the module does accept.
+  for (const kind of ["swapSides", "endSeries", "rematch"]) {
     const bad = refuse(st, 0, { type: "propose", kind }, "bad_command", 1000);
-    assert.ok(bad.message.includes("draw"), bad.message);
+    assert.ok(bad.message.includes("takeback"), bad.message);
   }
   assert.deepEqual(st.proposals, [], "a refused proposal opened nothing");
 
@@ -1187,4 +1194,1379 @@ test("result is null until something ends the game, then names a reason and a se
     refuse(terminalStart, 1, { type: "move", from: "h8", to: "h7" }, "illegal_move").message,
     "h8 to h7 is not a legal target",
   );
+});
+
+// ------------------------------------------------------------------ F1 dark vision
+
+/** A `dark` game from named squares: F1's variant is one flag on the fixture
+ *  builder the standard tests use, so a vision test cannot be the wrong variant
+ *  by accident. */
+function darkState(pieces, opts) {
+  const o = opts || {};
+  return m.init({
+    variant: "dark",
+    seatColor: o.seatColor ?? { 0: "white", 1: "black" },
+    nowMs: o.nowMs ?? 0,
+    clock: o.clock ?? null,
+    ...(o.position === false
+      ? {}
+      : {
+          position: {
+            board: { ...blankBoard(), ...pieces },
+            turn: o.turn ?? "white",
+            castling: o.castling ?? "",
+            epTarget: o.epTarget ?? null,
+            halfmove: o.halfmove ?? 0,
+            fullmove: o.fullmove ?? 1,
+          },
+        }),
+  });
+}
+
+/** `view`'s `lit` for one viewer, sorted, so a failure names the square that
+ *  differs instead of failing on an ordering nobody chose. */
+function lit(st, role, seat) {
+  const v = m.view(st, role, seat);
+  assert.ok(Array.isArray(v.lit), "a dark projection carries lit");
+  return v.lit.slice().sort();
+}
+
+test("a dark board's lit list: each piece class's own squares", () => {
+  // Every name here is this engine's own geometry, measured from the shipped
+  // `litSquares` rather than derived by hand, and recorded as the regression
+  // baseline the plan asks for. The rule has two geometries because the pieces do:
+  // a slider (rook, bishop, queen) walks a direction until something stands in it,
+  // and a knight's or a king's offsets ARE the move - one step each, so each hop
+  // names exactly one square and there is no "further along the line" to block.
+  // A king's vision is therefore its eight neighbours plus its own square (9), NOT
+  // a queen's 28: seeing as far as you may move is the same line for both, and a
+  // king may move one step. Recorded because the 28-square answer is the one a
+  // reader guesses from "rays are the legality geometry".
+  assert.deepEqual(lit(darkState({ d4: "knight-white" }), "player", 0), [
+    "b3", "b5", "c2", "c6", "d4", "e2", "e6", "f3", "f5",
+  ], "a knight lights its own square and the eight squares it may jump to");
+  assert.deepEqual(lit(darkState({ d4: "bishop-white" }), "player", 0), [
+    "a1", "a7", "b2", "b6", "c3", "c5", "d4", "e3", "e5", "f2", "f6", "g1", "g7", "h8",
+  ]);
+  assert.deepEqual(lit(darkState({ d4: "rook-white" }), "player", 0), [
+    "a4", "b4", "c4", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "e4", "f4", "g4", "h4",
+  ]);
+  assert.deepEqual(lit(darkState({ d4: "queen-white" }), "player", 0), [
+    "a1", "a4", "a7", "b2", "b4", "b6", "c3", "c4", "c5", "d1", "d2", "d3", "d4", "d5",
+    "d6", "d7", "d8", "e3", "e4", "e5", "f2", "f4", "f6", "g1", "g4", "g7", "h4", "h8",
+  ]);
+  const king = lit(darkState({ d4: "king-white" }), "player", 0);
+  assert.deepEqual(king, ["c3", "c4", "c5", "d3", "d4", "d5", "e3", "e4", "e5"]);
+  assert.equal(king.length, 9, "a king sees 9 squares, not a queen's 28");
+  assert.deepEqual(lit(darkState({ d4: "king-black" }), "player", 1), king, "and the same for either colour");
+});
+
+test("a ray stops AT the first occupied square, and that square is visible", () => {
+  // The spec's clause, in both directions and for both colours of blocker: the
+  // piece sitting in the way IS seen (that is the point of a blocking ray) and the
+  // square behind it is one the viewer has no evidence about - `null`, and never
+  // an omitted key, because a client paints an absent square the way it paints an
+  // empty one.
+  const own = m.view(darkState({ a4: "rook-white", a6: "pawn-white" }), "player", 0);
+  assert.equal(own.board.a6, "pawn-white", "the blocker's own square carries the piece wire");
+  assert.equal(own.board.a7, null, "the square behind it is fog: null, not blank, not absent");
+  assert.ok(!own.lit.includes("a7"), "and it is out of lit too");
+  assert.equal(Object.keys(own.board).length, 64, "fog is a null key, so the map is still all 64 squares");
+  assert.equal(own.board.b7, "blank", "the blocker's own capture square is known empty, which proves the blocker is being seen as a piece and not as a wall");
+
+  const enemy = m.view(darkState({ a4: "rook-white", a6: "knight-black" }), "player", 0);
+  assert.equal(enemy.board.a6, "knight-black", "an enemy piece in the way is visible");
+  assert.equal(enemy.board.a7, null, "and the square behind it is not");
+
+  // A knight's hops have nothing beyond them, so a blocker on a hop square changes
+  // what that square SAYS and not how many are lit: the count is 9 either way, and
+  // the difference is the piece wire on e6. Sliders are the ones the "stops at the
+  // first occupied square" clause bites; both colours of blocker are covered above
+  // and in the queen case below.
+  const bare = lit(darkState({ d4: "knight-white" }), "player", 0);
+  const hop = m.view(darkState({ d4: "knight-white", e6: "pawn-black" }), "player", 0);
+  assert.deepEqual(hop.lit.slice().sort(), bare, "an enemy on a knight's hop square adds no fog");
+  assert.equal(hop.board.e6, "pawn-black", "and that square carries the piece it holds");
+
+  // Both blockers in one projection: an own pawn on the queen's d-file ray and an
+  // enemy knight on its rank ray, so d7 (behind a friendly) and g4 (behind an
+  // enemy) are both fog while the blockers themselves are known.
+  const both = m.view(darkState({ d4: "queen-white", d6: "pawn-white", f4: "knight-black" }), "player", 0);
+  assert.equal(both.board.d6, "pawn-white");
+  assert.equal(both.board.f4, "knight-black");
+  assert.equal(both.board.d7, null, "behind the own pawn: fog");
+  assert.equal(both.board.g4, null, "behind the enemy knight: fog");
+});
+
+test("both pawn rays: the capture diagonals are visible, the square straight ahead is not", () => {
+  // A pawn's rays are its two capture squares, whether or not anything stands on
+  // them (the spec says so and `rules.ts`'s comment says so), and its forward
+  // squares are NOT rays. That asymmetry is the pawn half of the variant and it is
+  // what players argue about: "I could have taken it" is a claim about a square the
+  // server did say was empty.
+  const lone = m.view(darkState({ e4: "pawn-white" }), "player", 0);
+  assert.deepEqual(lone.lit.slice().sort(), ["d5", "e4", "f5"]);
+  assert.equal(lone.board.e5, null, "the pawn's own forward square is fog");
+  assert.equal(lone.board.e3, null, "and the square behind the pawn, on the same file, is fog");
+  assert.equal(lone.board.d5, "blank", "an empty capture square is blank, not null: the pawn knows it is empty");
+
+  // A blocked pawn sees the same three squares, because the square ahead was never
+  // a ray: the blocker is invisible to the piece it blocks.
+  const blocked = m.view(darkState({ e4: "pawn-white", e5: "pawn-black" }), "player", 0);
+  assert.deepEqual(blocked.lit.slice().sort(), ["d5", "e4", "f5"]);
+  assert.equal(blocked.board.e5, null);
+
+  // A capture square holding an enemy piece IS lit - it is a ray's first occupied
+  // square - which is the case a player has to be able to trust before clicking.
+  const capture = m.view(darkState({ e4: "pawn-white", d5: "knight-black" }), "player", 0);
+  assert.equal(capture.board.d5, "knight-black");
+
+  // The board's edge, and black's rays pointing DOWN: a pawn on the a-file has one
+  // capture square, not two, and a black pawn's rays are the rank below it.
+  assert.deepEqual(m.view(darkState({ a2: "pawn-white" }), "player", 0).lit.slice().sort(), ["a2", "b3"]);
+  assert.deepEqual(m.view(darkState({ a7: "pawn-black" }), "player", 1).lit.slice().sort(), ["a7", "b6"]);
+  assert.deepEqual(m.view(darkState({ h7: "pawn-black" }), "player", 1).lit.slice().sort(), ["g6", "h7"]);
+});
+
+test("the same dark state answers seat 0 and seat 1 with different boards", () => {
+  // F1's whole promise, proved on one state: two views of one board must differ,
+  // or the fog is decoration. The position is the standard start, so the lists are
+  // the ones a player can reason about. Measured, and worth saying out loud: at the
+  // standard start a side's vision is exactly its own back three RANKS - the two
+  // knights' hops and the rank-2 pawns' capture diagonals cover rank 3 completely,
+  // and every slider is blocked by its own rank-2 wall, so neither side sees a
+  // single square in the middle of the board. 24 and 24, with an empty overlap.
+  const st = darkState({}, { position: false });
+  const white = m.view(st, "player", 0);
+  const black = m.view(st, "player", 1);
+  assert.deepEqual(white.lit.slice().sort(), [
+    "a1", "a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "d1", "d2", "d3", "e1", "e2",
+    "e3", "f1", "f2", "f3", "g1", "g2", "g3", "h1", "h2", "h3",
+  ]);
+  assert.deepEqual(black.lit.slice().sort(), [
+    "a6", "a7", "a8", "b6", "b7", "b8", "c6", "c7", "c8", "d6", "d7", "d8", "e6", "e7",
+    "e8", "f6", "f7", "f8", "g6", "g7", "g8", "h6", "h7", "h8",
+  ]);
+  assert.notDeepEqual(white.lit, black.lit, "the two chairs do not see the same board");
+  assert.deepEqual(white.lit.filter((sq) => black.lit.includes(sq)), [],
+    "at the standard start there is no square either side can see");
+  // A piece in the fog is `null` on that viewer's map, and every lit square carries
+  // its wire: the board map and `lit` are one fact, not two answers that can drift.
+  for (const [name, v] of [["white", white], ["black", black]]) {
+    const known = Object.keys(v.board).filter((sq) => v.board[sq] !== null).sort();
+    assert.deepEqual(known, v.lit.slice().sort(), `${name}'s board carries a piece exactly where lit says it can see`);
+  }
+  assert.equal(white.board.e2, "pawn-white", "your own pieces are on your board");
+  // Measured: at the standard start white's rays reach no enemy piece at all, so
+  // the whole enemy half of the board is fog on every one of its squares. What a
+  // ray DOES buy - that a lit square is empty, and that the first occupied square
+  // on it is visible - is the two tests above this one, with a rook's-ray fixture.
+  assert.equal(white.board.d3, "blank", "a lit square carries its wire: rank 3 is empty, and white is told so");
+  assert.equal(white.board.d7, null, "the enemy back rank is fog: white's rays stop at its own rank-2 wall");
+  assert.equal(white.board.d4, null, "the fourth rank is fog to white");
+  assert.equal(black.board.e5, null, "and it is fog to black too");
+});
+
+test("a dark watcher sees exactly the side to move, and follows it", () => {
+  // The promise the tournament spec cares about: watching buys you nothing a player
+  // did not have. "Exactly" is provable only against the mover's own projection,
+  // so that is what is compared - board map, lit list, dots and all - before and
+  // after a move, because a watcher who froze on white's eyes after white moved
+  // would know more than the player now thinking.
+  const st = darkState({ ...blankBoard() }, { position: false });
+  const before = { mover: m.view(st, "player", 0), other: m.view(st, "player", 1), watcher: m.view(st, "watcher", null) };
+  assert.deepEqual(before.watcher.lit, before.mover.lit, "while white is to move the watcher is white");
+  assert.deepEqual(before.watcher.board, before.mover.board);
+  assert.deepEqual(before.watcher.legalTargets, before.mover.legalTargets);
+  assert.notDeepEqual(before.watcher.lit, before.other.lit);
+  assert.equal(before.watcher.status, "spectator", "and it is still a spectator, not a seat");
+
+  run(st, 0, { type: "move", from: "e2", to: "e4" }, 100);
+  const after = { mover: m.view(st, "player", 1), other: m.view(st, "player", 0), watcher: m.view(st, "watcher", null) };
+  assert.deepEqual(after.watcher.lit, after.mover.lit, "after white's move the watcher has black's eyes");
+  assert.deepEqual(after.watcher.board, after.mover.board);
+  assert.deepEqual(after.watcher.legalTargets, after.mover.legalTargets);
+  // Vision is recomputed from where the pieces stand NOW - no cumulative memory,
+  // which the spec calls load-bearing because it is what keeps a fold exact.
+  // Measured after 1.e4: the square straight ahead of the moved pawn is still fog
+  // (a pawn's rays are its capture diagonals, not its march), the square it now
+  // attacks is lit and empty, and e3 - the square behind it - is lit too, by the
+  // pawns still standing on d2 and f2, not by the pawn that used to stand on e2.
+  assert.equal(after.other.board.e5, null, "the square straight ahead of a pawn is not lit by it");
+  assert.equal(after.other.board.d5, "blank", "the square the moved pawn now attacks is lit, and empty");
+  assert.equal(after.other.board.e3, "blank", "e3 is lit by d2 and f2, not by the pawn that left it");
+  // An unclaimed seat is treated like a watcher: the mover's eyes, never a union.
+  const unclaimed = m.view(st, "player", null);
+  assert.deepEqual(unclaimed.lit, after.mover.lit, "a seat nobody sits in sees the mover's board");
+});
+
+test("dark tells check only to the mover and to watchers", () => {
+  // A player told their OPPONENT is in check has been told where an attacker stands,
+  // which is the information dark chess exists to withhold. `null` is the house's
+  // word for "not telling you", never a quiet `false`, because `false` is a claim a
+  // client would paint as "no check".
+  const st = m.init({
+    variant: "dark",
+    seatColor: { 0: "white", 1: "black" },
+    nowMs: 0,
+    start: "3k4/8/8/R7/8/8/8/7K w - - 0 1",
+  });
+  const mv = run(st, 0, { type: "move", from: "a5", to: "a8" }, 500);
+  assert.equal(mv[0].payload.check, true, "the row says the mover is in check");
+  assert.equal(mv[0].payload.mate, false, "and it is check, not mate: black has three squares to step to");
+  assert.equal(m.view(st, "player", 1).check, true, "black (to move) is told");
+  assert.equal(m.view(st, "player", 0).check, null, "white (not to move) is told nothing");
+  assert.equal(m.view(st, "watcher", null).check, true, "a watcher is told");
+  assert.equal(m.view(st, "player", null).check, true, "an unclaimed seat gets the mover's eyes");
+  assert.equal(m.view(st, "player", 1).status, "black to move - in check");
+  assert.equal(m.view(st, "player", 0).status, "black to move", "the non-mover's status line says nothing about check");
+  // The same rule for the dots: it is not your turn to aim, and in dark the mover's
+  // targets are the mover's information. A watcher gets them, because a watcher has
+  // the mover's eyes.
+  assert.equal(m.view(st, "player", 1).legalTargets.length, 3);
+  assert.deepEqual(m.view(st, "player", 0).legalTargets, []);
+  assert.deepEqual(m.view(st, "watcher", null).legalTargets, m.view(st, "player", 1).legalTargets);
+  // standard chess hides nothing, so every viewer is told, exactly as before F1.
+  const lit_game = state({ d8: "king-black", a5: "rook-white", h1: "king-white" }, { turn: "white" });
+  run(lit_game, 0, { type: "move", from: "a5", to: "a8" }, 500);
+  assert.deepEqual([m.view(lit_game, "player", 1).check, m.view(lit_game, "player", 0).check, m.view(lit_game, "watcher", null).check], [true, true, true]);
+});
+
+test("a capture dot on an unlit square answers null, and a lit one answers the truth", () => {
+  // `captures` is a claim about an occupant. On a square the viewer cannot see the
+  // honest answer is "the server is not telling you" (`null`), because a `false`
+  // there would be the server asserting the square is empty on the strength of a
+  // ray it does not have. This is this engine's own reading, derived from the
+  // geometry: `view` nulls `captures` exactly where the target is out of `lit`, so
+  // a NON-capture onto an unlit square is null too - the pair below is the pair to
+  // read, not the value alone.
+  const FEN = "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1";
+  const dark = m.view(m.init({ variant: "dark", seatColor: { 0: "white", 1: "black" }, nowMs: 0, start: FEN }), "player", 0);
+  const plain = m.view(state({ e8: "king-black", d5: "pawn-black", e4: "pawn-white", e1: "king-white" }), "player", 0);
+  const dot = (v, from, to) => v.legalTargets.find((d) => d.from === from && d.to === to);
+  assert.equal(dot(dark, "e4", "d5").captures, true, "d5 is lit, so the mover is told the pawn there is capturable");
+  assert.equal(dot(dark, "e4", "e5").captures, null, "e5 is fog, so the server claims nothing about it");
+  assert.equal(dot(plain, "e4", "d5").captures, true, "standard says the same thing about d5");
+  assert.equal(dot(plain, "e4", "e5").captures, false, "and standard says false about e5: nothing is hidden there");
+  assert.deepEqual(dark.lit.includes("e5"), false, "the null is about the square being unlit, not about the move");
+  // `promotes` and `castle` stay whatever they were, because they name the mover's
+  // own pieces and a mover always knows where its own pieces stand. A promotion off
+  // a foggy square therefore still says what it promotes to.
+  const promo = m.view(m.init({ variant: "dark", seatColor: { 0: "white", 1: "black" }, nowMs: 0, start: "7k/4P3/8/8/8/8/8/4K3 w - - 0 1" }), "player", 0);
+  assert.deepEqual(promo.lit.includes("e8"), false, "the promotion square is fog");
+  assert.equal(dot(promo, "e7", "e8").promotes, true, "and the dot still says it is a promotion");
+  assert.equal(dot(promo, "e7", "e8").captures, null, "and it still claims nothing about the foggy square it lands on");
+});
+
+test("dark costs a viewer knowledge, not moves", () => {
+  // The dot LIST is the same 20 entries for the dark start and the standard start:
+  // fog hides what is on a square, it does not make the move unplayable. A client
+  // that dropped unlit dots would be refusing clicks the server accepts, which is
+  // the mistake `docs/spec-gap.md` records the platform already made about `hints`.
+  const dark = m.view(darkState({}, { position: false }), "player", 0);
+  const plain = m.view(state({}, { position: false }), "player", 0);
+  assert.equal(dark.legalTargets.length, plain.legalTargets.length, "the same dots");
+  assert.deepEqual(dark.legalTargets.map((d) => d.from + d.to), plain.legalTargets.map((d) => d.from + d.to));
+  // And the nulls are exactly the eight double pushes, whose targets sit on the
+  // fourth rank - the rank no white piece's ray reaches from the start. Every
+  // single push lands on the third rank, which the pusher's own pawn lights.
+  const nulled = dark.legalTargets.filter((d) => d.captures === null).map((d) => d.from + d.to).sort();
+  assert.deepEqual(nulled, ["a2a4", "b2b4", "c2c4", "d2d4", "e2e4", "f2f4", "g2g4", "h2h4"]);
+  assert.equal(dark.legalTargets.filter((d) => d.captures === false).length, 12, "the other twelve dots are known-empty");
+});
+
+test("standard chess's projection carries no lit key at all", () => {
+  // `lit` is ABSENT for standard - not empty, not null - so a bank-only standard
+  // table answers with the bytes it always did and any client can ask "is this game
+  // foggy?" with one `Array.isArray` test instead of a list of variant names. The
+  // `in` test is the assertion; a `null` here would be a different answer.
+  const plain = state({ e4: "pawn-white", e1: "king-white", e8: "king-black" });
+  for (const role of [["player", 0], ["player", 1], ["watcher", null], ["player", null]]) {
+    const v = m.view(plain, role[0], role[1]);
+    assert.equal("lit" in v, false, `${role[0]}/${role[1]}: no lit key on a standard projection`);
+    assert.equal(Object.keys(v.board).length, 64, "and the board map is the whole board");
+    assert.equal(v.board.e4, "pawn-white");
+  }
+  // The counterpart: dark ships `lit` for every role, including a watcher and an
+  // unclaimed seat, so the client's one test never has to guess.
+  const dark = darkState({ e4: "pawn-white", e1: "king-white", e8: "king-black" });
+  for (const role of [["player", 0], ["player", 1], ["watcher", null], ["player", null]]) {
+    assert.ok(Array.isArray(m.view(dark, role[0], role[1]).lit), `${role[0]}/${role[1]}: dark carries lit`);
+  }
+});
+
+test("the module declares which variant hides information, and which fields it hides", () => {
+  // `hidesInformation` is the platform's single read of "should this game's log be
+  // redacted", so getting it wrong redacts a game that hides nothing (a standard
+  // game's log rendered as fog) or leaks one that hides everything. Both directions
+  // are asserted because both are a bug the wire would not notice.
+  assert.equal(m.hidesInformation("dark"), true);
+  assert.equal(m.hidesInformation("standard"), false);
+  assert.equal(m.hidesInformation("atomic"), false, "a variant this module does not even have is not a hidden-information game");
+  // `hiddenLogFields` names the keys the log read nulls. The kept set is a move's
+  // skeleton - ply, at, from, to, from2, to2, halfmove, fullmove, clocks - which is
+  // enough to follow a game and never enough to rebuild a board, so this list is
+  // the boundary of the variant's safety and is pinned exactly, in the module's own
+  // order. `restored` AND `pos` are both here because a takeback's checkpoint row
+  // carries the same position twice: `restored` as a board map, `pos` as the
+  // repetition map whose KEYS are themselves full position strings. Nulling one and
+  // keeping the other would still hand a reader every position the game passed
+  // through, each one named - so a one-key fix here would be a leak, not a tightening.
+  assert.deepEqual(m.hiddenLogFields("dark"), [
+    "piece", "san", "captures", "ep", "castle", "promotes", "double", "check", "mate",
+    "stalemate", "posKey", "castling", "epTarget", "restored", "pos",
+  ]);
+  assert.deepEqual(m.hiddenLogFields("standard"), [], "a standard game's log is redacted by nothing");
+  // The two lists are consistent with each other, because a field list on a variant
+  // that hides nothing would be redaction of a game the flag says is open.
+  for (const variant of ["standard", "dark"]) {
+    assert.equal(m.hiddenLogFields(variant).length > 0, m.hidesInformation(variant),
+      `${variant}: the flag and the field list agree`);
+  }
+});
+
+// ---------------------------------------------------------------- F3 start position
+
+/** `normalizeStart` as a vector table: the canonical string, or `code|message`. */
+function startVector(text) {
+  const out = m.normalizeStart(text);
+  return "canonical" in out ? out.canonical : `${out.code}|${out.message}`;
+}
+
+test("normalizeStart writes the standard start from every spelling of it", () => {
+  // `create` stores what this function returns and `init` reads it back with
+  // `reparse`, so the normalized string is the one spelling a table's games, its
+  // `table.created` row and its export file must all agree on. These are the
+  // shapes a human actually pastes: the canonical six fields, the four-field form
+  // another site hands you with the counters dropped, one with trailing whitespace
+  // and a newline from a text box, and one with the board in upper case.
+  const STANDARD = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  const vectors = [
+    STANDARD,
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0",
+    "  rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1  \n",
+    "\trnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1\n",
+    // Castling rights in whatever order the site that wrote them chose: the
+    // canonical string sorts them, so two spellings of one position become one row.
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w kqKQ - 0 1",
+    // FEN letters are CASE, not decoration: lower-case is a black piece, upper is
+    // white, so this is a real position - a white knight missing from b1, white
+    // pawns already on rank 7, a black knight on c6 - spelled the way a study is.
+    // Case IS the colour, so the canonical string carries it back exactly; an
+    // all-caps board is not a spelling of the start, it is a board of 32 white
+    // pieces, and that one is refused (below).
+    "r1bqkbnr/Pppp1ppp/2n5/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+  ];
+  for (const text of vectors.slice(0, 6)) {
+    assert.equal(startVector(text), STANDARD, JSON.stringify(text));
+  }
+  assert.equal(startVector(vectors[6]), vectors[6],
+    "a mixed-case FEN is a real position, and its case is its colours, so the canonical spelling keeps it verbatim");
+  // The pinned constant is the same string, spelled the same way: the module and
+  // the reader must not have two answers for "the standard start".
+  assert.equal(STANDARD, fen.STANDARD_START_FEN);
+  assert.equal(startVector(fen.STANDARD_START_FEN), fen.STANDARD_START_FEN, "and it reads its own writing");
+});
+
+test("normalizeStart refuses a FEN that spells a position chess cannot be", () => {
+  // The substance of the feature: the server owns the board, so a position nobody
+  // can sit down and argue about must be refused at the door, with a sentence that
+  // names the field it got wrong. Each of these is a FEN that PARSES as six fields
+  // and is refused for a rules reason, and each refusal is asserted by the words
+  // the door would show. This is this engine's own wording, pinned as a regression
+  // baseline; the codes are the protocol's.
+  const cases = [
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq4 - 0 1",
+      'bad_config|start.castling must be "-" or a subset of KQkq (got "KQkq4")'],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
+      'bad_config|start.turn must be w or b (got "x")'],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR W KQkq - 0 1",
+      'bad_config|start.turn must be w or b (got "W")'],
+    // An ep target must be a square a pawn of the side NOT to move just double-
+    // pushed into: rank 6 for a white-to-move position, rank 3 for black's, with
+    // the pushed pawn still standing behind it and the target itself empty.
+    ["rnbqkbnr/ppp1pppp/8/3p4/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1",
+      "bad_config|epTarget e6 cannot follow any last move (the square it names, or the square the pawn stood on behind it, is occupied)"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq e3 0 1",
+      "bad_config|epTarget e3 cannot follow any last move (the square it names, or the square the pawn stood on behind it, is occupied)"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e7 0 1",
+      "bad_config|epTarget e7 cannot follow any last move (a white to move needs it on rank 6)"],
+    ["4k3/8/8/8/8/8/8/4K3 b - c3 0 1",
+      "bad_config|epTarget c3 cannot follow any last move"],
+    ["rnbqkbnr/ppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "bad_config|rank 7 names 7 squares, not 8"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "bad_config|a FEN names 8 ranks (got 9)"],
+    ["4k3/8/8/8/8/8/4K3 w - - 0 1", "bad_config|a FEN names 8 ranks (got 7)"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBXR w KQkq - 0 1", 'bad_config|"X" is not a piece in rank 1'],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 0 1 x", "bad_config|a FEN has at most six fields (got 7)"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq",
+      "bad_config|a FEN needs four fields: the pieces, the side to move, castling rights and the ep target"],
+    ["rnbqkbnr", "bad_config|a FEN needs four fields: the pieces, the side to move, castling rights and the ep target"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKKNR w KQkq - 0 1", "bad_config|white has 2 kings"],
+    ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQ1BNR w KQkq - 0 1", "bad_config|white has no king"],
+    ["4k3/8/8/8/8/8/8/P3K3 w - - 0 1", "bad_config|a white pawn on a1 cannot exist"],
+    ["3pK3/8/8/8/8/8/8/4k3 w - - 0 1", "bad_config|a black pawn on d8 cannot exist"],
+    ["4k3/8/8/8/8/8/8/r3K3 w - - 0 1",
+      "bad_config|white is to move but is in check - the move that got it there has to be in the game, not in the position"],
+    ["4k3/8/8/8/8/8/8/4K3 w K - 0 1", "bad_config|white has kingside castling rights and no rook on h1"],
+    ["4k3/8/8/8/8/8/8/4K3 w q - 0 1", "bad_config|black has queenside castling rights and no rook on a8"],
+    ["3k4/8/8/8/8/8/8/r3R2K w KQkq - 0 1", "bad_config|white has kingside castling rights and no king on e1"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 100 1", "bad_config|halfmove 100 is a drawn game already"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 0 0", "bad_config|fullmove 0 is not a move number"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - -1 1", "bad_config|start.halfmove and start.fullmove must be whole numbers"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 1e3 1", "bad_config|start.halfmove and start.fullmove must be whole numbers"],
+    ["8/8/8/8/8/8/8/8 w - - 0 1", "bad_config|white has no king"],
+    ["4k3/8/8/8/8/8/8/9 w - - 0 1", 'bad_config|"9" is not a piece in rank 1'],
+    // Every piece spelled upper case is a WHITE piece: 32 whites, two of them kings.
+    ["RNBQKBNR/PPPPPPPP/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "bad_config|white has 2 kings"],
+  ];
+  for (const [text, want] of cases) {
+    assert.equal(startVector(text), want, JSON.stringify(text));
+  }
+  // Not-a-string inputs are the create body's own mistakes, and they answer with
+  // the same code the door already knows.
+  assert.equal(startVector(""), "bad_config|a FEN needs four fields: the pieces, the side to move, castling rights and the ep target");
+  for (const notText of [null, undefined, 42, {}, []]) {
+    assert.equal(startVector(notText), "bad_config|start must be a FEN string", JSON.stringify(notText));
+  }
+  // The empty string means "no start was given" at the wire layer (`init` treats an
+  // empty `start` as absent), so it must not be a canonical position here either.
+  assert.equal("canonical" in m.normalizeStart(""), false);
+});
+
+test("normalizeStart caps the field at the byte the door states", () => {
+  // MAX_FEN_BYTES is 512 (fen.ts states the number and the reason: a full board is
+  // 101 characters, so 512 is far more FEN than anybody needs and far less than a
+  // paste accident). The cap is measured on the TRIMMED body, so the boundary is
+  // asserted at 511/512/513 with the padding placed INSIDE the field - trailing
+  // whitespace is gone before the length is read, which is why a padded paste of a
+  // real FEN is accepted.
+  const base = "4k3/8/8/8/8/8/8/4K3 w - - 0 1";
+  const padTo = (n) => base.slice(0, 28) + " ".repeat(n - base.length) + base.slice(28);
+  assert.equal(padTo(511).length, 511);
+  assert.equal(padTo(512).length, 512);
+  assert.equal(padTo(513).length, 513);
+  assert.equal(startVector(padTo(511)), base, "511 is one character of padding inside the counters");
+  assert.equal(startVector(padTo(512)), base, "512 is the cap, inclusive");
+  assert.match(startVector(padTo(513)), /^bad_config\|a start position is at most 512 characters$/, "and 513 names 512");
+  assert.equal(m.normalizeStart(base).canonical, base, "the unpadded body is 31 characters and canonical");
+});
+
+test("a legal non-standard position comes back in the canonical six-field spelling", () => {
+  // The canonical string is the module's OWN writer's spelling (`positionOf` in
+  // fen.ts, which the takeback row also uses), so these are this engine's own
+  // numbers, recorded as the pinned round-trip: each input is a legal position,
+  // each output is what the writer says about the same board.
+  const vectors = [
+    ["4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1", "4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1"],
+    ["r3k2r/8/8/3p4/8/8/8/R3K2R w KQkq d6 17 44", "r3k2r/8/8/3p4/8/8/8/R3K2R w KQkq d6 17 44"],
+    ["r1bqkbnr/pppppppp/2n5/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1", "r1bqkbnr/pppppppp/2n5/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"],
+    // A position a FEN spells that no game reached: kings on one edge, both rooks on
+    // the other. Unreachable is not illegal, and the reader refuses none of these.
+    ["6k1/5ppp/8/8/8/8/8/R6K w - - 0 1", "6k1/5ppp/8/8/8/8/8/R6K w - - 0 1"],
+    // Counters dropped, castling spelled with only two of its four letters, and a
+    // halfmove clock at the last number before the fifty-move rule bites.
+    ["4k3/8/8/3p4/8/8/8/4K3 w - d6", "4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1"],
+    ["r3k2r/8/8/8/8/8/8/R3K2R w Kq - 0 44", "r3k2r/8/8/8/8/8/8/R3K2R w Kq - 0 44"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 99 1", "4k3/8/8/8/8/8/8/4K3 w - - 99 1"],
+    // The reader's own round-trip promise, asserted at the module boundary: read a
+    // canonical string, write it again, get the same bytes.
+    ["8/8/8/8/8/8/8/K6k b - - 99 1", "8/8/8/8/8/8/8/K6k b - - 99 1"],
+  ];
+  for (const [text, want] of vectors) {
+    assert.equal(startVector(text), want, JSON.stringify(text));
+    const out = m.normalizeStart(text);
+    // And it survives the trip back through the reader `init` uses, unchanged: a
+    // stored start is read verbatim, with no second opinion.
+    assert.equal(startVector(out.canonical), out.canonical, `${text} is idempotent`);
+  }
+});
+
+test("init honours a start config key, and outranks the position override", () => {
+  // The table's chosen start is a table fact: every game of its series opens from
+  // it, so `init` reads the stored string verbatim through `reparse` - a second
+  // opinion about a FEN is how a table's games and its file could disagree. The
+  // counters are part of the position, and so is the repetition key the start
+  // establishes: a game that began on this board has already "seen" it once.
+  const st = m.init({
+    ...START_CONFIG,
+    start: "r3k2r/8/8/3p4/8/8/8/R3K2R w KQkq d6 17 44",
+  });
+  assert.equal(st.st.turn, "white");
+  assert.equal(st.st.castling, "KQkq");
+  assert.equal(st.st.epTarget, "d6");
+  assert.equal(st.st.halfmove, 17, "the halfmove clock is part of what was stored");
+  assert.equal(st.st.fullmove, 44, "and so is the move number");
+  assert.equal(st.st.board[28], "pawn-black", "d5 holds the pasted pawn (28 is d5 in the array this module's writer uses)");
+  assert.equal(st.st.board[0], "rook-white", "a1 holds the pasted rook");
+  assert.equal(st.ply, 0, "a start position is ply 0, not a played move");
+  assert.equal(Object.keys(st.pos).length, 1, "and the start counts as its first occurrence");
+  assert.deepEqual(Object.values(st.pos), [1]);
+  assert.deepEqual(Object.keys(st.pos)[0], rules.positionString(st.st), "under the same key the rows write");
+
+  // `start` wins over the `position` override because the override is a replay
+  // artifact and `start` is the organizer's choice.
+  const both = m.init({
+    ...START_CONFIG,
+    start: "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+    position: { board: { ...blankBoard(), d4: "queen-white", e1: "king-white", e8: "king-black" }, turn: "white" },
+  });
+  assert.equal(both.st.board[27], "blank", "the override's queen is not on the board");
+  assert.equal(both.st.board[32], "king-white", "the start position is what opened (32 is e1)");
+
+  // A start string this server did not write is a corrupt row, not a position to
+  // argue about, and the sentence says which. The test is "does `normalizeStart`
+  // refuse it": these parse as six fields and fail for a rules reason, so no row of
+  // this server's could ever have held them.
+  // (the middle one is a square this server's writer could never have put in that
+  // slot: `e9` is off the board, so the row does not read at all - that is the
+  // difference between a corrupt row and a legal position a table chose.)
+  for (const bad of ["junk", "4k3/8/8/8/8/8/8/4K3 w - e9 0 1", "4k3/8/8/8/8/8/8/4K3 w - - 0 1 x"]) {
+    const out = m.init({ ...START_CONFIG, start: bad });
+    assert.ok(registry.isModuleError(out), JSON.stringify(bad));
+    assert.equal(out.code, "bad_config");
+    assert.equal(out.message, "the stored start position is not one this server wrote");
+  }
+
+  // And the deliberate other way round: a position that is LEGAL but could not have
+  // been reached from the standard start is stored and read back untouched. Measured
+  // - an ep target on rank 6 with the counters at 0 and 1 is unreachable (no pawn has
+  // double-pushed in move 1) but legal, so `init` keeps it. The server audits the
+  // position, never its history, which is the F3 decision the door hint states.
+  const odd = m.init({ ...START_CONFIG, start: "4k3/8/8/8/8/8/8/4K3 w - h6 0 1" });
+  assert.equal(odd.st.epTarget, "h6", "an unreachable-but-legal start is played, not refused");
+  assert.equal(m.view(odd, "watcher", null).epTarget, "h6");
+  // An empty string is "no start given" (the actor stores null for a standard
+  // table), and a non-string is ignored rather than fatal, exactly as the other
+  // config keys behave.
+  assert.equal(m.init({ ...START_CONFIG, start: "" }).st.board[0], "rook-white");
+  assert.equal(m.init({ ...START_CONFIG, start: 42 }).st.board[0], "rook-white");
+});
+
+test("a game played from a pasted mate-in-one reaches mate on ply 1", () => {
+  // The feature's proof, end to end and with no HTTP: a position somebody pasted
+  // opens the game, one move ends it, and the verdict travels in the row the log
+  // keeps. The position is the oldest mate-in-one there is - a rook to the back
+  // rank with the black king boxed in by its own pawns - so `a1a8` is the only
+  // move a reader would try, and ply 1 is the number the spec names.
+  const st = m.init({ ...START_CONFIG, start: "6k1/5ppp/8/8/8/8/8/R6K w - - 0 1" });
+  const events = run(st, 0, { type: "move", from: "a1", to: "a8" }, 500);
+  assert.deepEqual(events.map((e) => e.type), ["game.move", "game.ended"]);
+  assert.equal(events[0].payload.ply, 1);
+  assert.equal(events[0].payload.check, true);
+  assert.equal(events[0].payload.mate, true);
+  assert.equal(events[0].payload.san, "a1a8", "this server's own coordinate spelling");
+  assert.equal(events[1].payload.reason, "mate");
+  assert.equal(events[1].payload.winnerSeat, 0);
+  assert.deepEqual(m.result(st), { reason: "mate", winnerSeat: 0, detail: { winner: "white" } });
+  assert.equal(m.view(st, "watcher", null).status, "checkmate - white wins");
+  // A start position is a position, so the rules that read it are the ordinary
+  // ones: black's pawns on f7/g7/h7 are what make a8 mate, and the ply after a
+  // mated position refuses play like any finished game does.
+  refuse(st, 1, { type: "move", from: "g8", to: "h8" }, "game_over");
+  refuse(st, 0, { type: "propose", kind: "takeback", arg: { plies: 1 } }, "game_over", 1000);
+  // And in dark, the same pasted position is the same game: fog changes what a
+  // viewer is told, never what the position is.
+  const dark = m.init({ variant: "dark", seatColor: { 0: "white", 1: "black" }, nowMs: 0, start: "6k1/5ppp/8/8/8/8/8/R6K w - - 0 1" });
+  const dmv = run(dark, 0, { type: "move", from: "a1", to: "a8" }, 500);
+  assert.equal(dmv[1].payload.reason, "mate", "dark mates on the same move");
+  // Measured: fog hides the attacker, never the verdict. The mated seat is told it
+  // is mated, told the winner, and is in check - and the square the mate came from
+  // is still fog, because no black piece's ray reaches a1 to a8.
+  assert.equal(m.view(dark, "player", 1).status, "checkmate - white wins", "the mated seat is told, in dark too");
+  assert.equal(m.view(dark, "player", 1).check, true, "and told it is check");
+  assert.equal(m.view(dark, "player", 1).board.a8, null, "but the rook that mated it is fog");
+  assert.deepEqual(m.view(dark, "player", 1).legalTargets, [], "with no dot to aim");
+  assert.equal(m.view(dark, "watcher", null).status, "checkmate - white wins", "and the watcher agrees");
+});
+
+// ------------------------------------------------------------------ F5 takeback
+
+/** Play [from,to] pairs as the seat whose colour is to move, 1000 ms apart. The
+ *  takeback tests need a real game, not a hand-built state, because an undo is
+ *  defined against the plies a game actually played. */
+function playLine(st, line, startMs) {
+  let at = startMs ?? 0;
+  for (const [from, to] of line) {
+    const seat = st.st.turn === "white" ? 0 : 1;
+    at += 1000;
+    run(st, seat, { type: "move", from, to }, at);
+  }
+  return at;
+}
+
+/** Offer, from the seat named, and return the offer's own row. */
+function offer(st, seat, kind, arg, at) {
+  return run(st, seat, { type: "propose", kind, ...(arg === undefined ? {} : { arg }) }, at)[0].payload;
+}
+
+test("an accepted takeback writes one game.undone row holding the position it erased", () => {
+  // F5's decision, stated in the spec because it is the one that makes the log
+  // honest: the log GROWS. A takeback is a checkpoint row, not an edit, so the row
+  // has to carry everything a re-fold needs to land on the same board - board,
+  // turn, castling rights, the ep square, both counters, and the repetition map -
+  // in exactly the shape `init`'s position override takes. The fixture is a pasted
+  // position whose every field a plain "restore the board" fold would lose: castling
+  // rights that two rook moves then erase, an ep target that the first move clears,
+  // and counters that are 17 and 44 rather than 0 and 1.
+  const st = m.init({
+    ...START_CONFIG,
+    start: "r3k2r/8/8/3p4/8/8/8/R3K2R w KQkq d6 17 44",
+  });
+  assert.equal(st.st.castling, "KQkq");
+  const plies = playLine(st, [["a1", "a2"], ["a8", "a7"]], 0);
+  assert.equal(plies, 2000);
+  assert.equal(st.ply, 2);
+  // The plies the undo must undo, as the rows recorded them: each rook leaving its
+  // home square took its side's queenside right, and the ep target died with the
+  // first non-double-push.
+  assert.equal(st.st.castling, "Kk", "a1a2 took white's Q right and a8a7 took black's q right");
+  assert.equal(st.st.epTarget, null, "the ep target is gone");
+  assert.equal(st.st.halfmove, 19, "17 + 2 quiet moves");
+  assert.equal(st.st.fullmove, 45, "and the move number rolled after black's reply");
+  const before = Object.entries(st.pos);
+  assert.equal(before.length, 3, "start, after ply 1, after ply 2");
+
+  const opened = offer(st, 1, "takeback", { plies: 2 }, 3000);
+  assert.equal(opened.kind, "takeback");
+  assert.match(opened.proposalId, /^[0-9a-z]{7}$/);
+  assert.deepEqual(opened.arg, { plies: 2 }, "the offer carries the ply count, so the answerer consents to a number");
+  assert.deepEqual(m.view(st, "watcher", null).proposals[0].arg, { plies: 2 }, "and the projection echoes it");
+
+  const events = run(st, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, 3500);
+  assert.deepEqual(events.map((e) => e.type), ["proposal.resolved", "game.undone"], "one row, on the game stream");
+  const p = events[1].payload;
+  assert.deepEqual(Object.keys(p).sort(), ["bySeat", "clockAtMs", "clocks", "ply", "pos", "restored", "taken"],
+    "the payload is the spec's field list, no more (the position rides in `restored`, not in a second `board`)");
+  assert.equal(p.taken, 2);
+  assert.equal(p.ply, 0, "the ply counter after the undo, not the number undone");
+  assert.equal(p.bySeat, 0, "the answerer owns the row, like every accepted offer");
+  assert.equal(p.restored.turn, "white");
+  assert.equal(p.restored.castling, "KQkq", "both sides' rights are back, which no board-only restore could say");
+  assert.equal(p.restored.epTarget, "d6", "and so is the ep square");
+  assert.equal(p.restored.halfmove, 17);
+  assert.equal(p.restored.fullmove, 44);
+  assert.equal(p.restored.board.a1, "rook-white");
+  assert.equal(p.restored.board.a8, "rook-black");
+  assert.equal(p.restored.board.e2, "blank", "and the square a1 vacated is blank again");
+  assert.deepEqual(Object.keys(p.restored).sort(), ["board", "castling", "epTarget", "fullmove", "halfmove", "turn"],
+    "restored is exactly init's position-override shape");
+
+  // The live state agrees with the row, and the fold agrees with both: the row is a
+  // checkpoint, so a reloaded table lands on the same position off the same numbers.
+  assert.equal(st.st.castling, p.restored.castling);
+  assert.equal(st.st.epTarget, p.restored.epTarget);
+  assert.equal(st.st.halfmove, 17);
+  assert.equal(st.st.fullmove, 44);
+  assert.equal(st.ply, 0);
+  assert.equal(st.lastMove, null, "the undone plies leave no last move for a client to paint");
+  assert.equal(m.result(st), null, "and no result");
+  let folded = m.init({
+    ...START_CONFIG,
+    start: "r3k2r/8/8/3p4/8/8/8/R3K2R w KQkq d6 17 44",
+  });
+  for (const e of asStored(events)) folded = m.fold(folded, e);
+  assert.deepEqual(m.view(folded, "watcher", null).board, m.view(st, "watcher", null).board, "the fold lands on the restored board");
+  assert.equal(folded.st.castling, "KQkq");
+  assert.equal(folded.st.epTarget, "d6");
+  assert.equal(folded.ply, 0);
+
+  // The row is also a start position: `init` reads `restored` with no edit and gets
+  // the same board back, which is what makes a recording of a game with a takeback
+  // re-openable from its own rows.
+  const replay = m.init({ ...START_CONFIG, position: JSON.parse(JSON.stringify(p.restored)) });
+  assert.deepEqual(m.view(replay, "watcher", null).board, m.view(st, "watcher", null).board, "restored feeds init verbatim");
+  assert.equal(replay.st.castling, "KQkq");
+  assert.equal(replay.st.fullmove, 44);
+});
+
+test("a takeback steps the repetition map back by exactly the plies it erased", () => {
+  // The reason `pos` rides the row at all (the spec's "repetition coupling"): after
+  // undoing two plies the restored position's count must be the count it had BEFORE
+  // those plies, or the restored board reads as "seen twice" and the next move into
+  // it awards a draw the shuffle never earned. Decrement-per-erased-ply, and a key
+  // at zero is deleted rather than left saying "seen zero times".
+  const st = m.init({
+    ...START_CONFIG,
+    start: "r3k2r/8/8/3p4/8/8/8/R3K2R w KQkq d6 17 44",
+  });
+  playLine(st, [["a1", "a2"], ["a8", "a7"]], 0);
+  const erased = [st.pos, null];
+  const opened = offer(st, 1, "takeback", { plies: 2 }, 3000);
+  const p = run(st, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, 3500)[1].payload;
+  const sum = (pos) => Object.values(pos).reduce((a, n) => a + n, 0);
+  assert.equal(sum(erased[0]), 3, "three occurrences were counted");
+  assert.equal(sum(p.pos), 1, "two were stepped back");
+  assert.equal(sum(st.pos), 1, "and the state holds the map the row names");
+  // The map shrinks to the one position that is still standing, at its pre-takeback
+  // count of 1; the two positions that only existed inside the erased window are
+  // GONE, not zero-valued.
+  assert.deepEqual(Object.entries(p.pos), [[rules.positionString(st.st), 1]]);
+  assert.ok(!Object.values(p.pos).includes(0), "a key at zero is deleted, not left behind");
+});
+
+test("a takeback refunds no clock, and moves the accrual base to its own instant", () => {
+  // The spec calls this a fairness rule worth stating because a player will argue
+  // about it: undoing a blunder and getting the thinking time back is buying a
+  // second try with somebody else's patience (and F6's `extend` is the consensual
+  // way to ask for it). So the row's `clocks` are the values the state ALREADY had
+  // and `clockAtMs` is the takeback's instant. The fixture is the case that goes
+  // wrong if either half is: black thinks 6500 ms over a blunder, the undo hands
+  // play back to white, and the next tick must charge white from the takeback, not
+  // black a second time for a move that no longer exists.
+  const st = m.init({ ...START_CONFIG, clock: { wMs: 30000, bMs: 20000 } });
+  const move = run(st, 0, { type: "move", from: "e2", to: "e4" }, 1000);
+  assert.deepEqual(move[0].payload.clocks, { w: 30000, b: 20000 }, "1.e4 landed at its own instant, so nothing had run yet");
+  assert.equal(st.clockAtMs, 1000, "and the accrual base is the move's instant");
+  const ticked = m.tick(st, 6500, null);
+  assert.deepEqual(ticked.map((e) => [e.type, e.payload.clocks, e.payload.at]),
+    [["clock.tick", { w: 30000, b: 14500 }, 6500]], "black is charged the 5500 ms it thought");
+
+  const openRows = run(st, 1, { type: "propose", kind: "takeback", arg: { plies: 1 } }, 7000);
+  const undoRows = run(st, 0, { type: "respond", proposalId: openRows[0].payload.proposalId, accept: true }, 7500);
+  const undone = undoRows[1].payload;
+  // The row carries the clocks `accruedClocks` says are true at the takeback's own
+  // instant - charged for what ran since the last row, and NOT refunded: black's
+  // erased ply keeps the time it spent, and the further 1000 ms of thought after
+  // the last tick row is charged too (14500 - 1000 = 13500).
+  assert.deepEqual(undone.clocks, { w: 30000, b: 13500 }, "no time back to the chair whose blunder was erased");
+  assert.equal(undone.clockAtMs, 7500, "and accrual restarts from the takeback's instant");
+  assert.deepEqual(st.st.clocks, { w: 30000, b: 13500 }, "the live state agrees with the row");
+  assert.equal(st.st.turn, "white", "white has the move back");
+
+  // The double-charge case, measured: the next tick charges the NEW mover (white)
+  // for the 1000 ms since the takeback and leaves black's bank alone.
+  const after = m.tick(st, 8500, null);
+  assert.deepEqual(after.map((e) => [e.type, e.payload.clocks, e.payload.at]),
+    [["clock.tick", { w: 29000, b: 13500 }, 8500]]);
+
+  // A fold of the same rows lands on the same state, which is what makes the
+  // checkpoint claim true for a reloaded table and not only for the live one.
+  let folded = m.init({ ...START_CONFIG, clock: { wMs: 30000, bMs: 20000 } });
+  for (const e of asStored([...move, ...ticked, ...openRows, ...undoRows, ...after])) folded = m.fold(folded, e);
+  assert.deepEqual([folded.st.clocks, folded.clockAtMs, folded.ply, folded.st.turn],
+    [st.st.clocks, st.clockAtMs, st.ply, st.st.turn],
+    "the fold of the live table's own rows IS the live table");
+});
+
+test("a takeback hands the deadline to the new mover at the same instant", () => {
+  // F5 meets F6 here, and the code states the rule: an undo changes WHOSE move it
+  // is, not WHEN that move is due. So `dueAtMs` is not stepped back and not pushed,
+  // and the chair that gets the move back inherits a deadline that may already be
+  // closer than its own budget - which is the honest consequence of correspondence
+  // pace, and the reason the deadline cannot be a per-seat thing.
+  const st = m.init({ ...START_CONFIG, clock: { perMoveMs: 9000 } });
+  playLine(st, [["e2", "e4"]], 100);
+  assert.deepEqual([st.dueAtMs, st.st.turn], [10100, "black"], "1.e4 at 100 put black's due instant at 10100");
+  const opened = offer(st, 1, "takeback", { plies: 1 }, 2100);
+  run(st, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, 2100);
+  assert.deepEqual([st.dueAtMs, st.st.turn], [10100, "white"], "the deadline did not move; white now owns it");
+  assert.equal(st.perMove, 9000, "and the budget the view publishes is still one budget");
+  assert.equal(m.tick(st, 10099, null).length, 0, "one ms early nobody has flagged");
+  const ended = m.tick(st, 10100, null);
+  assert.deepEqual(ended.map((e) => [e.type, e.payload.reason, e.payload.flagged, e.payload.winnerSeat]),
+    [["game.ended", "timeout", "white", 1]], "white flagged on the inherited instant and black wins");
+  assert.deepEqual(m.result(st), { reason: "timeout", winnerSeat: 1, detail: { flagged: "white" } });
+});
+
+test("an eight-ply takeback lands on the position the same eight plies played to", () => {
+  // The checkpoint claim at its deepest: TAKEBACK_MAX_PLIES (8) against a game of
+  // twice that, which is also the case the truncated undo history exists for
+  // (`PAST_HISTORY_LIMIT` is 2 * TAKEBACK_MAX_PLIES, so a 16-ply game keeps exactly
+  // the window an 8-ply undo needs). The comparison is the one that matters: the
+  // restored position must be indistinguishable from a game that only ever played
+  // the surviving plies, counters and repetition map included.
+  const SHUFFLE = [
+    ["g1", "f3"], ["b8", "c6"], ["f3", "g1"], ["c6", "b8"],
+    ["h2", "h3"], ["a7", "a6"], ["h3", "h4"], ["a6", "a5"],
+    ["g1", "f3"], ["b8", "c6"], ["f3", "g1"], ["c6", "b8"],
+    ["h4", "h5"], ["a5", "a4"], ["g1", "f3"], ["b8", "c6"],
+  ];
+  const long = m.init({ ...START_CONFIG });
+  const at = playLine(long, SHUFFLE, 0);
+  assert.equal(long.ply, 16);
+  assert.equal(m.result(long), null, "a knight shuffle does not end itself");
+  assert.equal(long.past.length, 16, "the undo window is full, not truncated");
+  // 8 is TAKEBACK_MAX_PLIES (`src/chess/module.ts`): the ceiling the refusal test
+  // asserts against, and half of PAST_HISTORY_LIMIT, which is the undo window.
+  const opened = offer(long, 1, "takeback", { plies: 8 }, at + 1000);
+  assert.deepEqual(opened.arg, { plies: 8 }, "the deepest takeback the module allows");
+  const undone = run(long, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, at + 2000)[1].payload;
+  assert.deepEqual([undone.taken, undone.ply], [8, 8]);
+
+  const parallel = m.init({ ...START_CONFIG });
+  playLine(parallel, SHUFFLE.slice(0, 8), 0);
+  assert.equal(parallel.ply, 8);
+  assert.deepEqual(m.view(long, "watcher", null).board, m.view(parallel, "watcher", null).board,
+    "eight plies back is the board the eight-ply game stands on");
+  assert.equal(long.st.castling, parallel.st.castling, "both sides still have both rights");
+  assert.deepEqual([long.st.turn, long.st.halfmove, long.st.fullmove], [parallel.st.turn, parallel.st.halfmove, parallel.st.fullmove],
+    "turn and both counters match the parallel game");
+  assert.deepEqual(undone.pos, parallel.pos, "and so does the repetition map, count for count");
+  assert.deepEqual(undone.restored.halfmove, parallel.st.halfmove, "the row's own counters say the same");
+});
+
+test("a takeback of 2 then a different move reaches a position the game had never seen", () => {
+  // The spec's own proof line, and the one that shows an undo is not a no-op: after
+  // undoing 1.e4 e5 2.Nf3 Nc6 and playing something else instead, the new position
+  // is a key the pre-takeback game never held, while the two erased positions have
+  // left the map. A fold that left the counts alone would pass the board test and
+  // fail this one, because the counts here are what a draw is later scored from.
+  const st = m.init({ ...START_CONFIG });
+  const at = playLine(st, [["e2", "e4"], ["e7", "e5"], ["g1", "f3"], ["b8", "c6"]], 0);
+  const before = Object.keys(st.pos);
+  assert.equal(before.length, 5, "start plus four plies");
+  const opened = offer(st, 1, "takeback", { plies: 2 }, at + 1000);
+  const undone = run(st, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, at + 2000)[1].payload;
+  assert.deepEqual(undone.pos, st.pos, "the state holds the map the row wrote");
+  assert.equal(Object.keys(undone.pos).length, 3, "the two erased positions are out of it");
+  for (const key of before.slice(3)) assert.ok(!(key in undone.pos), `the erased position ${key} is gone, not zeroed`);
+
+  playLine(st, [["d2", "d4"]], at + 2000);
+  const fresh = Object.keys(st.pos).filter((k) => !before.includes(k));
+  assert.equal(fresh.length, 1, "the different move reached exactly one position the pre-takeback game never held");
+  assert.equal(fresh[0], rules.positionString(st.st), "and it is the position the state is in");
+  assert.equal(st.pos[fresh[0]], 1, "counted once, which is the only honest count for a first visit");
+});
+
+test("either chair may offer a takeback, and only the other chair may answer it", () => {
+  // A takeback is a request, not a rewind button: the chair whose move is being
+  // erased does not get to erase it alone, and the chair that erases it does not get
+  // to answer its own request. Black offering to undo the pair it is unhappy with
+  // (which is the ordinary case: "my opponent's last move ruined my position, and
+  // mine too") is as proposable as the reverse.
+  const twoPly = () => {
+    const st = m.init({ ...START_CONFIG });
+    playLine(st, [["e2", "e4"], ["e7", "e5"]], 0);
+    return st;
+  };
+  const st = twoPly();
+  const opened = offer(st, 1, "takeback", { plies: 2 }, 3000);
+  assert.deepEqual([opened.kind, opened.bySeat], ["takeback", 1], "the black chair offered");
+  const undone = run(st, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, 3500);
+  assert.deepEqual(undone.map((e) => e.type), ["proposal.resolved", "game.undone"]);
+  assert.deepEqual([undone[0].payload.bySeat, undone[1].payload.bySeat], [0, 0], "the answerer owns both rows");
+  assert.equal(st.ply, 0, "and 2 plies of a 2-ply game is an empty board again");
+  assert.deepEqual(m.view(st, "watcher", null).legalTargets.length, 20, "the start position's twenty dots");
+  refuse(st, 1, { type: "respond", proposalId: opened.proposalId, accept: true }, "bad_command", 3600);
+
+  // A declined takeback undid nothing.
+  const declined = twoPly();
+  const o2 = offer(declined, 0, "takeback", { plies: 1 }, 3000);
+  const rows = run(declined, 1, { type: "respond", proposalId: o2.proposalId, accept: false }, 3500);
+  assert.deepEqual(rows.map((e) => [e.type, e.payload.accept]), [["proposal.resolved", false]], "a decline writes one row");
+  assert.equal(declined.ply, 2, "and undid nothing");
+  assert.equal(declined.st.turn, "white", "the board is where it was: 1.e4 e5 leaves white to move");
+  refuse(declined, 1, { type: "respond", proposalId: o2.proposalId, accept: true }, "bad_command", 3600);
+});
+
+test("threefold does not re-fire after an undo", () => {
+  // The spec's repetition coupling, tested the way it has to be tested: undo two
+  // plies of a shuffle, then play the SAME two plies again. If the restored
+  // position kept the count it had at the moment of the undo, that replay would be
+  // its third occurrence and the server would award a draw out of a position the
+  // surviving game visited twice. The counts are the assertion; the draw that does
+  // not happen is the consequence.
+  const SHUFFLE = [["g1", "f3"], ["b8", "c6"], ["f3", "g1"], ["c6", "b8"]];
+  const st = m.init({ ...START_CONFIG });
+  const at = playLine(st, SHUFFLE.concat([SHUFFLE[0], SHUFFLE[1]]), 0);
+  assert.equal(st.ply, 6);
+  assert.equal(m.result(st), null, "a two-fold shuffle is not a draw yet");
+  const keyOf = (n) => Object.entries(st.pos).filter(([, count]) => count === n).map(([k]) => k);
+  assert.equal(keyOf(3).length, 0, "nothing has been seen three times");
+  const opened = offer(st, 1, "takeback", { plies: 2 }, at + 1000);
+  const undone = run(st, 0, { type: "respond", proposalId: opened.proposalId, accept: true }, at + 2000)[1].payload;
+  assert.equal(st.ply, 4, "the two plies are out of the game");
+  // Measured: the restored position IS the start position, and the map had counted
+  // it TWICE before the erased plies (at ply 0 and again at ply 4), so it comes
+  // back at 2 - the erased plies (Nf3, Nc6) contributed keys of their own, not this
+  // one. A board-only restore could not have known either number, and guessing
+  // "counted once" here would have handed the replay below its third occurrence.
+  const restoredKey = rules.positionString(st.st);
+  assert.equal(undone.pos[restoredKey], 2, "the restored position keeps the count the map held when the undo happened");
+  assert.equal(undone.pos[restoredKey], st.pos[restoredKey], "and the state holds the row's map");
+
+  // Now the replay the rule exists to make safe.
+  playLine(st, [SHUFFLE[0], SHUFFLE[1]], at + 2000);
+  assert.equal(st.ply, 6);
+  assert.equal(m.result(st), null, "replaying the undone plies does NOT award the draw");
+  const replayed = rules.positionString(st.st);
+  assert.equal(st.pos[replayed], chess.CONSTANTS_FOR_TEST.REPETITIONS_TO_DRAW - 1,
+    "the position is on its second occurrence, one short of the pinned threefold count");
+  // And the rule is not a blanket "never again": the honest third occurrence, which
+  // needs one more pass of the shuffle, still ends the game.
+  playLine(st, [SHUFFLE[2], SHUFFLE[3]], at + 4000);
+  assert.equal(st.ply, 8);
+  const end = m.result(st);
+  assert.equal(end.reason, "threefold", "the third occurrence of the start position is a draw");
+  assert.equal(end.detail.count, chess.CONSTANTS_FOR_TEST.REPETITIONS_TO_DRAW);
+});
+
+test("the module refuses a takeback it cannot honour, by name", () => {
+  // 1..8 plies, with the ceiling named for the constant that owns it
+  // (TAKEBACK_MAX_PLIES = 8 in `src/chess/module.ts`, which is also what bounds the
+  // undo history the row reads). Each of these is a fresh 2-ply game, so the
+  // out-of-range sentences and the out-of-depth sentence are told apart.
+  const twoPly = () => {
+    const st = m.init({ ...START_CONFIG });
+    playLine(st, [["e2", "e4"], ["e7", "e5"]], 0);
+    return st;
+  };
+  const range = [
+    [{ plies: 0 }, "a takeback undoes 1 to 8 plies (got 0)"],
+    [{ plies: 9 }, "a takeback undoes 1 to 8 plies (got 9)"],
+    [{ plies: -1 }, "a takeback undoes 1 to 8 plies (got -1)"],
+    [{ plies: 1.5 }, "a takeback undoes 1 to 8 plies (got 1.5)"],
+    [{ plies: "x" }, 'a takeback undoes 1 to 8 plies (got "x")'],
+    [{ plies: Number.NaN }, "a takeback undoes 1 to 8 plies (got NaN)"],
+    [{ plies: 3 }, "that would undo 3 plies and only 2 have been played"],
+    [{ plies: 8 }, "that would undo 8 plies and only 2 have been played"],
+    // A string number is a refusal, not a coercion: `Number("2")` would accept it,
+    // and the door's own box sends numbers, so a body that spells the count as text
+    // is somebody's mistake the server should name rather than guess at.
+    [{ plies: "2" }, 'a takeback undoes 1 to 8 plies (got "2")'],
+  ];
+  for (const [arg, want] of range) {
+    assert.equal(refuse(twoPly(), 0, { type: "propose", kind: "takeback", arg }, "bad_command", 3000).message, want,
+      JSON.stringify(arg));
+  }
+  // A missing, empty, null-plied or wrong-fielded arg is the DEFAULT (2 plies), not
+  // a refusal: the kind says what to undo, the number only says how deep, and the
+  // client's button does not send one.
+  for (const arg of [undefined, {}, { plies: null }, { days: 1 }]) {
+    const st = twoPly();
+    const opened = arg === undefined ? run(st, 0, { type: "propose", kind: "takeback" }, 3000)[0].payload : offer(st, 0, "takeback", arg, 3000);
+    assert.deepEqual(opened.arg, { plies: 2 }, `${JSON.stringify(arg)} means the default depth`);
+  }
+  // An unended game has nothing to undo, and an unclaimed chair cannot offer.
+  const fresh = m.init({ ...START_CONFIG });
+  assert.equal(refuse(fresh, 0, { type: "propose", kind: "takeback", arg: { plies: 2 } }, "bad_command", 1000).message,
+    "the game has not started, so there is nothing to take back");
+  refuse(fresh, null, { type: "propose", kind: "takeback", arg: { plies: 1 } }, "not_your_seat", 1000);
+  // An ended game is a row, not a state to rewind: the gate is the protocol's own
+  // `game_over`, and it answers for every command alike.
+  const over = m.init({ ...START_CONFIG, start: "6k1/5ppp/8/8/8/8/8/R6K w - - 0 1" });
+  run(over, 0, { type: "move", from: "a1", to: "a8" }, 500);
+  for (const cmd of [
+    { type: "propose", kind: "takeback", arg: { plies: 1 } },
+    { type: "propose", kind: "draw" },
+    { type: "move", from: "h1", to: "h2" },
+  ]) {
+    refuse(over, 0, cmd, "game_over", 1000);
+  }
+  assert.match(refuse(over, 0, { type: "propose", kind: "takeback", arg: { plies: 1 } }, "game_over", 1000).message,
+    /this game is over \(mate\)/);
+});
+
+test("an open takeback is superseded by a move and lapses on tick", () => {
+  // The spec says "exactly as a draw offer is" - so this proves the two halves that
+  // matter: a move closes it WITH A REASON on the stream (a client must be able to
+  // render why its Decline button vanished), and time closes it even on a table with
+  // no clock to tick, which is the case `tick` used to return early on.
+  const line = [["e2", "e4"], ["e7", "e5"]];
+  const st = m.init({ ...START_CONFIG });
+  const at = playLine(st, line, 0);
+  const opened = offer(st, 1, "takeback", { plies: 1 }, at + 1000);
+  const rows = run(st, 0, { type: "move", from: "g1", to: "f3" }, at + 2000);
+  assert.deepEqual(rows.map((e) => [e.type, e.payload.reason ?? null]), [["game.move", null], ["proposal.resolved", "superseded by a move"]]);
+  assert.deepEqual(st.proposals, []);
+  refuse(st, 1, { type: "respond", proposalId: opened.proposalId, accept: true }, "bad_command", at + 2100);
+
+  const ttl = m.init({ ...START_CONFIG, clock: { perMoveMs: 120000 } });
+  const at2 = playLine(ttl, line, 0);
+  const open2 = offer(ttl, 1, "takeback", { plies: 1 }, at2 + 1000);
+  assert.deepEqual(m.view(ttl, "watcher", null).proposals.map((p) => [p.kind, p.openedAt, p.lapsesAt]),
+    [["takeback", at2 + 1000, at2 + 1000 + chess.CONSTANTS_FOR_TEST.PROPOSAL_TTL_MS]],
+    "the projection advertises the lapse the module will actually enforce");
+  assert.equal(m.tick(ttl, at2 + 1000 + chess.CONSTANTS_FOR_TEST.PROPOSAL_TTL_MS - 1, null).length, 0, "one ms early, it is open");
+  const lapsed = m.tick(ttl, at2 + 1000 + chess.CONSTANTS_FOR_TEST.PROPOSAL_TTL_MS, null);
+  assert.deepEqual(lapsed.map((e) => [e.type, e.payload.reason, e.payload.accept]), [["proposal.resolved", "expired", false]]);
+  assert.deepEqual(ttl.proposals, []);
+  assert.equal(ttl.ply, 2, "a lapsed takeback undid nothing");
+  refuse(ttl, 0, { type: "respond", proposalId: open2.proposalId, accept: true }, "bad_command", at2 + 1001 + chess.CONSTANTS_FOR_TEST.PROPOSAL_TTL_MS);
+});
+
+// ------------------------------------------------- F5 x F4: an undo in the text file
+
+/** Rows 1..n in the shape `exportFile` is handed: the stored payload plus the seq, ts and actor a
+ *  committed row carries. Steps are [instant, actor, events], in the order they were committed. */
+function exportRows(steps) {
+  const rows = [];
+  let seq = 0;
+  for (const [at, actor, events] of steps) {
+    for (const e of asStored(events)) rows.push({ seq: ++seq, ts: at, actor, type: e.type, payload: e.payload });
+  }
+  return rows;
+}
+
+/** The table facts `exportFile` is handed beside the rows. */
+function exportCtx(events, extra) {
+  const o = extra || {};
+  return {
+    events,
+    gameNo: 1,
+    tableId: "EXPORT01",
+    tableName: "Export",
+    variant: o.variant ?? "standard",
+    start: o.start ?? null,
+    clock: o.clock ?? null,
+    whiteName: "Matt",
+    blackName: "Dana",
+    site: "http://127.0.0.1/w/EXPORT01",
+  };
+}
+
+/** The move text alone: the one line the renderer puts after the parenthetical that follows the
+ *  headers (a game with no moves has the result token there instead, which this returns too). */
+function moveTextOf(file) {
+  const body = file.text.split("\n");
+  return body[body.indexOf("") + 2];
+}
+
+test("the text file renders an undo as a comment at the position it restored, with the undone plies gone", () => {
+  // F5xF4, the split docs/feature-specs.md asks to be recorded: the JSON export is the history and
+  // this file is the outcome. A PGN reader REPLAYS the move text, so a file that still named the
+  // three plies a 2-ply undo erased would replay to a board this server no longer holds - and the
+  // comment has to stay, because otherwise the file is indistinguishable from a game that only ever
+  // played one ply.
+  const st = m.init({ ...START_CONFIG, clock: { wMs: 120000, bMs: 120000 } });
+  const opened = [];
+  const steps = [
+    [1000, "seat0", run(st, 0, { type: "move", from: "e2", to: "e4" }, 1000)],
+    [2000, "seat1", run(st, 1, { type: "move", from: "e7", to: "e5" }, 2000)],
+    [3000, "seat0", run(st, 0, { type: "move", from: "g2", to: "g4" }, 3000)],
+  ];
+  const offer = run(st, 1, { type: "propose", kind: "takeback", arg: { plies: 2 } }, 4000);
+  steps.push([4000, "seat1", offer]);
+  steps.push([4500, "seat0", run(st, 0, { type: "respond", proposalId: offer[0].payload.proposalId, accept: true }, 4500)]);
+  const rows = exportRows(steps);
+
+  const file = m.exportFile(exportCtx(rows, { clock: { wMs: 120000, bMs: 120000, perMoveMs: null } }));
+  assert.ok(!Array.isArray(file), JSON.stringify(file));
+  assert.equal(moveTextOf(file), "1.e2e4 {takeback: 2 plies taken back}",
+    "the undone plies leave the move text, and the comment sits with the ply that survived");
+  assert.equal(file.text.includes("e7e5"), false, "the ply the undo erased is not in the file");
+  const live = m.view(st, "watcher", null).board;
+  assert.equal(live.g2, "pawn-white", "which is the board the live state holds: the pawn is home");
+  assert.equal(live.g4, "blank");
+  assert.ok(file.text.includes('[Result "*"]'), "the game is still open after the undo");
+  assert.ok(file.text.includes('[TimeControl "120"]'), "and its pace is still the bank the table set");
+
+  // The other half of the split, in the same fixture: the JSON export of these very rows keeps every
+  // row, in order, including the two plies the file no longer names.
+  assert.deepEqual(rows.filter((r) => r.type === "game.move").map((r) => r.payload.san),
+    ["e2e4", "e7e5", "g2g4"], "the log keeps what the file drops");
+  assert.deepEqual(rows.map((r) => r.type),
+    ["game.move", "game.move", "game.move", "proposal.opened", "proposal.resolved", "game.undone"],
+    "and nothing was rewritten or removed to make the file");
+});
+
+test("two undos in one game each land where their checkpoint put the game, and an undo to ply 0 stands alone", () => {
+  // The degenerate cases the easy renderer gets wrong: two undos anchored at different plies, and an
+  // undo back to the start position, where no move pair exists to hang a comment on - a comment at
+  // the head of a fresh line has to stand as its own token, not become `0.{...}`.
+  const st = m.init({ ...START_CONFIG });
+  const steps = [
+    [1000, "seat0", run(st, 0, { type: "move", from: "e2", to: "e4" }, 1000)],
+    [2000, "seat1", run(st, 1, { type: "move", from: "e7", to: "e5" }, 2000)],
+    [3000, "seat0", run(st, 0, { type: "move", from: "g2", to: "g4" }, 3000)],
+    [4000, "seat1", run(st, 1, { type: "move", from: "g8", to: "f6" }, 4000)],
+  ];
+  const o1 = run(st, 0, { type: "propose", kind: "takeback", arg: { plies: 2 } }, 5000);
+  steps.push([5000, "seat0", o1]);
+  steps.push([5100, "seat1", run(st, 1, { type: "respond", proposalId: o1[0].payload.proposalId, accept: true }, 5100)]);
+  assert.equal(st.ply, 2, "the first undo leaves 1.e4 e5 standing");
+  steps.push([6000, "seat0", run(st, 0, { type: "move", from: "d2", to: "d4" }, 6000)]);
+  steps.push([7000, "seat1", run(st, 1, { type: "move", from: "d7", to: "d5" }, 7000)]);
+  const o2 = run(st, 1, { type: "propose", kind: "takeback", arg: { plies: 3 } }, 8000);
+  steps.push([8000, "seat1", o2]);
+  steps.push([8100, "seat0", run(st, 0, { type: "respond", proposalId: o2[0].payload.proposalId, accept: true }, 8100)]);
+  const rows = exportRows(steps);
+
+  const mid = m.exportFile(exportCtx(rows.slice(0, 7)));
+  assert.ok(!Array.isArray(mid));
+  assert.equal(moveTextOf(mid), "1.e2e4 e7e5 {takeback: 2 plies taken back}",
+    "one undo leaves the pair it did not erase, with the comment inside that pair, where PGN puts a comment");
+
+  const both = m.exportFile(exportCtx(rows));
+  assert.ok(!Array.isArray(both));
+  assert.equal(moveTextOf(both), "1.e2e4 {takeback: 2 plies taken back} {takeback: 3 plies taken back}",
+    "the 3-ply undo wound back past the pair the 2-ply undo had left standing, and the comments keep the order the undos happened in - no comment renumbers a line and none becomes 0.{...}");
+  assert.equal(both.text.includes("d2d4"), false, "the 3-ply undo erased the d-pair the file had gained");
+  const liveD = m.view(st, "watcher", null).board;
+  assert.equal(liveD.d2, "pawn-white", "and the live board agrees with the file");
+  assert.equal(liveD.d4, "blank");
+
+  const bare = m.init({ ...START_CONFIG });
+  const bareMove = run(bare, 0, { type: "move", from: "e2", to: "e4" }, 1000);
+  const o3 = run(bare, 1, { type: "propose", kind: "takeback", arg: { plies: 1 } }, 2000);
+  const bareAnswer = run(bare, 0, { type: "respond", proposalId: o3[0].payload.proposalId, accept: true }, 2100);
+  const zeroed = m.exportFile(exportCtx(exportRows([
+    [1000, "seat0", bareMove],
+    [2000, "seat1", o3],
+    [2100, "seat0", bareAnswer],
+  ])));
+  assert.ok(!Array.isArray(zeroed));
+  assert.equal(moveTextOf(zeroed), "{takeback: 1 plies taken back}",
+    "a game wound back to its start position names no moves in the file, only the record that it was wound back");
+  assert.equal(bare.ply, 0);
+});
+
+// --------------------------------------------------------------------- F6 pace
+
+test("a per-move deadline is a pace of its own: it accrues nothing and flags at its instant", () => {
+  // The correspondence table ("move within 30 s, no total") has no bank, so there is
+  // nothing to accrue and no `clock.tick` worth writing: a deadline-only table says
+  // NOTHING until its deadline arrives, and then ends the game in one row. The
+  // silence matters as much as the flag - a `clock.tick` on a table with no bank
+  // would be stating "the clocks are THESE" about clocks that do not exist - and
+  // `clockAtMs` must not move either, because no time was charged to anybody and a
+  // fold has to land on the same instant for the same reason.
+  const st = m.init({ ...START_CONFIG, clock: { perMoveMs: 5000 } });
+  assert.deepEqual([st.perMove, st.dueAtMs, st.st.clocks], [5000, 5000, null],
+    "the first deadline is one budget from the instant the game started, and there is no bank");
+  assert.deepEqual([1000, 2000, 3000, 4999].map((at) => [at, m.tick(st, at, null).length]),
+    [[1000, 0], [2000, 0], [3000, 0], [4999, 0]],
+    "four seconds of ticks write nothing, which is also the one-event-per-second rule");
+  assert.equal(st.clockAtMs, 0, "and the accrual base is untouched, because nothing was accrued");
+  const ended = m.tick(st, 5000, null);
+  assert.deepEqual(ended.map((e) => [e.type, e.payload.reason, e.payload.flagged, e.payload.winnerSeat, e.payload.ply]),
+    [["game.ended", "timeout", "white", 1, 0]],
+    "the side to move flags, the other chair wins, and no new reason or event type appears");
+  assert.deepEqual(m.result(st), { reason: "timeout", winnerSeat: 1, detail: { flagged: "white" } });
+  assert.equal(m.view(st, "watcher", null).status, "white flags on time");
+  assert.equal(m.tick(st, 9000, null).length, 0, "an ended game ticks no more, deadline or not");
+
+  // The other chair on the same kind of table: after white's move it is BLACK that
+  // owns the deadline, so the flag follows the mover rather than the colour.
+  const two = m.init({ ...START_CONFIG, clock: { perMoveMs: 5000 } });
+  run(two, 0, { type: "move", from: "e2", to: "e4" }, 1100);
+  assert.deepEqual([two.dueAtMs, two.st.turn], [6100, "black"], "1.e4 at 1100 made 6100 black's due instant");
+  assert.equal(m.tick(two, 6099, null).length, 0, "and nothing is said one ms before it");
+  assert.deepEqual(m.tick(two, 6100, null).map((e) => [e.type, e.payload.flagged, e.payload.winnerSeat]),
+    [["game.ended", "black", 0]]);
+  assert.deepEqual(m.result(two), { reason: "timeout", winnerSeat: 0, detail: { flagged: "black" } });
+  assert.equal(m.view(two, "player", 1).status, "black flags on time");
+});
+
+test("a move rewrites the deadline to its own instant plus one budget, and the spare is lost", () => {
+  // The no-rollover rule, measured twice in a row because a single measurement could
+  // still be an off-by-one: `at + perMove`, not `dueAtMs + perMove`. A correspondence
+  // player who moved in 100 ms does not bank the 4900 left; the next budget is a
+  // whole budget from the instant their move landed. `dueAtMs + perMove` would make a
+  // fast player unbeatable on the clock, and `src/chess/module.ts` names this as the
+  // rule, so the value AND the lost spare are asserted at named instants.
+  const st = m.init({ ...START_CONFIG, clock: { perMoveMs: 5000 } });
+  assert.equal(st.dueAtMs, 5000, "init: due at 0 + 5000");
+  run(st, 0, { type: "move", from: "e2", to: "e4" }, 1100);
+  assert.equal(st.dueAtMs, 6100, "a move at 1100: due at 1100 + 5000, not 5000 + 5000");
+  run(st, 1, { type: "move", from: "e7", to: "e5" }, 3100);
+  assert.equal(st.dueAtMs, 8100, "a move at 3100 with 3000 ms of its budget spare: due at 8100, the spare is gone");
+  run(st, 0, { type: "move", from: "g1", to: "f3" }, 3200);
+  assert.equal(st.dueAtMs, 8200, "and a move made 100 ms into a fresh budget does not stack the other 4900");
+  assert.equal(st.perMove, 5000, "the budget itself never changes under a move");
+  // A bank plus a deadline is the third mode the spec's table names, and it is the
+  // one a fold could get wrong: both counters run, and the one that expires first
+  // decides who flagged.
+  const bankFirst = m.init({ ...START_CONFIG, clock: { wMs: 3000, bMs: 3000, perMoveMs: 9000 } });
+  assert.deepEqual(m.tick(bankFirst, 3000, null).map((e) => [e.type, e.payload.reason ?? null, e.payload.flagged ?? e.payload.clocks]),
+    [["clock.tick", null, { w: 0, b: 3000 }], ["game.ended", "timeout", "white"]],
+    "a bank that runs out first flags, and the accrual row rides with it");
+  assert.deepEqual(m.result(bankFirst).detail, { flagged: "white" });
+  const deadlineFirst = m.init({ ...START_CONFIG, clock: { wMs: 9000, bMs: 9000, perMoveMs: 3000 } });
+  assert.deepEqual(m.tick(deadlineFirst, 3000, null).map((e) => [e.type, e.payload.reason ?? null, e.payload.flagged ?? null]),
+    [["clock.tick", null, null], ["game.ended", "timeout", "white"]],
+    "a deadline that arrives first flags, with 6000 ms still in the bank");
+  assert.deepEqual(m.result(deadlineFirst).detail, { flagged: "white" });
+});
+
+test("the deadline travels in the projection beside the budget it was measured from", () => {
+  // `moveMs` and `dueAtMs` are ABSENT on a table with no deadline, so a bank-only
+  // table's projection is the bytes it always was; and when a deadline exists the
+  // view publishes both numbers rather than letting a client compute `at + perMove`,
+  // because after an accepted `extend` only the server's own due instant is right.
+  const deadline = m.view(m.init({ ...START_CONFIG, clock: { perMoveMs: 7000 } }), "watcher", null);
+  assert.deepEqual([deadline.clocks, deadline.moveMs, deadline.dueAtMs], [null, 7000, 7000]);
+  const both = m.view(m.init({ ...START_CONFIG, clock: { wMs: 4000, bMs: 5000, perMoveMs: 7000 } }), "player", 0);
+  assert.deepEqual([both.clocks, both.moveMs, both.dueAtMs], [{ w: 4000, b: 5000 }, 7000, 7000],
+    "a bank and a deadline travel together, in the same projection");
+  for (const cfg of [{ wMs: 4000, bMs: 5000 }, null]) {
+    const v = m.view(m.init({ ...START_CONFIG, ...(cfg ? { clock: cfg } : {}) }), "watcher", null);
+    assert.equal("moveMs" in v, false, `no moveMs key when the table set no deadline (${JSON.stringify(cfg)})`);
+    assert.equal("dueAtMs" in v, false, "and no dueAtMs key either");
+  }
+});
+
+test("an accepted extend grants both chairs the same number of ms, and writes it as a clock row", () => {
+  // F6's consensual half, and the row it must write: an accepted pace offer is the
+  // one accepted offer that changes the game without ending it, and it writes itself
+  // as a `clock.tick` - the same row type an ordinary second-tick writes, because it
+  // makes the same statement ("the clocks are THESE, true at THIS instant") with one
+  // extra key. Both chairs are extended by the same amount: a pace offer that gave
+  // the offerer more than the answerer would be a penalty for saying yes, and the
+  // spec's rule is that an extension past the deadline only extends the bank.
+  const st = m.init({ ...START_CONFIG, clock: { wMs: 30000, bMs: 20000 } });
+  const opened = offer(st, 0, "extend", { ms: 10000 }, 1000);
+  assert.deepEqual([opened.kind, opened.arg], ["extend", { ms: 10000 }], "the offer names its amount, so the answerer consents to a number");
+  const rows = run(st, 1, { type: "respond", proposalId: opened.proposalId, accept: true }, 2000);
+  assert.deepEqual(rows.map((e) => e.type), ["proposal.resolved", "clock.tick"],
+    "a pace change writes the row the platform already has, not a new event type");
+  assert.deepEqual(rows[1].payload, { clocks: { w: 38000, b: 30000 }, at: 2000 },
+    "30000+10000 and 20000+10000: the same 10000 ms for both chairs, true at the answer's instant");
+  assert.equal("dueAtMs" in rows[1].payload, false, "a bank-only table's pace row names no deadline, so a fold leaves the deadline alone");
+  // A fold of the row is where the grant lands, and the extra key is what tells a
+  // fold to assign rather than to leave the deadline as the config set it.
+  let folded = m.init({ ...START_CONFIG, clock: { wMs: 30000, bMs: 20000 } });
+  for (const e of asStored(rows)) folded = m.fold(folded, e);
+  assert.deepEqual(folded.st.clocks, { w: 38000, b: 30000 }, "the fold assigns the granted banks, as it assigns any committed clock");
+  assert.equal(folded.clockAtMs, 2000, "and the accrual base moves to the grant's instant, so the next tick charges from it");
+
+  // A decline is one row and no clock row: refusing a pace offer must not change a
+  // clock, and must not even be answerable twice.
+  const declined = m.init({ ...START_CONFIG, clock: { wMs: 30000, bMs: 20000 } });
+  const o2 = offer(declined, 0, "extend", { ms: 10000 }, 1000);
+  assert.deepEqual(run(declined, 1, { type: "respond", proposalId: o2.proposalId, accept: false }, 2000).map((e) => [e.type, e.payload.accept]),
+    [["proposal.resolved", false]]);
+  assert.deepEqual(declined.st.clocks, { w: 30000, b: 20000 }, "a decline changed nothing");
+  refuse(declined, 1, { type: "respond", proposalId: o2.proposalId, accept: true }, "bad_command", 2100);
+  refuse(declined, 0, { type: "respond", proposalId: o2.proposalId, accept: true }, "bad_command", 2100);
+});
+
+test("extend and shorten move both chairs' banks, the deadline, or both, per the table's pace", () => {
+  // The three modes the spec's clock table names must each behave, because they are
+  // three different games people play. A bank table gets two bigger banks; a
+  // deadline-only table gets a later due instant with `clocks: null` (there is no
+  // bank to state); a table with both gets both, because a deadline nobody can be
+  // charged past their total is already the honest reading of "the clock".
+  const deadline = m.init({ ...START_CONFIG, clock: { perMoveMs: 10000 } });
+  const o1 = offer(deadline, 0, "extend", { ms: 30000 }, 1000);
+  const rows1 = run(deadline, 1, { type: "respond", proposalId: o1.proposalId, accept: true }, 2000);
+  assert.deepEqual(rows1[1].payload, { clocks: null, at: 2000, dueAtMs: 40000 },
+    "no bank to grant, so the row states the deadline it pushed: 10000 + 30000");
+  let folded = m.init({ ...START_CONFIG, clock: { perMoveMs: 10000 } });
+  for (const e of asStored(rows1)) folded = m.fold(folded, e);
+  assert.equal(folded.dueAtMs, 40000, "the fold assigns the deadline from the row's own key");
+  assert.deepEqual(folded.st.clocks, null, "and there is still no bank");
+  assert.equal(m.tick(folded, 12000, null).length, 0, "the extended table is not flagged at the old due instant");
+  assert.deepEqual(m.tick(folded, 40000, null).map((e) => [e.type, e.payload.flagged]), [["game.ended", "white"]],
+    "and it is flagged at the new one");
+
+  // A shorten takes the deadline IN, and refuses to take it past the instant it is
+  // offered at: the mover would own a budget that has already run out, which is a
+  // flag rather than a pace.
+  const short = m.init({ ...START_CONFIG, clock: { perMoveMs: 10000 } });
+  const o2 = offer(short, 0, "shorten", { ms: 4000 }, 1000);
+  assert.deepEqual(run(short, 1, { type: "respond", proposalId: o2.proposalId, accept: true }, 2000)[1].payload,
+    { clocks: null, at: 2000, dueAtMs: 6000 }, "10000 - 4000 of deadline, and still no bank");
+  const stranded = m.init({ ...START_CONFIG, clock: { perMoveMs: 3000 } });
+  assert.equal(refuse(stranded, 0, { type: "propose", kind: "shorten", arg: { ms: 4000 } }, "bad_command", 1000).message,
+    "that would leave white with -2 s", "a deadline cannot be shortened past the present instant");
+
+
+  // A bank table: a shorten takes the same number off BOTH banks, and refuses to
+  // strand either chair at or below zero - the sentence is the same one for a bank
+  // and for a deadline, because "40 s on the wrong side of zero" is one fact.
+  const bank = m.init({ ...START_CONFIG, clock: { wMs: 9000, bMs: 8000 } });
+  const o3 = offer(bank, 0, "shorten", { ms: 3000 }, 1000);
+  assert.deepEqual(run(bank, 1, { type: "respond", proposalId: o3.proposalId, accept: true }, 1000)[1].payload,
+    { clocks: { w: 5000, b: 5000 }, at: 1000 }, "9000-3000 and 8000-3000: both chairs give up the same 3000 ms");
+  const tight = m.init({ ...START_CONFIG, clock: { wMs: 5000, bMs: 5000 } });
+  assert.equal(refuse(tight, 0, { type: "propose", kind: "shorten", arg: { ms: 8000 } }, "bad_command", 0).message,
+    "that would leave white with -3 s", "more than a chair holds is refused, with the arithmetic shown");
+  const zero = m.init({ ...START_CONFIG, clock: { wMs: 5000, bMs: 5000 } });
+  assert.equal(refuse(zero, 0, { type: "propose", kind: "shorten", arg: { ms: 5000 } }, "bad_command", 0).message,
+    "that would leave white with 0 s", "and taking a chair to exactly zero is refused too: that is a flag, not a pace");
+});
+
+test("a pace offer refuses an amount the module could not apply, on any table", () => {
+  // The amount is validated when the offer is MADE, so an answerer is never asked to
+  // consent to something the module would refuse to apply, and the number in the row
+  // is the number that was checked. PACE_MS_MIN (1000) and PACE_MS_MAX (86400000, a
+  // day - the async-match ceiling the feature was cut from) are the pinned numbers;
+  // the sentence names them.
+  const range = [
+    [{ ms: 999 }, "ms must be between 1000 and 86400000"],
+    [{ ms: 0 }, "ms must be between 1000 and 86400000"],
+    [{ ms: -5 }, "ms must be between 1000 and 86400000"],
+    [{ ms: 1000.5 }, "ms must be between 1000 and 86400000"],
+    [{ ms: 86400001 }, "ms must be between 1000 and 86400000"],
+    [{ ms: "1000" }, "ms must be between 1000 and 86400000"],
+    [{ ms: Number.NaN }, "ms must be between 1000 and 86400000"],
+    [{ ms: Number.POSITIVE_INFINITY }, "ms must be between 1000 and 86400000"],
+    [{ ms: Number.NEGATIVE_INFINITY }, "ms must be between 1000 and 86400000"],
+    [{ ms: null }, "ms must be between 1000 and 86400000"],
+    [{}, "ms must be between 1000 and 86400000"],
+    [{ days: 1 }, "ms must be between 1000 and 86400000"],
+  ];
+  for (const [arg, want] of range) {
+    // A fresh state each time: a refused offer must not have opened anything, and a
+    // second offer of the same kind at the same instant is the id clash, not the
+    // amount, so the two refusals have to be told apart.
+    const st = m.init({ ...START_CONFIG, clock: { wMs: 100000000, bMs: 100000000 } });
+    assert.equal(refuse(st, 0, { type: "propose", kind: "extend", arg }, "bad_command", 1000).message, want, JSON.stringify(arg));
+    assert.deepEqual(st.proposals, [], `a refused amount opened nothing (${JSON.stringify(arg)})`);
+  }
+  // The two ends of the range are accepted, which is what makes the refusal above a
+  // range check rather than a blanket refusal of big numbers.
+  const floor = m.init({ ...START_CONFIG, clock: { wMs: 100000000, bMs: 100000000 } });
+  assert.deepEqual(offer(floor, 0, "extend", { ms: 1000 }, 1000).arg, { ms: 1000 }, "PACE_MS_MIN exactly");
+  const ceiling = m.init({ ...START_CONFIG, clock: { wMs: 100000000, bMs: 100000000 } });
+  assert.deepEqual(offer(ceiling, 0, "extend", { ms: 86400000 }, 1000).arg, { ms: 86400000 }, "PACE_MS_MAX exactly");
+
+  // A table with no pace at all cannot be offered one, in either direction: there is
+  // nothing to extend and nothing to shorten, and the sentence says which.
+  const bare = m.init({ ...START_CONFIG });
+  for (const [kind, want] of [["extend", "that table has no clock to extend"], ["shorten", "that table has no clock to shorten"]]) {
+    assert.equal(refuse(bare, 0, { type: "propose", kind, arg: { ms: 60000 } }, "bad_command", 1000).message, want);
+  }
+  // And an offer is the other chair's to answer, whatever its kind.
+  const own = m.init({ ...START_CONFIG, clock: { wMs: 100000, bMs: 100000 } });
+  const o = offer(own, 0, "extend", { ms: 10000 }, 1000);
+  assert.equal(refuse(own, 0, { type: "respond", proposalId: o.proposalId, accept: true }, "bad_command", 1100).message,
+    "you cannot answer your own offer");
+});
+
+test("a pace offer lapses on a deadline-only table, and lapsing leaves the deadline alone", () => {
+  // The case `tick` used to return early on: with no bank there was nothing to
+  // accrue, so an unanswered offer sat in the projection past its own advertised
+  // `lapsesAt`, answerable forever. Lapsing belongs to the module because the offer
+  // lives in the game state, and the deadline must not move when one lapses - a
+  // lapsed request changes nobody's clock.
+  const st = m.init({ ...START_CONFIG, clock: { perMoveMs: 120000 } });
+  const ttl = chess.CONSTANTS_FOR_TEST.PROPOSAL_TTL_MS;
+  const opened = offer(st, 0, "extend", { ms: 30000 }, 1000);
+  assert.equal(m.tick(st, 1000 + ttl - 1, null).length, 0, "open until the last ms of its ttl");
+  assert.deepEqual(m.tick(st, 1000 + ttl, null).map((e) => [e.type, e.payload.reason, e.payload.accept, e.payload.proposalId]),
+    [["proposal.resolved", "expired", false, opened.proposalId]], "tick lapses it, with the reason the client renders");
+  assert.deepEqual(st.proposals, []);
+  assert.equal(st.dueAtMs, 120000, "and the deadline is exactly where init put it");
+  refuse(st, 1, { type: "respond", proposalId: opened.proposalId, accept: true }, "bad_command", 1000 + ttl + 1);
+  // The window between the lapse instant and the tick that records it is a refusal
+  // too, because the client has already been told: an answer must not arrive on an
+  // offer the log is about to record as having run out.
+  const window = m.init({ ...START_CONFIG, clock: { perMoveMs: 120000 } });
+  const o2 = offer(window, 0, "extend", { ms: 30000 }, 1000);
+  assert.match(refuse(window, 1, { type: "respond", proposalId: o2.proposalId, accept: true }, "bad_command", 1000 + ttl).message,
+    /that offer ran out \d+ s ago \(an offer lapses 60 s after it is made\)/);
+});
+
+test("a deadline-only table writes no clock rows, and a banked one writes at most one a second", () => {
+  // Two cadence rules in one place, because F6 made them genuinely different rules:
+  // a table with a bank writes one `clock.tick` per second of play (CLOCK_EVENT_MS =
+  // 1000, the pinned constant, which is also the actor's own heartbeat), and a table
+  // with ONLY a deadline writes none until the deadline arrives. The silence is the
+  // proof that a pace change cannot be inferred from tick rows: the only row that
+  // carries a `dueAtMs` is an accepted offer's row, so a fold can never mistake an
+  // ordinary second for somebody being given more time.
+  const deadlineOnly = m.init({ ...START_CONFIG, clock: { perMoveMs: 60000 } });
+  assert.deepEqual([1000, 2000, 3000, 30000, 59999].map((at) => [at, m.tick(deadlineOnly, at, null).length]),
+    [[1000, 0], [2000, 0], [3000, 0], [30000, 0], [59999, 0]],
+    "five ticks over a minute of a correspondence game write nothing");
+  assert.equal(deadlineOnly.clockAtMs, 0, "and the accrual base is still init's instant: nothing was charged to anybody");
+  const bank = m.init({ ...START_CONFIG, clock: { wMs: 100000, bMs: 100000, perMoveMs: 60000 } });
+  assert.deepEqual([1000, 2000, 3000, 30000].map((at) => [at, m.tick(bank, at, null).map((e) => e.type)]),
+    [[1000, ["clock.tick"]], [2000, ["clock.tick"]], [3000, ["clock.tick"]], [30000, ["clock.tick"]]],
+    "the same table with a bank writes exactly one row per second, deadline or no deadline");
+  assert.deepEqual(m.tick(bank, 31000, null).map((e) => "dueAtMs" in e.payload), [false],
+    "an ordinary tick names no deadline, so a fold never mistakes it for a pace change");
 });

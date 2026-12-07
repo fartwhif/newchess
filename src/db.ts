@@ -67,16 +67,23 @@ async function pragma(sql: string): Promise<void> {
  * serves the endpoints. `PRAGMA table_info` rows carry BigInt members, so a
  * failure message never JSON.stringifies them - counts come from rows.length.
  */
-const SHAPE: { table: string; columns: number; index?: string }[] = [
-  { table: "tables", columns: 16, index: "tables_expiresAt_idx" },
+const SHAPE: { table: string; columns: number; index?: string[] }[] = [
+  // The `tables` row names every index the platform's own queries need, because
+  // each one is a promise about a read that must not scan: `expiresAt` is the
+  // sweep's range scan, `status_expiresAt` is the "which tables are still alive"
+  // sweep, and `listed_status_expiresAt` is `GET /api/live` answering the whole
+  // directory from ONE indexed query with zero actors resident. A missing index
+  // there is not slow-but-correct: it is the DoS the directory was designed to
+  // avoid, and a `db push` that silently failed to create it must be caught here.
+  { table: "tables", columns: 19, index: ["tables_expiresAt_idx", "tables_status_expiresAt_idx", "tables_listed_status_expiresAt_idx"] },
   { table: "seats", columns: 6 },
   { table: "series", columns: 7 },
   { table: "snapshots", columns: 3 },
-  { table: "codes", columns: 12, index: "codes_tableId_kind_idx" },
+  { table: "codes", columns: 12, index: ["codes_tableId_kind_idx"] },
   { table: "events", columns: 7 },
   { table: "commands", columns: 4 },
-  { table: "sessions", columns: 8, index: "sessions_tableId_role_seat_idx" },
-  { table: "outbox", columns: 6, index: "outbox_tableId_processedAt_idx" },
+  { table: "sessions", columns: 8, index: ["sessions_tableId_role_seat_idx"] },
+  { table: "outbox", columns: 6, index: ["outbox_tableId_processedAt_idx"] },
 ];
 
 /** The primary key columns SQLite reports for a table, in key order. */
@@ -112,13 +119,13 @@ export async function initDb(): Promise<void> {
           `expected ${want.columns}`,
       );
     }
-    if (want.index) {
+    for (const idx of want.index ?? []) {
       const indexes = await prisma.$queryRawUnsafe(`PRAGMA index_list(${want.table})`);
       const named = Array.isArray(indexes)
         ? indexes.map((i) => String((i as Record<string, unknown>).name))
         : [];
-      if (!named.includes(want.index)) {
-        throw new Error(`${want.table} is missing ${want.index} (has: ${named.join(", ") || "none"})`);
+      if (!named.includes(idx)) {
+        throw new Error(`${want.table} is missing ${idx} (has: ${named.join(", ") || "none"})`);
       }
     }
   }

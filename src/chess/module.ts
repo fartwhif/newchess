@@ -1,25 +1,28 @@
 import {
   applyMove,
+  arrayToBoardMap,
   classifyEnd,
   initialGameState,
   inCheck,
   legalMoves,
+  litSquares,
   perft,
   positionString,
   stateFromParts,
-  arrayToBoardMap,
-  type GameState,
   type EndVerdict,
+  type GameState,
   type MoveRec,
   type Side,
 } from "./rules";
-import { SQUARES, isPieceWire, isSquare } from "../constants";
+import { positionOf, parseStart, reparse, STANDARD_START_FEN } from "./fen";
+import { SQUARES, isPieceWire, isSquare, type Square } from "../constants";
 import {
   moduleError,
+  type ExportContext,
   type GameModule,
   type GameStateLike,
-  type ModuleEvent,
   type ModuleError,
+  type ModuleEvent,
   type MoveCmd,
   type Projection,
   type Seat,
@@ -43,13 +46,22 @@ import {
  *   them decidable: `pos` (position key -> how many times it has occurred) and
  *   the halfmove clock `rules.ts` already maintains. The server awards them
  *   because the server owns the log.
+ * - **What a seat may see.** `standard` hides nothing. `dark` hides nearly
+ *   everything, and `rules.ts`'s `litSquares` is what decides it: the variant adds
+ *   no state field and no fold case, because vision is a pure function of the board
+ *   and the state already holds the whole board. `view` is where a variant's eyes
+ *   are applied, and `hidesInformation`/`hiddenLogFields` are where the platform
+ *   learns that a LOG read needs the same treatment `view` already gives a board.
  *
  * Module-pure: no `Date`, no DB, no transport. `tick` and `init` take `nowMs`
  * as data from the caller, which is what makes `test/module.test.js` able to
  * drive a 15 s clock flag without waiting 15 s.
  */
 
+/** The two variants this module ships: `dark` is `standard`'s rules with vision. */
 const VARIANT = "standard";
+const DARK = "dark";
+const VARIANTS: Record<string, string> = { [VARIANT]: "Standard", [DARK]: "Dark" };
 
 /** How many times a position must occur before the repetition draw is offered
  *  (threefold: the third occurrence awards it immediately, per FIDE Art. 9.2.0.1
@@ -61,6 +73,39 @@ const FIFTY_MOVE_LIMIT = 100;
 const PROPOSAL_TTL_MS = 60_000;
 /** Clock events are a display cadence, not an accounting one: 1/s. */
 const CLOCK_EVENT_MS = 1_000;
+/** A takeback offers 1..8 plies; a pace change offers 1 s..24 h. A takeback also
+ *  reads the ply history, which is kept to twice its deepest ask: a bound is what
+ *  keeps a 200-ply game's snapshot the size of a board rather than the size of its
+ *  whole record. All three are stated here because this file is the one that
+ *  refuses outside them. */
+const TAKEBACK_MAX_PLIES = 8;
+const PAST_HISTORY_LIMIT = 2 * TAKEBACK_MAX_PLIES;
+const PACE_MS_MIN = 1_000;
+const PACE_MS_MAX = 86_400_000;
+
+/** The fields a variant hides from a log read, in the order the spec lists them. */
+const HIDDEN_LOG_FIELDS = [
+  "piece",
+  "san",
+  "captures",
+  "ep",
+  "castle",
+  "promotes",
+  "double",
+  "check",
+  "mate",
+  "stalemate",
+  "posKey",
+  "castling",
+  "epTarget",
+  // The two `game.undone` keys. A checkpoint row carries the whole position TWICE:
+  // `restored` spells it as a board map, `pos` as the repetition map - and that map's
+  // KEYS are full FEN strings, so nulling `restored` while `pos` survived would hand a
+  // reader every position the game has passed through, each one named. Both are on the
+  // list because both ARE the position; keeping either is keeping the whole truth.
+  "restored",
+  "pos",
+];
 
 type Color = Side;
 
@@ -90,7 +135,22 @@ export interface ChessState {
   pos: Record<string, number>;
   /** ms at which `st.clocks` were last true; accrual is measured from here. */
   clockAtMs: number;
-  /** Open proposals (only `draw` is a chess verdict in M1). */
+  /** The budget one move must fit inside, or null when the table set no deadline.
+   *  Set at `init` from the config and never changed: an accepted `extend` pushes
+   *  `dueAtMs`, it does not re-budget a move. */
+  perMove: number | null;
+  /** The server's instant the side to move is due, or null with no deadline. Reset
+   *  to `at + perMove` by every move - the unused part of a budget does NOT roll
+   *  over, because a rollover is an increment and an increment is a different game. */
+  dueAtMs: number | null;
+  /** One entry per ply of the game, oldest first: the position the game was in
+   *  BEFORE that ply, in the six-field spelling `fen.ts` writes, and the repetition
+   *  key the ply added. A takeback reads these to state where the game returns to,
+   *  and `fold` pushes the same entries from the rows it replays, so a reloaded
+   *  table can take back exactly what the live one could. Cleared by a takeback,
+   *  which erases the plies they describe. */
+  past: { fen: string; key: string }[];
+  /** Open proposals: `draw`, `takeback`, `extend` and `shorten` are chess verdicts. */
   proposals: Proposal[];
   /** Set once the game is over; `null` while play continues. */
   result: { reason: string; winnerSeat: SeatOrNone; detail?: Record<string, unknown> } | null;
@@ -127,15 +187,16 @@ function proposalId(state: ChessState, kind: string, bySeat: Seat, openedAt: num
  *
  * | key | meaning |
  * |---|---|
- * | `variant` | must be `standard` |
+ * | `variant` | `standard` or `dark` |
  * | `seatColor` | `{"0":"white","1":"black"}` — the actor derives it from the table's `sides` policy and seed and passes it in, so a replay reproduces the same mapping |
- * | `clock` | `{wMs, bMs}` or absent/null for no clocks |
- * | `nowMs` | the ms at which the game starts (clocks and proposal expiry are measured from it) |
- * | `board`/`turn`/`castling`/`epTarget`/`halfmove`/`fullmove` | an optional non-standard start, used by save/load replay; each must name squares/piece wires or `bad_config` |
+ * | `clock` | `{wMs, bMs, perMoveMs}` (each optional, the bank both-or-neither) or absent/null for no pace |
+ * | `nowMs` | the ms at which the game starts (clocks, the first deadline and proposal expiry are measured from it) |
+ * | `start` | the normalized six-field FEN this table's games start from — the string `normalizeStart` wrote, kept verbatim in the table's config and read back by `reparse` on every new game |
+ * | `board`/`turn`/`castling`/`epTarget`/`halfmove`/`fullmove` | an optional non-standard start in its already-decoded shape, used by save/load replay; `start` wins if both are given. Each must name squares/piece wires or `bad_config` |
  */
 function init(config: Record<string, unknown>): GameStateLike | ModuleError {
   const variant = typeof config.variant === "string" ? config.variant : VARIANT;
-  if (variant !== VARIANT) {
+  if (!(variant in VARIANTS)) {
     return moduleError("unknown_variant", `chess has no variant "${variant}"`);
   }
   const sc = config.seatColor as Record<string, unknown> | undefined;
@@ -157,8 +218,21 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
   }
 
   let st: GameState;
+  // The start position the table CHOSE, read back verbatim. `create` validated it
+  // once through `normalizeStart`, so every string that reaches here is one this
+  // server wrote and `reparse` accepts without editorialising: a second opinion on
+  // a FEN is how a table's games and its file could disagree. It outranks the
+  // `position` override because that override is a replay artifact, while this is
+  // the organizer's own choice, and every game of the series must open from it.
+  const startText = typeof config.start === "string" && config.start !== "" ? config.start : null;
   const overrides = config.position as Record<string, unknown> | undefined;
-  if (overrides) {
+  if (startText !== null) {
+    const chosen = reparse(startText);
+    if (chosen === null) {
+      return moduleError("bad_config", "the stored start position is not one this server wrote");
+    }
+    st = chosen;
+  } else if (overrides) {
     const board = overrides.board as Record<string, string> | undefined;
     if (!board || typeof board !== "object") {
       return moduleError("bad_config", "position.board must name every square");
@@ -190,14 +264,36 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
     st = initialGameState();
   }
 
+  // The pace. A bank is two numbers or none (a table with one clock and no clock
+  // for the other seat is a typo, not a handicapped game), and a deadline needs
+  // no bank at all: a "you must move every 30 s" table is a real thing, and it is
+  // the case that makes the deadline the only clock a table has.
   const clock = config.clock as Record<string, unknown> | null | undefined;
+  let perMove: number | null = null;
   if (clock) {
-    const w = Number(clock.wMs);
-    const b = Number(clock.bMs);
-    if (!Number.isFinite(w) || !Number.isFinite(b) || w <= 0 || b <= 0) {
-      return moduleError("bad_config", "clock.wMs and clock.bMs must both be positive numbers");
+    const hasW = clock.wMs !== undefined && clock.wMs !== null;
+    const hasB = clock.bMs !== undefined && clock.bMs !== null;
+    if (hasW !== hasB) {
+      return moduleError("bad_config", "clock.wMs and clock.bMs must both be set or both absent");
     }
-    st.clocks = { w: Math.trunc(w), b: Math.trunc(b) };
+    if (hasW) {
+      const w = Number(clock.wMs);
+      const b = Number(clock.bMs);
+      if (!Number.isFinite(w) || !Number.isFinite(b) || w <= 0 || b <= 0) {
+        return moduleError("bad_config", "clock.wMs and clock.bMs must both be positive numbers");
+      }
+      st.clocks = { w: Math.trunc(w), b: Math.trunc(b) };
+    }
+    if (clock.perMoveMs !== undefined && clock.perMoveMs !== null) {
+      const pm = Number(clock.perMoveMs);
+      if (!Number.isFinite(pm) || pm < PACE_MS_MIN || pm > PACE_MS_MAX) {
+        return moduleError("bad_config", `clock.perMoveMs must be a whole number of ms from ${PACE_MS_MIN} to ${PACE_MS_MAX}`);
+      }
+      perMove = Math.trunc(pm);
+    }
+    if (!hasW && perMove === null) {
+      return moduleError("bad_config", "a clock needs a bank or a per-move budget");
+    }
   }
 
   const nowMs = Math.trunc(Number(config.nowMs));
@@ -209,6 +305,12 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
     ply: 0,
     pos: {},
     clockAtMs: Number.isFinite(nowMs) ? nowMs : 0,
+    perMove,
+    // The first deadline is one budget from the instant the game started. With no
+    // `nowMs` (a bare call in a test) there is no instant to measure from, so
+    // there is no deadline either rather than a deadline at the epoch.
+    dueAtMs: perMove === null || !Number.isFinite(nowMs) ? null : nowMs + perMove,
+    past: [],
     proposals: [],
     result: null,
     lastMove: null,
@@ -219,9 +321,25 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
   return start;
 }
 
-function bumpPosition(s: ChessState): void {
+/**
+ * Count the position the state is in now and, when a `before` is given, push the
+ * position it was in before that ply. `past` therefore ends with the board the
+ * game stood on before its last ply, so taking N plies back is `past[len - N]` -
+ * an index from the end, which survives the bound above and survives a fold that
+ * started from a snapshot. Each entry carries the repetition key that ply added,
+ * because an undo must step that counter back too. A reloaded table pushes the
+ * same entries from the rows it replays, so it can take back exactly what the
+ * live table could.
+ */
+function bumpPosition(s: ChessState, before?: GameState): void {
   const key = positionString(s.st);
   s.pos[key] = (s.pos[key] ?? 0) + 1;
+  if (before) {
+    s.past.push({ fen: positionOf(before, before.halfmove, before.fullmove), key });
+    if (s.past.length > PAST_HISTORY_LIMIT) {
+      s.past.splice(0, s.past.length - PAST_HISTORY_LIMIT);
+    }
+  }
 }
 
 function asState(v: GameStateLike): ChessState {
@@ -372,6 +490,247 @@ function endDetailFrom(p: Record<string, unknown>): Record<string, unknown> {
   return detail;
 }
 
+// ------------------------------------------------------------ offers, undo, pace
+
+/** The four offers a chess game accepts, and the one amount each names: `draw`
+ *  names none, `takeback` names plies, `extend`/`shorten` name milliseconds. */
+const OFFER_KINDS = ["draw", "takeback", "extend", "shorten"];
+
+/** Charge the side to move for everything that has run since the stored clocks were
+ *  true, exactly as a move or a tick would, and return the banks that leaves (null
+ *  when the table set no bank at all). A takeback and a pace change each write a row
+ *  that says "the clocks are THESE, true at THIS instant", so both must first charge
+ *  what has already been spent: a row that skipped the gap would hand a fold time the
+ *  live state had already charged, which is a refund measured in ms. */
+function accruedClocks(s: ChessState, at: number): { w: number; b: number } | null {
+  if (!s.st.clocks) {
+    return null;
+  }
+  const elapsed = Math.max(0, at - s.clockAtMs);
+  const clocks = { ...s.st.clocks };
+  const key = s.st.turn === "white" ? "w" : "b";
+  clocks[key] = Math.max(0, clocks[key] - elapsed);
+  return clocks;
+}
+
+/**
+ * What the banks and the deadline look like after `ms` is granted to (or taken
+ *  from) both seats, and the refusal that says why nobody would agree to it.
+ *
+ * A `shorten` is refused when it would flag somebody on the spot: a bank at zero is
+ *  a flag, and a deadline already in the past is a flag, so the offer that would put
+ *  either there is not an offer, it is a result one player decided for the other.
+ *  The sentence names the colour and the number of seconds on the wrong side of
+ *  zero, which is the whole fact the offerer needs.
+ *
+ * An `extend` is never refused for being generous, and an extension that reaches
+ *  past the bank only extends the bank: a deadline nobody can be charged past their
+ *  total is already the honest reading of "the clock", so there is no special case.
+ */
+function paceCheck(
+  s: ChessState,
+  ms: number,
+  shorten: boolean,
+  at: number,
+): { clocks: { w: number; b: number } | null; dueAtMs: number | null; payload: Record<string, unknown> } | ModuleError {
+  if (s.st.clocks === null && s.dueAtMs === null) {
+    return moduleError("bad_command", `that table has no clock to ${shorten ? "shorten" : "extend"}`);
+  }
+  const delta = shorten ? -ms : ms;
+  const banks = accruedClocks(s, at);
+  const clocks = banks === null ? null : { w: banks.w + delta, b: banks.b + delta };
+  const dueAtMs = s.dueAtMs === null ? null : s.dueAtMs + delta;
+  if (clocks) {
+    for (const colour of ["white", "black"] as const) {
+      const left = colour === "white" ? clocks.w : clocks.b;
+      if (left <= 0) {
+        return moduleError("bad_command", `that would leave ${colour} with ${Math.trunc(left / 1000)} s`);
+      }
+    }
+  }
+  // The deadline belongs to whoever is to move, so it is that colour a shorten can
+  // strand: the sentence is the same one, because "40 s on the wrong side of zero"
+  // is the same fact about a bank and about a deadline.
+  if (dueAtMs !== null && dueAtMs <= at) {
+    return moduleError(
+      "bad_command",
+      `that would leave ${s.st.turn} with ${Math.trunc((dueAtMs - at) / 1000)} s`,
+    );
+  }
+  // `dueAtMs` rides the row only when the table has a deadline: it is what tells a
+  // fold to ASSIGN the deadline instead of leaving it alone, and an ordinary tick
+  // row carries no such key for exactly that reason.
+  const payload: Record<string, unknown> = { clocks, at };
+  if (dueAtMs !== null) {
+    payload.dueAtMs = dueAtMs;
+  }
+  return { clocks, dueAtMs, payload };
+}
+
+/**
+ * Make the live state say what the accepted offer's row says, with the SAME
+ *  assignment `fold` makes for a `clock.tick`. `paceCheck` only judges and
+ *  computes; the actor persists whatever the state object holds when the rows
+ *  commit, so an offer that changed the pace without this wrote a row the
+ *  stored state disagreed with - the deadline kept moving on the OLD interval
+ *  until somebody reloaded the table and the fold quietly corrected it. The
+ *  two rules below are fold's, not a second opinion: banks and their instant
+ *  only when the table has banks (a deadline-only table charges nobody, so
+ *  `clockAtMs` must not move), and the deadline only when the row names one.
+ */
+function paceAssign(
+  s: ChessState,
+  checked: { clocks: { w: number; b: number } | null; dueAtMs: number | null },
+  at: number,
+): void {
+  if (checked.clocks !== null) {
+    s.st = { ...s.st, clocks: checked.clocks };
+    s.clockAtMs = at || s.clockAtMs;
+  }
+  if (checked.dueAtMs !== null) {
+    s.dueAtMs = checked.dueAtMs;
+  }
+}
+
+/** The milliseconds a pace offer named. `propose` validated the number before the
+ *  row was written, so an offer's own `arg` holds a whole number in range. */
+function offerMs(p: Proposal): number {
+  const a = p.arg as { ms?: unknown } | undefined;
+  return typeof a?.ms === "number" ? a.ms : 0;
+}
+
+/**
+ * How deep a takeback is, judged against the game as it is RIGHT NOW.
+ *
+ * `propose` runs it so the offerer learns at once that its number is out of range,
+ *  and `respond` runs it again on the answer because the game moved in between: an
+ *  offer of 8 plies that outlived 6 of its plies names a rewind that no longer
+ *  exists, and nothing was written, so the row the answer would have written is
+ *  never a lie about a position nobody restored.
+ */
+function takebackDepth(s: ChessState, arg: unknown): number | ModuleError {
+  if (s.ply === 0) {
+    return moduleError("bad_command", "the game has not started, so there is nothing to take back");
+  }
+  const a = (arg && typeof arg === "object" ? arg : {}) as Record<string, unknown>;
+  const given = a.plies === undefined || a.plies === null ? 2 : a.plies;
+  // A NUMBER THE WIRE DELIVERED AS A STRING IS A CLIENT BUG, NOT AN AMOUNT: the row
+  // must hold exactly the number that was checked, because a fold replays the row
+  // and `Number("2")` in one place and `"2"` in another is how a reloaded table
+  // ends up with a different depth than the game played.
+  if (typeof given !== "number" || !Number.isInteger(given) || given < 1 || given > TAKEBACK_MAX_PLIES) {
+    // The refusal QUOTES a non-number, so the number 2 and the string "2" are told
+    // apart by the sentence and not by the type alone.
+    return moduleError("bad_command", `a takeback undoes 1 to ${TAKEBACK_MAX_PLIES} plies (got ${typeof given === "number" ? String(given) : JSON.stringify(given)})`);
+  }
+  const plies = given;
+  if (plies > s.ply) {
+    return moduleError("bad_command", `that would undo ${plies} plies and only ${s.ply} have been played`);
+  }
+  return plies;
+}
+
+/** The amount a pace offer names, and the row that applying it would write. */
+function paceOffer(
+  s: ChessState,
+  arg: unknown,
+  shorten: boolean,
+  at: number,
+): { ms: number; payload: Record<string, unknown> } | ModuleError {
+  const a = (arg && typeof arg === "object" ? arg : {}) as Record<string, unknown>;
+  // The string-is-not-a-number rule, stated once per offer kind because both rows
+  // are re-applied by a fold: see `takebackDepth`.
+  const given = a.ms;
+  if (typeof given !== "number" || !Number.isInteger(given) || given < PACE_MS_MIN || given > PACE_MS_MAX) {
+    return moduleError("bad_command", `ms must be between ${PACE_MS_MIN} and ${PACE_MS_MAX}`);
+  }
+  const ms = given;
+  const checked = paceCheck(s, ms, shorten, at);
+  if ("code" in checked) {
+    return checked;
+  }
+  return { ms, payload: checked.payload };
+}
+
+/**
+ * Put the state back where the row says it was: board, turn, castling rights, the
+ *  en-passant square, both counters, the ply counter, the repetition map and the
+ *  truncated history. `apply` runs this and writes the row, and `fold` runs the
+ *  same assignment off the same numbers, so a reloaded table and a live one hold
+ *  the same position after a takeback - the whole point of a checkpoint row.
+ */
+function undoneAssign(
+  s: ChessState,
+  taken: number,
+  restored: GameState,
+  pos: Record<string, number>,
+  clocks: { w: number; b: number } | null,
+  at: number,
+): void {
+  s.st = { ...restored, clocks };
+  s.pos = pos;
+  s.ply = Math.max(0, s.ply - taken);
+  s.past = s.past.slice(0, Math.max(0, s.past.length - taken));
+  // The undone plies get no time back and no time forward: the banks are the ones
+  // the game had, charged for what has run since the last row, and the deadline
+  // stays the wall-clock instant it was - an undo changes whose move it is, not
+  // when that move is due.
+  s.clockAtMs = at;
+  s.lastMove = null;
+  s.result = null;
+}
+
+/**
+ * The `game.undone` row: the position the game returned to, in exactly the shape
+ *  `init`'s `position` override takes (which makes the row also a start position a
+ *  recording can be re-read from), the repetition map with the undone plies'
+ *  occurrences stepped back, and the clocks the state already had.
+ *
+ * `pos` is decremented once per undone ply, by the key each of those plies added.
+ *  That is the whole rule, and it lands the right answer for free: when the
+ *  position being returned to also occurred inside the window being erased, its own
+ *  key is one of the keys being stepped back, so the restored position comes out
+ *  with the count it had before those plies and the next move into it cannot
+ *  re-award threefold. A key that reaches zero is deleted, so the map never grows
+ *  an entry that says "seen zero times".
+ */
+function undonePayload(
+  s: ChessState,
+  taken: number,
+  restored: GameState,
+  at: number,
+  bySeat: Seat,
+): { payload: Record<string, unknown>; pos: Record<string, number> } {
+  const pos: Record<string, number> = { ...s.pos };
+  for (const entry of s.past.slice(s.past.length - taken)) {
+    const left = (pos[entry.key] ?? 0) - 1;
+    if (left <= 0) {
+      delete pos[entry.key];
+    } else {
+      pos[entry.key] = left;
+    }
+  }
+  return {
+    pos,
+    payload: {
+      ply: s.ply - taken,
+      taken,
+      restored: {
+        board: arrayToBoardMap(restored.board),
+        turn: restored.turn,
+        castling: restored.castling,
+        epTarget: restored.epTarget,
+        halfmove: restored.halfmove,
+        fullmove: restored.fullmove,
+      },
+      pos,
+      clocks: accruedClocks(s, at),
+      clockAtMs: at,
+      bySeat,
+    },
+  };
+}
+
 function apply(
   state: GameStateLike,
   seat: SeatOrNone,
@@ -410,10 +769,13 @@ function apply(
         return resolved;
       }
       const m = resolved.move;
-      const after = applyMove(s.st, m);
+      const before = s.st;
+      const after = applyMove(before, m);
       const events: ModuleEvent[] = [];
       // A move supersedes every open proposal (FIDE's own claim rules need the
-      // offer to be made and answered between moves).
+      // offer to be made and answered between moves). A takeback offer is
+      // superseded here too, which is what the spec asks for: an unanswered
+      // request to rewind is a request the offerer's own next move withdrew.
       clearProposals(s, "superseded by a move", events);
       // The verdict first: the payload carries it, so a viewer renders the ply's
       // outcome from the event alone. `classifyEnd` is the expensive part of a
@@ -424,10 +786,17 @@ function apply(
       s.st = after;
       s.ply = ply;
       s.lastMove = { from: m.from, to: m.to, san: m.san, ply };
-      bumpPosition(s);
+      bumpPosition(s, before);
       // Accrual rides on the move's own clocks, so the fold never needs a
       // separate clock event to reproduce a state after a move.
       s.clockAtMs = at;
+      // The deadline is one whole budget from the instant this move landed. The
+      // spare of the budget this move used does NOT ride along: `at + perMove`
+      // and not `dueAtMs + perMove` is the no-rollover rule, and the fold assigns
+      // the same value from the row's own `at`.
+      if (s.perMove !== null) {
+        s.dueAtMs = at + s.perMove;
+      }
       events.unshift({ type: "game.move", payload });
 
       if (end) {
@@ -484,22 +853,42 @@ function apply(
       if (seat === null) {
         return moduleError("not_your_seat", "an unclaimed seat cannot make an offer");
       }
-      if (cmd.kind !== "draw") {
+      if (!OFFER_KINDS.includes(cmd.kind)) {
         return moduleError(
           "bad_command",
-          `the chess module accepts only the "draw" proposal in this build`,
+          `the chess module accepts ${OFFER_KINDS.join(", ")} proposals in this build`,
         );
       }
       if (s.proposals.some((p) => p.bySeat !== seat)) {
         return moduleError("bad_command", "the other seat has an offer open already");
       }
+      // The amount is validated when the offer is MADE, so an answerer is never
+      // asked to consent to something the module would refuse to apply, and the
+      // number that travels in the row is the number that was checked.
+      let offered: Record<string, number> | undefined;
+      if (cmd.kind === "takeback") {
+        const depth = takebackDepth(s, cmd.arg);
+        if (typeof depth !== "number") {
+          return depth;
+        }
+        offered = { plies: depth };
+      } else if (cmd.kind === "extend" || cmd.kind === "shorten") {
+        const pace = paceOffer(s, cmd.arg, cmd.kind === "shorten", at);
+        if ("code" in pace) {
+          return pace;
+        }
+        offered = { ms: pace.ms };
+      }
       const id = proposalId(s, cmd.kind, seat, at);
       if (s.proposals.some((p) => p.id === id)) {
         return moduleError("bad_command", "that offer is open already");
       }
-      const p: Proposal = { id, kind: cmd.kind, bySeat: seat, openedAt: at, arg: cmd.arg };
+      const p: Proposal = { id, kind: cmd.kind, bySeat: seat, openedAt: at, arg: offered };
       s.proposals = [...s.proposals.filter((x) => x.bySeat !== seat), p];
-      return [{ type: "proposal.opened", payload: { proposalId: id, kind: p.kind, bySeat: seat, openedAt: at } }];
+      // `arg` rides the row: an answerer consents to an amount, and after a
+      // reconnect the offer's own row is the only place that amount can still be
+      // read. Table-scope offers already carry it, so a game-scope one does too.
+      return [{ type: "proposal.opened", payload: { proposalId: id, kind: p.kind, bySeat: seat, openedAt: at, arg: offered } }];
     }
 
     case "respond": {
@@ -532,19 +921,49 @@ function apply(
         type: "proposal.resolved",
         payload: { proposalId: p.id, accept: cmd.accept, bySeat: seat },
       });
-      if (cmd.accept) {
-        endGame(s, "agreement", null, { acceptedBy: sideOf(seat, s), proposedBy: sideOf(p.bySeat, s) });
-        events.push({
-          type: "game.ended",
-          payload: {
-            reason: "agreement",
-            winnerSeat: null,
-            ply: s.ply,
-            acceptedBy: sideOf(seat, s),
-            proposedBy: sideOf(p.bySeat, s),
-          },
-        });
+      if (!cmd.accept) {
+        return events;
       }
+      // A pace change is the one accepted offer that changes the game without
+      // ending it, and it writes itself as a `clock.tick` row that ASSIGNS the new
+      // banks and (when the table has a deadline) the new deadline. It is the same
+      // row type an ordinary second-tick writes, because it makes the same
+      // statement - "the clocks are THESE, true at THIS instant" - and `dueAtMs` is
+      // the one key that adds "and the deadline is now THIS", which no ordinary
+      // tick carries, so a fold never mistakes a display tick for a pace change.
+      if (p.kind === "extend" || p.kind === "shorten") {
+        const checked = paceCheck(s, offerMs(p), p.kind === "shorten", at);
+        if ("code" in checked) {
+          return checked;
+        }
+        paceAssign(s, checked, at);
+        return [...events, { type: "clock.tick", payload: checked.payload }];
+      }
+      if (p.kind === "takeback") {
+        const taken = takebackDepth(s, p.arg);
+        if (typeof taken !== "number") {
+          return taken;
+        }
+        const entry = s.past[s.past.length - taken];
+        const restored = reparse(entry.fen);
+        if (restored === null) {
+          return moduleError("bad_config", "the stored start position is not one this server wrote");
+        }
+        const { payload, pos } = undonePayload(s, taken, restored, at, seat);
+        undoneAssign(s, taken, restored, pos, (payload.clocks as { w: number; b: number } | null) ?? null, at);
+        return [...events, { type: "game.undone", payload }];
+      }
+      endGame(s, "agreement", null, { acceptedBy: sideOf(seat, s), proposedBy: sideOf(p.bySeat, s) });
+      events.push({
+        type: "game.ended",
+        payload: {
+          reason: "agreement",
+          winnerSeat: null,
+          ply: s.ply,
+          acceptedBy: sideOf(seat, s),
+          proposedBy: sideOf(p.bySeat, s),
+        },
+      });
       return events;
     }
 
@@ -604,8 +1023,54 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
       }
       if (typeof p.at === "number") {
         s.clockAtMs = p.at;
+        // The deadline is a function of the move's own instant, so a fold that
+        // knows the instant can rebuild the deadline without being told it: the
+        // same `at + perMove` the live path assigned, from the same two numbers.
+        if (s.perMove !== null) {
+          s.dueAtMs = p.at + s.perMove;
+        }
       }
-      bumpPosition(s);
+      bumpPosition(s, before);
+      return s;
+    }
+    case "game.undone": {
+      // The checkpoint case, and the reason a takeback cannot drift: the row states
+      // the position, the repetition map and the clocks as of the takeback, so a
+      // fold assigns them instead of re-deriving them from the plies it removed -
+      // which would mean re-running the legality the log already judged. A row that
+      // states no board (a log read of a game that hides information while it is
+      // still running nulls `restored` on purpose) states nothing about the
+      // position, so it changes nothing about it.
+      const restored = p.restored as Record<string, unknown> | null;
+      if (!restored || typeof restored !== "object") {
+        return s;
+      }
+      const taken = Math.max(0, Number(p.taken) || 0);
+      const clocks = p.clocks as { w?: number; b?: number } | null;
+      undoneAssign(
+        s,
+        taken,
+        stateFromParts({
+          board: restored.board as Record<string, string>,
+          turn: restored.turn === "black" ? "black" : "white",
+          castling: typeof restored.castling === "string" ? restored.castling : "",
+          epTarget:
+            restored.epTarget === undefined || restored.epTarget === null
+              ? null
+              : (String(restored.epTarget) as Square),
+          halfmove: Number(restored.halfmove) || 0,
+          fullmove: Math.max(1, Number(restored.fullmove) || 1),
+        }),
+        (p.pos as Record<string, number>) ?? {},
+        clocks && typeof clocks.w === "number" && typeof clocks.b === "number" ? { w: clocks.w, b: clocks.b } : null,
+        Number(p.clockAtMs) || s.clockAtMs,
+      );
+      // `ply` comes from the row, not from the arithmetic above: the row is the
+      // counter's truth, and a fold that recomputed it could disagree with the
+      // table that wrote the row.
+      if (typeof p.ply === "number") {
+        s.ply = p.ply;
+      }
       return s;
     }
     case "game.ended": {
@@ -626,6 +1091,9 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
           kind: String(p.kind),
           bySeat: Number(p.bySeat) as Seat,
           openedAt: Number(p.openedAt) || 0,
+          // The amount travels with the offer, so a rejoined seat is still told
+          // what its answer would be consenting to.
+          arg: p.arg,
         },
       ];
       return s;
@@ -639,6 +1107,13 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
       if (c && typeof c.w === "number" && typeof c.b === "number") {
         s.st.clocks = { w: c.w, b: c.b };
         s.clockAtMs = Number(p.at) || s.clockAtMs;
+      }
+      // A tick that names a deadline is a pace change, and only one: an accepted
+      // `extend`/`shorten` writes the new deadline beside the new banks, and the
+      // deadline belongs to whoever is to move, so the fold assigns the row's
+      // instant. An ordinary tick names no `dueAtMs` and must not clear one.
+      if (typeof p.dueAtMs === "number") {
+        s.dueAtMs = p.dueAtMs;
       }
       return s;
     }
@@ -658,6 +1133,14 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
  * because every event carries the absolute ms-left and the ms it was true at -
  * so folding any subset of them reproduces the same clocks, and a throttled
  * stream cannot lose time.
+ *
+ * A table may run on a bank, on a per-move deadline, or on both, and either one
+ * ending is the same verdict: `timeout`, with `flagged` naming the colour. No new
+ * reason and no new event exist for a deadline, so a client, a recording and the
+ * series bookkeeping all read a deadline flag exactly as they read a bank flag.
+ * The deadline is checked against `dueAtMs` - the state's own instant - which is
+ * why a move resetting it is what makes "you must move every 30 s" mean every 30
+ * s and not "30 s from when the game started".
  */
 function tick(state: GameStateLike, nowMsInput: number, seat: SeatOrNone): ModuleEvent[] {
   void seat;
@@ -677,7 +1160,8 @@ function tick(state: GameStateLike, nowMsInput: number, seat: SeatOrNone): Modul
   // `projection.proposals` past its own `lapsesAt`, answerable forever, while
   // the projection said it had run out. Lapsing here (rather than from the
   // table actor) is what makes the rule one rule: the offer lives in the game
-  // state, and only this module can take it out.
+  // state, and only this module can take it out. It is also the only thing a
+  // deadline-only table has to do on a tick, so nothing below may run before it.
   const due = s.proposals.filter((p) => nowMs - p.openedAt >= PROPOSAL_TTL_MS);
   const events: ModuleEvent[] = due.map((p) => ({
     type: "proposal.resolved",
@@ -685,14 +1169,36 @@ function tick(state: GameStateLike, nowMsInput: number, seat: SeatOrNone): Modul
   }));
   s.proposals = s.proposals.filter((p) => nowMs - p.openedAt < PROPOSAL_TTL_MS);
 
+  const mover: Color = s.st.turn;
+  const outOfBudget = s.dueAtMs !== null && nowMs >= s.dueAtMs;
   if (!s.st.clocks) {
-    return events;
+    // No bank: there is nothing to accrue and no `clock.tick` worth writing, so a
+    // deadline-only table says nothing until its deadline arrives. `clockAtMs`
+    // stays where it is, because no time was charged to anybody - the fold of
+    // these events has to land on the same instant for the same reason.
+    if (!outOfBudget) {
+      return events;
+    }
+    const flaggedSeat = seatFor(mover, s);
+    endGame(s, "timeout", flaggedSeat === 0 ? 1 : 0, { flagged: mover });
+    return [
+      ...events,
+      {
+        type: "game.ended",
+        payload: { reason: "timeout", winnerSeat: flaggedSeat === 0 ? 1 : 0, flagged: mover, ply: s.ply },
+      },
+    ];
   }
   const elapsed = nowMs - s.clockAtMs;
-  const mover: Color = s.st.turn;
   const clocks = { ...s.st.clocks };
   clocks[mover === "white" ? "w" : "b"] = Math.max(0, clocks[mover === "white" ? "w" : "b"] - elapsed);
-  const flagged: Color | null = clocks.w <= 0 || clocks.b <= 0 ? (clocks.w <= 0 ? "white" : "black") : null;
+  const flagged: Color | null = outOfBudget
+    ? mover
+    : clocks.w <= 0 || clocks.b <= 0
+      ? clocks.w <= 0
+        ? "white"
+        : "black"
+      : null;
 
   if (!flagged) {
     if (elapsed < CLOCK_EVENT_MS) {
@@ -766,6 +1272,13 @@ export function statusText(
   return inCheck(s.st, s.st.turn) ? `${turnName} to move - in check` : `${turnName} to move`;
 }
 
+/** Which colour's eyes a viewer gets: a seat sees its own colour, a watcher (or an
+ *  unclaimed seat) sees the side to move's. One table viewpoint, so a watcher never
+ *  knows more than whichever player is thinking. */
+function eyesOf(s: ChessState, role: "player" | "watcher", seat: SeatOrNone): Color {
+  return role === "watcher" || seat === null ? s.st.turn : sideOf(seat, s);
+}
+
 function view(
   state: GameStateLike,
   role: "player" | "watcher",
@@ -773,10 +1286,14 @@ function view(
 ): Projection {
   const s = asState(state);
   const mover = s.st.turn;
-  // Redaction: whose dots do you get? For chess (no hidden information) the
-  // watcher sees the side to move's targets so the dots still render, and the
-  // player whose seat is not to move sees none, because it is not their turn to
-  // aim anything. The stub poker module is what tests that this field is real.
+  const hidden = hidesInformation(s.variant);
+  const eyes = eyesOf(s, role, seat);
+  const lit = hidden ? litSquares(s.st.board, eyes) : null;
+  // Redaction: whose dots do you get? For chess:standard the watcher sees the side to
+  // move's targets so the dots still render, and the player whose seat is not to move
+  // sees none, because it is not their turn to aim anything. In dark the same rule
+  // gives the watcher the mover's eyes, which is what makes the promise provable: a
+  // spectator sees exactly what the player to move sees, never the union of both.
   const maySeeTargets =
     !s.result && (role === "watcher" ? true : seat !== null && sideOf(seat, s) === mover);
   const targets = maySeeTargets
@@ -784,7 +1301,11 @@ function view(
         from: m.from,
         to: m.to,
         san: m.san,
-        captures: m.captures,
+        // A capture claims an occupant, and an unlit square is one the viewer has no
+        // evidence about: the answer there is "the server is not telling you", not
+        // `false`. `promotes` and `castle` stay - they name the mover's own pieces,
+        // which the mover always knows where they stand.
+        captures: lit && !lit[SQUARES.indexOf(m.to as Square)] ? null : m.captures,
         ep: m.ep,
         castle: m.castle,
         promotes: m.promotes,
@@ -796,15 +1317,40 @@ function view(
     variant: s.variant,
     ply: s.ply,
     turn: mover,
-    board: arrayToBoardMap(s.st.board),
+    // Dark chess's board: the piece wire at every square the viewer can see, and
+    // `null` - never an omitted key, never `blank` - at the ones it cannot. A piece
+    // that walks into an unlit square leaves the viewer's map, because the viewer has
+    // no evidence it is anywhere at all.
+    board:
+      lit === null
+        ? arrayToBoardMap(s.st.board)
+        : Object.fromEntries(
+            SQUARES.map((name, i) => [name, lit[i] ? s.st.board[i] : null] as [string, string | null]),
+          ),
+    // ABSENT (not empty, not null) when nothing is hidden, which is what lets
+    // chess:standard ship the bytes it always did and lets any client ask "is this
+    // game foggy?" with one `Array.isArray` test instead of a list of variant names.
+    ...(lit === null ? {} : { lit: SQUARES.filter((_, i) => lit[i]) }),
     castling: s.st.castling,
     epTarget: s.st.epTarget,
     halfmove: s.st.halfmove,
     fullmove: s.st.fullmove,
-    check: inCheck(s.st, mover),
+    // Whether the mover is in check is a fact about the mover's position, so it is
+    // told to the mover and to watchers only: a player told their OPPONENT is in
+    // check has been told where an attacker stands, which dark chess is the game of
+    // not telling them. `null` is the vocabulary for that, never a quiet `false`.
+    check: !hidden || eyes === mover ? inCheck(s.st, mover) : null,
     legalTargets: targets,
     clocks: s.st.clocks,
     clockAtMs: s.clockAtMs,
+    // The deadline travels as the server's own two numbers - the budget, and the
+    // instant the side to move is due - because a client that summed `at + perMove`
+    // would be a second answer about when a move is due, and only one of the two can
+    // be right after an accepted `extend`. Absent when the table set no deadline, so
+    // a bank-only table's projection is the bytes it always was.
+    ...(s.perMove === null
+      ? {}
+      : { moveMs: s.perMove, dueAtMs: s.dueAtMs }),
     seatColor: { 0: s.seatColor[0], 1: s.seatColor[1] },
     mySeat: seat,
     myColor: seat === null ? null : sideOf(seat, s),
@@ -816,11 +1362,242 @@ function view(
       byColor: sideOf(p.bySeat, s),
       openedAt: p.openedAt,
       lapsesAt: p.openedAt + PROPOSAL_TTL_MS,
+      // The amount rides into the projection for the same reason it rides in the
+      // row: the answerer has to see the number they are consenting to before they
+      // answer, and after a reconnect the projection is the only copy still live.
+      // A draw has no amount, so it gets no `arg` key at all.
+      ...(p.arg === undefined ? {} : { arg: p.arg }),
       mine: seat !== null && p.bySeat === seat,
     })),
     result: s.result,
     lastMove: s.lastMove,
   };
+}
+
+// ------------------------------------------------- the platform's four questions
+
+/** `dark` is the variant with hidden information; `standard` has none, and a flag
+ *  on the module would redact the log of a game that hides nothing. */
+function hidesInformation(variant: string): boolean {
+  return variant === DARK;
+}
+
+/**
+ * The keys a running dark game answers `null` at, named by the file that wrote them.
+ *
+ * The kept set is a move's skeleton (`ply`, `at`, `from`, `to`, `from2`, `to2`,
+ * `halfmove`, `fullmove`, `clocks`) plus the ply counter: enough to follow a game,
+ * never enough to reconstruct a board. Everything here either names a piece, states
+ * whether something was taken, or lets a spectator compute repetition and check from
+ * the truth - including `san`, because this server's own `san` spelling is
+ * `from`+`to`+a promotion letter, and the letter is the promoted piece.
+ */
+function hiddenLogFields(variant: string): string[] {
+  return hidesInformation(variant) ? [...HIDDEN_LOG_FIELDS] : [];
+}
+
+/**
+ * Validate a pasted start position and return its canonical spelling.
+ *
+ * The refusal list is `fen.ts`'s - the one place this server answers "what does this
+ * pasted string mean" - and this is the contract-shaped wrapper around it, so the
+ * platform stores a string it never parsed and refuses with the code the protocol
+ * already carries.
+ */
+function normalizeStart(text: unknown): { canonical: string } | ModuleError {
+  const out = parseStart(text);
+  if (!out.ok) {
+    return moduleError("bad_config", out.message);
+  }
+  return { canonical: out.start.normalized };
+}
+
+/** `[Date]`/`[UTCDate]`, spelled the way a PGN spells them, from the game's own
+ *  first row: `game.started` is that stream's row 1, so a per-game file is dated by
+ *  the instant that game began. */
+function dateHeaders(ts: number): string[] {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const ymd = `${d.getUTCFullYear()}.${pad(d.getUTCMonth() + 1)}.${pad(d.getUTCDate())}`;
+  return [`[Date "${ymd}"]`, `[UTCDate "${d.toISOString().slice(0, 10)}"]`];
+}
+
+/** `[Result]`, mapped from the row rather than re-judged: a lazy export that
+ *  invented its own verdict is a file that disagrees with the log it renders. */
+function resultOf(p: Record<string, unknown> | null): string {
+  if (!p) {
+    return "*";
+  }
+  const reason = String(p.reason);
+  if (reason === "mate" || reason === "resign" || reason === "timeout") {
+    return p.winnerSeat === 0 ? "1-0" : p.winnerSeat === 1 ? "0-1" : "*";
+  }
+  if (reason === "stalemate" || reason === "threefold" || reason === "fiftyMove" || reason === "agreement") {
+    return "1/2-1/2";
+  }
+  return "*";
+}
+
+/**
+ * One move's text, spelled from the row's own fields.
+ *
+ * Castling is named from `castle` and the KING's own landing square rather than from
+ * the `san` string because the flags are in the row and the file should read like
+ * chess: `O-O` is what a stranger's PGN reader expects and `e1g1` is what this
+ * server's own generator writes. The king's destination is the square the two
+ * notations actually distinguish - `g1`/`g8` is the kingside, `c1`/`c8` the queenside
+ * - while `to2` names the ROOK's hop (`f1` on a kingside castle, `d1` on a queenside
+ * one), so keying the name off `to2` spells BOTH castles `O-O-O`: that is what the
+ * first cut did, and `verify.sh` §13 now measures a castle in each direction so the
+ * two spellings cannot be swapped again by an edit that reads plausible.
+ *
+ * The `+`/`#` comes from the row's `check`/`mate` flags - the same two numbers the
+ * board's badge is drawn from, so the text and the badge cannot disagree.
+ */
+function moveText(p: Record<string, unknown>): string {
+  const base =
+    p.castle === true
+      ? String(p.to) === "g1" || String(p.to) === "g8"
+        ? "O-O"
+        : "O-O-O"
+      : String(p.san);
+  if (p.mate === true) {
+    return `${base}#`;
+  }
+  return p.check === true ? `${base}+` : base;
+}
+
+/**
+ * Render one game's rows as a file a stranger can open.
+ *
+ * A rendering of the log and nothing else: every byte comes from a row or from the
+ * table facts handed in, the move text is this server's own spelling (coordinates, with
+ * castling named `O-O`/`O-O-O` from the king's own landing square), and the file says so
+ * in its own body rather than letting a reader assume a full SAN.
+ * An undone ply is simply not in the move text - the rows a takeback erased are not
+ * in the stream, and the log grows, it never shrinks - so the text is the move list
+ * that remains, with the undo rendered as a comment naming how many plies went back.
+ */
+function exportFile(ctx: ExportContext): { text: string; mediaType: string } | ModuleError {
+  const rows = ctx.events;
+  if (hidesInformation(ctx.variant) && !rows.some((e) => e.type === "game.ended")) {
+    return moduleError("bad_command", "that game is still hidden - the file would say more than the board is telling you");
+  }
+  const ended = rows.find((e) => e.type === "game.ended");
+  const endPayload = ended ? (ended.payload as Record<string, unknown>) : null;
+  const headers = [
+    `[Event "${ctx.tableName}"]`,
+    `[Site "${ctx.site}"]`,
+    ...dateHeaders(rows.length > 0 ? rows[0].ts : 0),
+    `[Round "${ctx.gameNo}"]`,
+    `[White "${ctx.whiteName ?? "?"}"]`,
+    `[Black "${ctx.blackName ?? "?"}"]`,
+    `[Result "${resultOf(endPayload)}"]`,
+    // A bank is the seconds each side starts with; a deadline-only table's pace is
+    // the seconds one move must fit inside; no pace at all is PGN's `-`. A table
+    // with both is written as its bank, because a PGN `[TimeControl]` has one number
+    // and a deadline that outruns a bank never charges anybody past it anyway.
+    `[TimeControl "${
+      ctx.clock?.bMs != null
+        ? String(Math.round(ctx.clock.bMs / 1000))
+        : ctx.clock?.perMoveMs != null
+          ? String(Math.round(ctx.clock.perMoveMs / 1000))
+          : "-"
+    }"]`,
+  ];
+  if (ctx.start !== null && ctx.start !== STANDARD_START_FEN) {
+    headers.push('[SetUp "1"]', `[FEN "${ctx.start}"]`);
+  }
+
+  // The move text, in the order the rows were written. Numbering is DERIVED, not
+  // read off `fullmove`: FEN convention says `fullmove` is the move number of the
+  // move WHITE is about to play, so after white's move the counter stands still
+  // and black's own row therefore carries the NEXT number (black's reply to move
+  // 2 is written after a position whose `fullmove` is already 3). Naming a line
+  // from the raw field decorated every ply with its own number - `1.f2f3 2.e7e5` -
+  // which is not PGN and not what the numbered ply counter means.
+  //
+  // Whose ply a row is comes from `ply` and the start position's own side to move:
+  // the two alternate, and a takeback resets both together (its row states the
+  // checkpoint's `ply` and the checkpoint's turn), so parity cannot drift.
+  // A `game.undone` row is a checkpoint, so the move text renders the position list it leaves
+  // standing: the undone plies are simply not in the file, and the undo itself is a comment at the
+  // point in the surviving list where it happened. The JSON export of the same rows keeps every
+  // row, which is the split the spec asks for - the log is the history, this file is the outcome.
+  // Dropping the plies here rather than letting them stay is what keeps the file playable: PGN
+  // readers replay the move text, and a replay of `1.e2e4 e7e5 2.g2g4 {takeback...}` lands on a
+  // board the server no longer has.
+  // Which side a given ply belongs to comes from the start position, not from a rule: a game from a
+  // position whose side-to-move is black alternates the other way, and `ply` counts from that
+  // position. `start` is null for the standard start, where white does move first.
+  const whiteMovesFirst = !String(ctx.start ?? "").split(/\s+/)[1]?.startsWith("b");
+
+  const played: { ply: number; moveNo: number; text: string }[] = [];
+  const marks: { after: number; text: string }[] = [];
+  for (const e of rows) {
+    if (e.type === "game.undone") {
+      const p = e.payload as Record<string, unknown>;
+      // The checkpoint's own `ply` is the count that stands, so every ply already collected above
+      // it was taken back. `taken` is what the comment names, because the row states it and this
+      // renderer has no reason to re-derive a number the log already has.
+      const standing = Math.max(0, Number(p.ply) || 0);
+      while (played.length > 0 && played[played.length - 1].ply > standing) played.pop();
+      marks.push({ after: standing, text: `{takeback: ${Number(p.taken) || 0} plies taken back}` });
+      continue;
+    }
+    if (e.type !== "game.move") {
+      continue;
+    }
+    const p = e.payload as Record<string, unknown>;
+    const ply = Math.max(1, Number(p.ply) || 1);
+    const fullmove = Math.max(1, Number(p.fullmove) || 1);
+    const byWhite = (ply % 2 === 1) === whiteMovesFirst;
+    // A game numbered from its own position: white's ply N of move M leaves
+    // `fullmove` at M, black's leaves it at M+1, so black's line is one lower.
+    const moveNo = Math.max(1, byWhite ? fullmove : fullmove - 1);
+    played.push({ ply, moveNo, text: moveText(p) });
+  }
+  const moves: string[] = [];
+  let line: string[] = [];
+  let lineNo = 0;
+  let mi = 0;
+  const flush = () => {
+    if (line.length > 0) {
+      moves.push(`${lineNo}.${line.join(" ")}`);
+      line = [];
+    }
+  };
+  // A comment belongs to the position its checkpoint restored, so it joins the move pair that was
+  // standing there - which is exactly where PGN lets a comment sit (`1.e4 {note} e5`), and why the
+  // comment is pushed into the current line rather than starting a new numbered one. Pending
+  // comments come out in the order the rows were written, i.e. the order the undos happened; a
+  // comment whose anchor ply no longer survives lands at the end of what does survive, and one at
+  // the head of a fresh line stands as its own token rather than becoming `0.{...}`.
+  const putComment = (t: string) => {
+    if (line.length === 0) moves.push(t);
+    else line.push(t);
+  };
+  for (const mv of played) {
+    while (mi < marks.length && marks[mi].after < mv.ply) putComment(marks[mi++].text);
+    if (mv.moveNo !== lineNo) {
+      flush();
+      lineNo = mv.moveNo;
+      line = [];
+    }
+    line.push(mv.text);
+  }
+  while (mi < marks.length) putComment(marks[mi++].text);
+  flush();
+  // A game that never moved has no move text, and a PGN with no moves still needs a
+  // result token after the headers, which is what `*` or the mapped verdict is for.
+  const body = [
+    ...headers,
+    "",
+    "{move text is this server's own spelling: coordinates plus the promotion letter, castling named O-O or O-O-O; the JSON export carries the authoritative fields}",
+    ...(moves.length > 0 ? [moves.join(" "), resultOf(endPayload)] : [resultOf(endPayload)]),
+    "",
+  ];
+  return { text: body.join("\n"), mediaType: "text/plain; charset=utf-8" };
 }
 
 function result(state: GameStateLike) {
@@ -832,10 +1609,15 @@ function result(state: GameStateLike) {
  * stays the truth; a snapshot only makes a rewind cheap), and `perft` is
  * exported through the module so the test suite can prove a generator through
  * the same interface a real game runs on.
+ *
+ * The four optional fields are the platform's four questions, each answered by
+ * the only thing that can answer it: does this variant hide information, which of
+ * its own payload keys does that hide, what is a legal start position, and what
+ * does one of its games look like as a file.
  */
 export const chessModule: GameModule = {
   id: "chess",
-  variants: { [VARIANT]: "Standard" },
+  variants: VARIANTS,
   init,
   // The fourth argument is forwarded: the actor supplies the server's instant,
   // and dropping it here is what made every command in a live game be judged at
@@ -846,6 +1628,10 @@ export const chessModule: GameModule = {
   result,
   fold,
   tick,
+  hidesInformation,
+  hiddenLogFields,
+  normalizeStart,
+  exportFile,
   snapshotEvery: 50,
 };
 

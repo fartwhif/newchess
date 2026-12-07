@@ -1,22 +1,23 @@
 # newchess: the Table platform (codes are the identity)
 
-Design source, copied into this repo: `docs/table-spec.md` (the two-seat table,
-M1) and `docs/tournament-spec.md` (brackets, entrants, paces, M2-M4). Where the
-shipped behaviour differs from either, and for every question a spec left open
+Design sources, copied into or written in this repo: `docs/table-spec.md` (the
+two-seat table, M1), `docs/tournament-spec.md` (brackets, entrants, paces, M2-M4)
+and `docs/feature-specs.md` (the seven features that landed between them). Where the
+shipped behaviour differs from any of them, and for every question one left open
 with the answer this deployment picked, see `docs/spec-gap.md`. The wire and
 code format are normative in `docs/protocol.md`.
 
-`NEWCHESS_FEATURE_BACKLOG_PLAN.md` (untracked) is the poll-era plan this
-replaces.
+`NEWCHESS_FEATURE_BACKLOG_PLAN.md` is the poll-era plan this replaces.
 
 ## Milestones
 
 | Milestone | Scope | State |
 |---|---|---|
 | M1 | quick match end to end: codes, resolve/enter, event log, takeover, watchers, replay, the full chess backlog | done, deployed 2026-11-30 |
+| F1-F7 | the seven-feature slice `docs/feature-specs.md`: dark chess, `listed` plus a "live now" list, a pasted start position, a pgn export, takeback, a per-move deadline with real `extend`/`shorten`, the nudge | done, deployed 2026-12-04 |
 | M2 | tournament shell: Join/Entrant/Organizer codes, single elimination, live pace, organizer console, public feed | not started |
-| M3 | depth: async and manual paces, double elimination, round robin, webhooks, the `listed` flag and a "live now" list | not started |
-| M4 | polish: `watchDelay`, "run it back", co-organizers, the load numbers §10 measures | not started |
+| M3 | depth: the manual pace, `increments`, double elimination, round robin, webhooks | not started |
+| M4 | polish: `watchDelay`, "run it back", co-organizers, and a load-number section (`verify.sh` 10-16 are taken by the features above, so the next one is 17) | not started |
 
 ## What M1 shipped
 
@@ -50,6 +51,21 @@ code is the identity.
   has ever been told about. `public/index.js` (the shipped 2023 webchess2
   bundle) is gone; `public/main.<hash>.js` is built here and its digest is
   committed in `scripts/bundle-sha256.txt`.
+
+## What the seven-feature slice added
+
+`docs/feature-specs.md` is that slice's design source; its decisions and their
+reasons are recorded as #12-#21 of `docs/spec-gap.md`, and each feature is proven
+by its own `scripts/verify.sh` section (README's prove list, 10-16). Two pieces of
+M3 arrived out of order and are gone from that row above: the `listed` flag with
+its "live now" list, and the async pace in its two-seat form (a per-move deadline).
+What did not arrive is what the slice named rather than papered over: the manual
+pace, `increments` (a per-move deadline deliberately does not roll over), and
+`swapSides`, which stays refused because a table's colours are derived from the log
+and a mid-series swap would change the derivation. `rematch` is unreachable for the
+measured reason it always was. Rollback is unchanged: an earlier image reads the
+same log, ignores the `game.undone` and `table.listed` rows it never knew about, and
+the append-only rows a takeback added are still in the file it replays.
 
 ## Rollback
 

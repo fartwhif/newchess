@@ -530,7 +530,6 @@ export function setDoorStatus(message: string, kind: "error" | "info"): void {
   }
   replaceText(el, message);
   el.classList.toggle("error", kind === "error");
-  el.classList.toggle("info", kind === "info");
   show("doorStatus", message.length > 0);
 }
 

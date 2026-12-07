@@ -1,7 +1,21 @@
 import { randomBytes } from "node:crypto";
 
 import * as store from "./store";
-import { isModuleError, resolveModule, type GameModule, type ModuleEvent, type MoveCmd, type Seat, type SeatOrNone } from "./games";
+import {
+  isModuleError,
+  resolveModule,
+  type GameModule,
+  type ModuleEvent,
+  type MoveCmd,
+  type Seat,
+  type SeatOrNone,
+} from "./games";
+import { hidingFor, redactRows, type Hiding } from "./hiding";
+// One constant from the chess side, and the platform's entire knowledge of FEN: it
+// recognizes "this table starts where chess starts" by string comparison and stores
+// `null` for that, never parsing a FEN. See the comment on that constant in
+// `src/chess/fen.ts` for the separation this keeps.
+import { STANDARD_START_FEN } from "./chess/fen";
 import {
   decodeAnyCode,
   encodeCode,
@@ -53,7 +67,10 @@ export const TABLE_TTL_MS = Number(process.env.TABLE_TTL_DAYS ?? 30) * 86_400_00
 export const TOMBSTONE_DAYS = Number(process.env.TOMBSTONE_DAYS ?? 90);
 /** How long one seat may be absent before the other may claim the series. */
 export const ABANDON_MS = Number(process.env.ABANDON_DAYS ?? 7) * 86_400_000;
-/** A proposal lapses here, or on the next move - whichever comes first. */
+/** How long one seat must wait before nudging the same person again. Read at call
+ *  time (see `nudge`), because a knob a running process cannot pick up is a knob a
+ *  deployment has to restart for. */
+export const NUDGE_COOLDOWN_SECONDS = Number(process.env.NUDGE_COOLDOWN_SECONDS ?? 120);
 export const PROPOSAL_TTL_MS = 60_000;
 const IDLE_ACTOR_MS = 5 * 60_000;
 const TICK_PERIOD_MS = 1_000;
@@ -116,10 +133,17 @@ interface SeatState {
 
 /**
  * The series envelope: everything about a table that is not one game's state.
- * It lives in `tables.pending` and is written in the same transaction as the
- * table-stream events it describes, so a committed event never disagrees with
- * the row that renders it. `v` is here so an old shape is a loud parse failure
- * rather than a field that silently reads `undefined`.
+ * It lives in `tables.pending` and travels in the SAME transaction as the
+ * table-stream rows it describes - `commitCommand` takes it as `opts.pending`
+ * and writes it in the guarded UPDATE that advances the table counter, so an
+ * appended `game.ended` and the `games` entry it produced cannot come apart in
+ * a crash between two statements. `v` is here so an old shape is a loud parse
+ * failure rather than a field that silently reads `undefined`.
+ *
+ * The one write that is NOT tied to a row is the organizer-authority record
+ * below, which `enter` stamps when a code is spent: no event accompanies
+ * spending a credential, and losing only that record costs a session its
+ * permission to list the table until it re-enters through the organizer link.
  */
 interface Envelope {
   v: 1;
@@ -139,6 +163,18 @@ interface Envelope {
   offer: { id: string; kind: string; bySeat: Seat; openedAt: number } | null;
   /** When each seat's last player connection dropped; null while present. */
   absentSince: (number | null)[];
+  /** The last nudge on this table: who asked, who was asked, and when. It is the
+   *  cooldown's own record, which is why it lives in the envelope beside the offer
+   *  rather than in a column of its own; an unanswered nudge is still a nudge somebody
+   *  sent, so nothing clears it but a newer one. */
+  lastNudge: { to: Seat; from: Seat; at: number } | null;
+  /** The session-token hashes this table admitted through an `organizer` code, newest
+   *  last. Listing a table is the organizer authority's, and that authority arrives on
+   *  a code, so the record of which sessions carried one has to outlive a restart -
+   *  which means it lives here and not on the sessions row, which names no code kind.
+   *  Bounded below, so a holder who rotates the organizer link and re-enters cannot
+   *  grow the envelope without limit. */
+  organizerTokens: string[];
 }
 
 function freshEnvelope(): Envelope {
@@ -152,6 +188,8 @@ function freshEnvelope(): Envelope {
     seriesResult: null,
     offer: null,
     absentSince: [null, null],
+    lastNudge: null,
+    organizerTokens: [],
   };
 }
 
@@ -209,7 +247,15 @@ interface TableConfig {
   format: string;
   seriesLen: number;
   sides: string;
-  clock: { wMs: number; bMs: number } | null;
+  /** The pace the table CONFIGURED: a bank (`wMs`/`bMs`, both or neither) and/or a
+   *  per-move deadline. A correspondence table has a deadline and no bank, so the
+   *  nulls here are a mode and not a missing value. */
+  clock: { wMs: number | null; bMs: number | null; perMoveMs: number | null } | null;
+  /** The normalized start position every game of this table's series opens from, or
+   *  null for the standard start. The module validated it; the platform only ever
+   *  stores and re-hands-over the string, which is how a table's games, its replay
+   *  and its export can all be read off the same bytes. */
+  start: string | null;
   /**
    * `hints[seat]` is whether that seat's legal-target dots are painted: `false` means
    * the seat plays sighted-blind, the handicap the owner asked for as "a per player
@@ -237,6 +283,128 @@ function hintsOf(v: unknown): [boolean, boolean] {
   return [on(a[0]), on(a[1])];
 }
 
+/**
+ * The envelope's nudge record, read defensively.
+ *
+ * Both seats must be real seats and `at` must be a number, because the envelope is a
+ * JSON column that a hand-edit or an older build can leave in any shape, and a
+ * cooldown computed from `{to:"0"}` would answer "you nudged them NaN s ago" instead
+ * of refusing. Anything else reads as "no nudge yet", which is exactly what a table
+ * whose row predates this field had.
+ */
+function nudgeOf(v: unknown): { to: Seat; from: Seat; at: number } | null {
+  if (!v || typeof v !== "object") {
+    return null;
+  }
+  const p = v as Record<string, unknown>;
+  const to = asSeat(typeof p.to === "number" ? p.to : null);
+  const from = asSeat(typeof p.from === "number" ? p.from : null);
+  const at = Number(p.at);
+  if (to === null || from === null || !Number.isFinite(at)) {
+    return null;
+  }
+  return { to, from, at: Math.trunc(at) };
+}
+
+/**
+ * Was this session admitted through an `organizer` code?
+ *
+ * The kind a session arrived on is not on the sessions row - that table names a role
+ * and a seat, and both an organizer code and a resume code admit a `player` at seat 0
+ * - so `enter` records the token hash in the envelope and this reads it back. A
+ * session admitted before this field existed is therefore not an organizer session:
+ * the authority arrives on a code, and a link that was never presented during this
+ * build's life has not carried it.
+ */
+function isOrganizerSession(env: Envelope, tokenHash: string): boolean {
+  return env.organizerTokens.includes(tokenHash);
+}
+
+/** How many organizer token hashes the envelope keeps. Bounded because the record
+ *  lives in a JSON column every command rewrites: a holder who rotates the organizer
+ *  link and re-enters would otherwise grow the row without limit, and a session that
+ *  has been dead for its whole idle window is nobody's credential any more. The
+ *  newest entries are the live ones, so the oldest go. */
+const ORGANIZER_TOKENS_KEPT = 8;
+
+function recordOrganizerToken(st: ActorState, tokenHash: string): void {
+  const kept = st.env.organizerTokens.filter((t) => t !== tokenHash);
+  kept.push(tokenHash);
+  st.env.organizerTokens = kept.slice(-ORGANIZER_TOKENS_KEPT);
+}
+
+/**
+ * The create path's one question to the module about a pasted start position.
+ *
+ * `undefined` (no field) and a field that is empty once trimmed both mean "the
+ * standard start", so the value that lands in the row and in `table.created.start` is
+ * `null` - the door, the export and the client each then need one null test instead of
+ * an opinion about which FEN strings count as "the usual one". A position that
+ * normalizes to exactly the standard start is also `null`, which is the platform's
+ * entire knowledge of FEN: it compares the module's own canonical spelling and never
+ * parses it. The constant exists so this file can make that comparison without
+ * importing the rules.
+ *
+ * A module with no `normalizeStart` has no notion of a chosen start, so a body that
+ * names one is refused rather than silently ignored: a create whose `start` did
+ * nothing would tell the organizer their pasted position was playing a move earlier.
+ */
+function startOf(module: GameModule, text: string | undefined): string | null {
+  const raw = typeof text === "string" ? text.trim() : "";
+  if (raw === "") {
+    return null;
+  }
+  const fn = module.normalizeStart;
+  if (!fn) {
+    throw new CommandError("bad_command", `this game has no start position to choose`);
+  }
+  const out = fn.call(module, raw);
+  if (isModuleError(out)) {
+    throw new CommandError(out.code, out.message);
+  }
+  return out.canonical === STANDARD_START_FEN ? null : out.canonical;
+}
+
+/**
+ * The create path's one question to the module about a pace.
+ *
+ * `init` is asked, with the start position that was just approved, and its answer is
+ * the verdict: a bank is both-or-neither, a deadline needs no bank, the range is
+ * 1000..86400000, and "a clock needs a bank or a per-move budget" is its sentence, not
+ * this file's. Probing `init` rather than restating the rules is what keeps the pace a
+ * create body means one thing to: the game that will be played is built by the same
+ * function that refused the body, from the same numbers.
+ *
+ * The numbers handed back are the ones the body carried, truncated - which is what the
+ * module itself stores, and only safe to recompute because the module has just said
+ * each one is a finite positive number. Reading them out of the state instead would
+ * make this file a reader of chess's private field layout, which is the thing the
+ * module contract exists to prevent.
+ */
+function paceOf(
+  module: GameModule,
+  variant: string,
+  clock: { wMs?: number; bMs?: number; perMoveMs?: number } | null,
+  start: string | null,
+): { wMs: number | null; bMs: number | null; perMoveMs: number | null } {
+  if (clock === null) {
+    return { wMs: null, bMs: null, perMoveMs: null };
+  }
+  const probe = module.init({
+    variant,
+    seatColor: { 0: "white", 1: "black" },
+    clock,
+    start,
+    nowMs: nowMs(),
+  });
+  if (isModuleError(probe)) {
+    throw new CommandError(probe.code, probe.message);
+  }
+  const num = (v: number | undefined): number | null =>
+    v === undefined || v === null ? null : Math.trunc(Number(v));
+  return { wMs: num(clock.wMs), bMs: num(clock.bMs), perMoveMs: num(clock.perMoveMs) };
+}
+
 function configOf(table: {
   config: string;
   format: string;
@@ -244,6 +412,7 @@ function configOf(table: {
   sides: string;
   clockWMs: number | null;
   clockBMs: number | null;
+  clockPMs: number | null;
 }): TableConfig {
   let parsed: unknown = {};
   try {
@@ -252,14 +421,23 @@ function configOf(table: {
     parsed = {};
   }
   const fromJson = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  // The bank is two columns or neither; the deadline is its own column, so a
+  // correspondence table (a deadline and no bank) reads as a pace with null banks
+  // rather than as no pace.
+  const hasBank = table.clockWMs !== null && table.clockBMs !== null;
   return {
     format: String(fromJson.format ?? table.format),
     seriesLen: Number(fromJson.seriesLen ?? table.seriesLen) || 1,
     sides: String(fromJson.sides ?? table.sides),
     clock:
-      table.clockWMs !== null && table.clockBMs !== null
-        ? { wMs: table.clockWMs, bMs: table.clockBMs }
+      hasBank || table.clockPMs !== null
+        ? {
+            wMs: hasBank ? table.clockWMs : null,
+            bMs: hasBank ? table.clockBMs : null,
+            perMoveMs: table.clockPMs,
+          }
         : null,
+    start: typeof fromJson.start === "string" && fromJson.start !== "" ? fromJson.start : null,
     // A row written before this knob existed has no `hints` key, and reads as both
     // seats sighted: the default IS the shipped behaviour, so an old table's board
     // must not change under a player who never asked for anything.
@@ -360,7 +538,7 @@ const ACTORS = new Map<string, TableActor>();
 /** One game as the actor holds it: the module's state, plus that stream's seq. */
 interface GameSlot {
   state: unknown;
-  /** The next-free seq on the game stream. */
+  /** The next-free seq on this stream. */
   seq: number;
 }
 
@@ -368,6 +546,10 @@ interface ActorState {
   table: store.TableRow;
   cfg: TableConfig;
   module: GameModule;
+  /** This table's hidden-information rules, built from its row and shared by every copy
+   *  of its rows on the way out: the fan-out, a reconnect's tail, a command's ack and the
+   *  projection all ask THIS object, so one table has one answer at one instant. */
+  hiding: Hiding;
   env: Envelope;
   /** The table stream's next-free seq. */
   seq: number;
@@ -445,6 +627,14 @@ export class TableActor {
         seriesResult: parsed.seriesResult ?? null,
         offer: parsed.offer ?? null,
         absentSince: Array.isArray(parsed.absentSince) ? parsed.absentSince : [null, null],
+        // A row written before either field existed reads as "no nudge yet" and "no
+        // organizer session yet", which is exactly what such a table had. Both are
+        // read defensively because the envelope is a JSON column a hand-edit can
+        // reach, and a wrong SHAPE here must not become a crash inside a command.
+        lastNudge: nudgeOf(parsed.lastNudge),
+        organizerTokens: Array.isArray(parsed.organizerTokens)
+          ? parsed.organizerTokens.filter((t): t is string => typeof t === "string")
+          : [],
       };
     } catch {
       // A LIVE table with an unreadable envelope is a corrupt row, not an empty
@@ -467,6 +657,7 @@ export class TableActor {
       table,
       cfg: configOf(table),
       module: resolved.module,
+      hiding: hidingFor(table),
       env,
       seq: Number(table.seq),
       seats: [0, 1].map((i) => {
@@ -562,14 +753,18 @@ export class TableActor {
       const format = ["single", "bestOf", "playN"].includes(String(input.format)) ? String(input.format) : "single";
       const seriesLen = format === "single" ? 1 : Math.max(1, Math.trunc(Number(input.seriesLen) || 1));
       const sides = ["alternate", "random", "fixed"].includes(String(input.sides)) ? String(input.sides) : "alternate";
-      const clock = input.clock ?? null;
-      if (clock) {
-        const w = Number(clock.wMs);
-        const b = Number(clock.bMs);
-        if (!Number.isFinite(w) || !Number.isFinite(b) || w <= 0 || b <= 0) {
-          throw new CommandError("bad_command", "clock.wMs and clock.bMs must both be positive numbers");
-        }
-      }
+      // The pace and the start position are the two facts about a new table this file
+      // deliberately does NOT interpret. `init` is the one place that says what a clock
+      // means (the bank is both-or-neither, at least one of the three is required, the
+      // deadline's range is 1 s..24 h) and `normalizeStart` is the one that says what a
+      // FEN means; both are asked here, before a row exists, because both decide when a
+      // game ends - a pace that only became real when the first game started would leave
+      // a create body that meant one thing to the route and another to the module, and
+      // the pair in the first chair would be playing a game nobody agreed to. The
+      // refusal is the module's own code and sentence, so `bad_config` for a bad clock
+      // reads the same here as it does when a test calls `init` directly.
+      const start = startOf(resolved.module, input.start);
+      const pace = paceOf(resolved.module, input.variant, input.clock ?? null, start);
       const myName = clampName(input.name);
       if (!myName) {
         throw new CommandError("bad_name", "set your player name - the table name is optional");
@@ -596,37 +791,52 @@ export class TableActor {
         name: tableName,
         gameId: input.game,
         variant: input.variant,
-        config: { format, seriesLen, sides, hints },
+        config: { format, seriesLen, sides, hints, start },
         status: "lobby",
         format,
         seriesLen,
         sides,
-        clockWMs: clock ? Math.trunc(clock.wMs) : null,
-        clockBMs: clock ? Math.trunc(clock.bMs) : null,
+        clockWMs: pace.wMs,
+        clockBMs: pace.bMs,
+        clockPMs: pace.perMoveMs,
         expiresAt: nowMs() + TABLE_TTL_MS,
         codes,
       });
       await store.claimSeat(this.tableId, 0, myName);
-      await store.setTablePending(this.tableId, env);
-      const first = await store.appendEvents(this.tableId, store.tableStream(this.tableId), 1, [
-        {
-          actor: "server",
-          type: "table.created",
-          payload: {
-            tableId: this.tableId,
-            name: tableName,
-            game: input.game,
-            variant: input.variant,
-            format,
-            seriesLen,
-            sides,
-            clocks: clock ? { w: Math.trunc(clock.wMs), b: Math.trunc(clock.bMs) } : null,
-            hints,
-            seatNames: [myName, null],
-            expiresAt: nowMs() + TABLE_TTL_MS,
+      const first = await store.commitCommand({
+        tableId: this.tableId,
+        streamId: store.tableStream(this.tableId),
+        cmdId: null,
+        expectedSeq: 1,
+        // The envelope is stamped BY the `table.created` commit rather than beside it:
+        // the row is created at seq 1, this command is seq 1's content, and what the
+        // commit writes into `pending` is the envelope that says the table has no games
+        // yet. One write, so a created table cannot have a log row and a stale `"[]"`.
+        pending: env,
+        ack: null,
+        events: [
+          {
+            actor: "server",
+            type: "table.created",
+            payload: {
+              tableId: this.tableId,
+              name: tableName,
+              game: input.game,
+              variant: input.variant,
+              format,
+              seriesLen,
+              sides,
+              clocks: pace.wMs === null && pace.bMs === null && pace.perMoveMs === null
+                ? null
+                : { w: pace.wMs, b: pace.bMs, perMove: pace.perMoveMs },
+              start,
+              hints,
+              seatNames: [myName, null],
+              expiresAt: nowMs() + TABLE_TTL_MS,
+            },
           },
-        },
-      ]);
+        ],
+      });
       await store.saveSnapshot(store.tableStream(this.tableId), first.seq, JSON.stringify(env));
       const st = await this.load();
       st.seq = first.seq + 1;
@@ -681,6 +891,22 @@ export class TableActor {
         sides: st.cfg.sides,
         clocks: st.cfg.clock,
         hints: st.cfg.hints,
+        // Three facts a door must not guess at: whether this table opens from a pasted
+        // position, whether its variant hides information, and whether somebody has put
+        // it on the list anybody can browse. The second is the module's own answer
+        // (`hides` is its verdict about the variant); inferring it from the variant NAME
+        // would have the platform keeping its own list of which games mean fog. `listed`
+        // is the column, so the door says exactly what the directory does.
+        //
+        // `start` is the hiding rule's answer rather than the column's. On a table that
+        // hides information and has not yet played a game to its last word the opening
+        // position IS the thing the board is withholding - the move rows name every square
+        // they touch, so a reader holding the start and the log holds the whole game - and
+        // the preview is the read a stranger gets before they are ever seated, before they
+        // have earned the fog. The null here is the same null that row carries to them.
+        start: (await st.hiding.startIsSecret(st.table.status)) ? null : st.cfg.start,
+        hides: st.module.hidesInformation?.(st.table.variant) === true,
+        listed: st.table.listed === true,
         seat,
         seatNames: st.seats.map((s) => s.displayName),
         myRole: row.kind === "watch" ? "watcher" : "player",
@@ -792,7 +1018,19 @@ export class TableActor {
         st.table.expiresAt = nowMs() + TABLE_TTL_MS;
       }
 
-      return await this.openSession(st, role, seat, sub, reveal, input.lastSeq);
+      const session = await this.openSession(st, role, seat, sub, reveal, input.lastSeq);
+      // The organizer authority ARRIVES ON A CODE, and this is the only place a code
+      // is ever spent, so this is where the record of which sessions carried one gets
+      // made. It has to be a record and not a seat test: seat 0's resume code and the
+      // organizer code admit the same role at the same seat, and `setListed` must tell
+      // them apart after the fact - which it cannot do from the sessions row, because
+      // that table names a role and a seat and nothing about the kind of door the
+      // bearer walked through.
+      if (role === "player" && row.kind === "organizer") {
+        recordOrganizerToken(st, hmacLookup(session.token));
+        await store.setTablePending(this.tableId, st.env);
+      }
+      return session;
     });
   }
 
@@ -898,9 +1136,13 @@ export class TableActor {
     for (const streamId of streams) {
       const head = await this.streamHead(st, streamId);
       const from = Math.max(1, Math.trunc(Number(seen[streamId]) || 0) + 1);
+      // The catch-up copy of the log goes through the same rule as the live push it
+      // resumes into: a reconnect that replayed a running dark game whole would be told
+      // the whole position by the frames it was sent to catch up, and then shown the fog
+      // from the next ply on.
       session.tails[streamId] = {
         seq: head,
-        events: from > head ? [] : await store.readEvents(streamId, from, head),
+        events: from > head ? [] : redactRows(await store.readEvents(streamId, from, head), await this.keysForStream(st, streamId)),
       };
     }
     const tableTail = session.tails[tableStreamId];
@@ -1001,6 +1243,16 @@ export class TableActor {
       if (type === "ping") {
         return await this.pingNow(token);
       }
+      // `setListed` is the one verb whose authority is a CREDENTIAL and not a seat, so
+      // it is judged before the seat gate below. A session that came in through a watch
+      // code holds no seat at all, and answering it "that session is not seated" would
+      // describe the shape of the token instead of the reason the act was refused - and
+      // it would be a different sentence from the one a seated player holding a resume
+      // code hears for the same act. One door, one answer, wherever the bearer sits; the
+      // seat the row NAMES (`seat 0`) is settled by the commit, never by this check.
+      if (type === "setListed" && !isOrganizerSession(st.env, session.tokenHash)) {
+        throw new CommandError("not_your_seat", "only the organizer code can list a table");
+      }
       if (session.role !== "player") {
         throw new CommandError("not_your_seat", "a watcher cannot move pieces");
       }
@@ -1011,11 +1263,18 @@ export class TableActor {
       const replayed = await store.findCommand(this.tableId, cmdId);
       if (replayed) {
         // A retry of a committed command gets the stored ack and writes
-        // nothing, so a client that lost the ack can resend safely.
+        // nothing, so a client that lost the ack can resend safely. The record
+        // holds the log's WHOLE rows plus the game number they were answered
+        // against, and the rendering is computed now: the rows of a game that is
+        // still secret are fog here exactly as they are to a read of the same
+        // seqs on the log route, and whole once that game has had its last word.
+        // Freezing whichever rendering was current when the command first landed
+        // is what made a retry disagree with that read about one seq.
+        const stored = eventsFromAck(replayed.ack);
         return {
           ok: true,
           seq: replayed.seq,
-          events: eventsFromAck(replayed.ack),
+          events: redactRows(stored.events as { payload: unknown }[], await this.ackKeys(st, stored.gameNo)),
           projection: await this.projection(st, "player", seat),
           replayed: true,
         };
@@ -1037,6 +1296,12 @@ export class TableActor {
         case "ready":
           ack = await this.ready(st, seat, cmdId);
           break;
+        case "setListed":
+          ack = await this.setListed(st, seat, body, cmdId);
+          break;
+        case "nudge":
+          ack = await this.nudge(st, seat, cmdId);
+          break;
         case "leave":
           ack = await this.leave(st, seat, cmdId);
           break;
@@ -1056,9 +1321,18 @@ export class TableActor {
       // Every event this command was ANSWERED with is in the log now, so the
       // idempotency record is rewritten to say exactly that: a retry of a lost
       // ack gets the same seq and the same rows it would have got the first
-      // time, not the first commit's partial view of a two-commit command.
-      await this.settle(cmdId, ack);
-      return ack;
+      // time, not the first commit's partial view of a two-commit command. The
+      // game number goes in beside them because the rendering of those rows is
+      // a question about a GAME, and a retry must answer it as of the retry.
+      await this.settle(cmdId, ack, st.env.gameNo);
+      // This is where this reader's rendering of those rows is chosen - on the way
+      // out, from the answer the hiding rule gives right now, exactly as the log
+      // route chooses it for the same seqs. The rows themselves were committed
+      // whole, because the log is the record and must stay one.
+      return {
+        ...ack,
+        events: redactRows(ack.events as { payload: unknown }[], await this.ackKeys(st, st.env.gameNo)),
+      };
     });
   }
 
@@ -1126,7 +1400,7 @@ export class TableActor {
     next: unknown,
     ended: ModuleEvent | undefined,
     cmdId: string,
-  ): Promise<store.CommitResult> {
+  ): Promise<{ seq: number; events: EventRow[] }> {
     const streamId = store.gameStream(this.tableId, gameNo);
     let committed: store.CommitResult;
     try {
@@ -1136,7 +1410,7 @@ export class TableActor {
         cmdId,
         expectedSeq: g.seq,
         events: events.map((e) => ({ actor: `seat${seat}`, type: e.type, payload: e.payload })),
-        ack: { ok: true, events },
+        ack: { ok: true, gameNo, events },
         game: {
           gameNo,
           state: JSON.stringify(next),
@@ -1152,13 +1426,29 @@ export class TableActor {
     }
     g.state = next;
     g.seq = committed.seq + 1;
+    // The commit IS the event that makes a finished game finished, and the hiding memo may
+    // hold this game's answer from a ply ago, when it was `false`. Say so here, in the same
+    // turn, or every reader this table serves afterwards - a reconnect's tail, a fresh
+    // subscriber's catch-up - would be shown the rows of a game that has had its last word
+    // as though it were still in play.
+    if (ended) {
+      st.hiding.recordGameEnd(gameNo);
+    }
     // A replayed command wrote nothing, so it must fan out nothing either: the
     // sockets that saw the first commit would render that ply a second time.
     if (!committed.replayed) {
       await this.maybeSnapshot(st, gameNo, committed.seq, next);
       await this.fanout(streamId, committed.events);
     }
-    return committed;
+    // The rows leave UNRENDERED, and that is the whole point of returning them here
+    // rather than a reader's copy of them: they are two things at once - the copy this
+    // command's answer is built from, and the copy a `cmdId` retry will be answered from
+    // for as long as this table's record stands - and a rendering chosen at this moment
+    // would be frozen into the second of those, which outlives the game's hiding by as
+    // long as you like. What a reader sees is decided on the way out (`command`), from the
+    // answer the rule gives then; `docs/protocol.md` §5 is the promise that makes this
+    // the right answer rather than merely a possible one.
+    return { seq: committed.seq, events: committed.events };
   }
 
   /**
@@ -1169,7 +1459,7 @@ export class TableActor {
   private async afterGameEnd(
     st: ActorState,
     seat: Seat,
-    committed: store.CommitResult,
+    committed: { seq: number; events: EventRow[] },
     ended: ModuleEvent,
   ): Promise<Ack> {
     const payload = ended.payload as { winnerSeat?: unknown; reason?: unknown };
@@ -1236,7 +1526,7 @@ export class TableActor {
       type: "table.finished",
       payload: { reason: st.env.seriesResult.reason, winnerSeat: leader, wins: w, games: st.env.games },
     });
-    const res = await this.commitTable(tail);
+    const res = await this.commitTable(tail, null, { on: false, at: nowMs() });
     await store.setTableStatus(this.tableId, "finished");
     st.table.status = "finished";
     return { seq: res.seq, events: res.events, projection: await this.projection(st, "watcher", null) };
@@ -1297,7 +1587,14 @@ export class TableActor {
       throw new CommandError("bad_command", `"${kind}" is not a kind of offer this server knows`);
     }
     const other: Seat = seat === 0 ? 1 : 0;
-    if (kind === "draw" || kind === "takeback") {
+    // `draw`, `takeback`, `extend` and `shorten` are all game-scope: what they change
+    // is this game's position or this game's clocks, both of which the module owns, so
+    // all four go to the module and their offers land on the game stream. The pace pair
+    // used to be refused here for the honest-but-thin reason that this file had nothing
+    // to change; the amount is validated when the offer is MADE (inside the module), so
+    // an answerer is never asked to consent to a number the module would refuse to
+    // apply, and the number that travels in the row is the number that was checked.
+    if (kind === "draw" || kind === "takeback" || kind === "extend" || kind === "shorten") {
       return await this.gameCommand(st, seat, "propose", body, cmdId);
     }
     if (kind === "abandon") {
@@ -1344,7 +1641,11 @@ export class TableActor {
     if (kind === "endSeries" && st.env.gameNo === 0) {
       throw new CommandError("bad_command", "nothing has been played yet, so there is nothing to end");
     }
-    if (kind === "extend" || kind === "shorten" || kind === "swapSides") {
+    // `swapSides` is the one vocabulary verb left refused here, and it is refused
+    // because no module implements it: a colour swap is a fact about whose clock is
+    // running, and only the module knows that. `extend`/`shorten` passed through to it
+    // above.
+    if (kind === "swapSides") {
       throw new CommandError("bad_command", `"${kind}" is not available in this build`);
     }
     st.env.offer = { id: hashId(`${cmdId}:${seat}:${kind}`), kind, bySeat: seat, openedAt: nowMs() };
@@ -1433,9 +1734,11 @@ export class TableActor {
     const reason = leader === null ? "drawnSeries" : "seriesComplete";
     st.env.seriesResult = { reason, winnerSeat: leader };
     st.env.intermission = false;
-    const last = await this.commitTable([
-      { actor: "server", type: "table.finished", payload: { reason, winnerSeat: leader, wins: w, games: st.env.games } },
-    ]);
+    const last = await this.commitTable(
+      [{ actor: "server", type: "table.finished", payload: { reason, winnerSeat: leader, wins: w, games: st.env.games } }],
+      null,
+      { on: false, at: nowMs() },
+    );
     await store.setTableStatus(this.tableId, "finished");
     st.table.status = "finished";
     return { seq: last.seq, events: last.events, projection: await this.projection(st, "player", seat) };
@@ -1537,6 +1840,88 @@ export class TableActor {
     return { seq: res.seq, events: res.events, projection: withCode };
   }
 
+  /**
+   * `setListed`: put this table on the live-now directory, or take it off.
+   *
+   * The authority is the ORGANIZER CODE, not the seat it happens to sit in, and
+   * `command()` judges it BEFORE the seat gate for exactly that reason: a watch-code
+   * session holds no seat at all, and answering it "that session is not seated" would
+   * describe the shape of the token instead of the reason the act was refused - a
+   * different sentence from the one a seated player holding a resume code hears for the
+   * same act. `isOrganizerSession` reads the record `enter` keeps of which sessions
+   * arrived through that code, so what is tested is the credential in this tab's hand
+   * and not who is currently in chair A: a player who picked seat 0 up with an invite is
+   * refused even though they are sitting exactly where the organizer row points. Listing
+   * is an act ON THE TABLE, and the organizer code is the only credential this build
+   * mints that means "this table's owner" (docs/spec-gap.md entry 18).
+   *
+   * The row and the two columns go down in one transaction
+   * (`store.CommitOptions.listed`): the directory sorts on `listedAt` while a reader
+   * of the log reads the row, and two separate writes make those two truths, one of
+   * which survives a crash between them.
+   */
+  private async setListed(
+    st: ActorState,
+    seat: Seat,
+    body: Record<string, unknown>,
+    cmdId: string,
+  ): Promise<Ack> {
+    // Read strictly: anything that is not the literal true is false. A body that
+    // omitted `on` then takes the table OFF the list - the same answer the checkbox
+    // gave - rather than leaving the press and the directory disagreeing.
+    const on = body.on === true || body.on === "true";
+    const at = nowMs();
+    const res = await this.commitTable(
+      [{ actor: `seat${seat}`, type: "table.listed", payload: { on, bySeat: seat } }],
+      cmdId,
+      { on, at },
+    );
+    st.table.listed = on;
+    st.table.listedAt = on ? at : null;
+    return { seq: res.seq, events: res.events, projection: await this.projection(st, "player", seat) };
+  }
+
+  /**
+   * `nudge`: ask the seat across the table to come back, as a log row.
+   *
+   * The row is the whole feature. A frame reaches the tab open at the instant of the
+   * press; a row also reaches the seat that shut its laptop and resumes an hour later,
+   * out of its own catch-up, with no push service in between - the same reason
+   * `public/about.html` rules notifications out (a subscription outlives the tab; a
+   * row asks nothing to outlive anything).
+   *
+   * The cooldown is per seat and judged from the row that seat already wrote
+   * (`env.lastNudge`), never from a per-IP counter: whoever holds the public watch link
+   * must not be able to freeze a player out of their own game, which docs/protocol.md
+   * §7 refuses outright. The request rate is already bounded by the `cmd` bucket, and
+   * the two bound different things - the bucket bounds what a barrage costs, the
+   * cooldown bounds the ask itself.
+   */
+  private async nudge(st: ActorState, seat: Seat, cmdId: string): Promise<Ack> {
+    const other: Seat = seat === 0 ? 1 : 0;
+    if (st.seats[other].displayName === null) {
+      throw new CommandError("bad_command", "nobody is seated in the other chair to nudge");
+    }
+    const at = nowMs();
+    const last = st.env.lastNudge;
+    if (last !== null && last.from === seat) {
+      const waitMs = NUDGE_COOLDOWN_SECONDS * 1000;
+      const spent = at - last.at;
+      if (spent < waitMs) {
+        throw new CommandError(
+          "bad_command",
+          `you nudged them ${Math.floor(spent / 1000)} s ago - a new nudge waits ${Math.ceil((waitMs - spent) / 1000)} s`,
+        );
+      }
+    }
+    st.env.lastNudge = { to: other, from: seat, at };
+    const res = await this.commitTable(
+      [{ actor: `seat${seat}`, type: "presence.nudged", payload: { seat: other, bySeat: seat } }],
+      cmdId,
+    );
+    return { seq: res.seq, events: res.events, projection: await this.projection(st, "player", seat) };
+  }
+
   // ---------------------------------------------------------- game lifecycle
 
   /**
@@ -1571,6 +1956,13 @@ export class TableActor {
       variant: st.table.variant,
       seatColor: { 0: colors[0], 1: colors[1] },
       clock: st.cfg.clock,
+      // The table's own start position, handed over on EVERY game: `create` validated
+      // one string and stored it, and this is the only place a game is built, so this
+      // is the only place that string can become a board. Passing it here and nowhere
+      // else is what makes "the start applies to every game of the series, a rematch
+      // included" true by construction rather than by a rule somebody has to remember
+      // at each call site.
+      start: st.cfg.start,
       nowMs: nowMs(),
     });
     if (isModuleError(init)) {
@@ -1678,15 +2070,20 @@ export class TableActor {
    * Rewrite the committed command's idempotency record with the ack this
    * handler actually delivered. `store.settleAck` explains why what was written
    * inside the first commit is not the answer for a command that committed
-   * twice. A settle that fails on a table the sweep has just taken away must
-   * not turn a landed command into a 500: the events are already in the log,
-   * and a retry re-renders from `projection`, which is the complete word.
+   * twice. What is written here is the log's WHOLE rows plus the number of the game
+   * they were answered against - never a rendering of them - because the record
+   * outlives the window in which those rows were hidden, and a retry must be free to
+   * answer them the way a read of the same seqs does today. A settle that fails on a
+   * table the sweep has just taken away must not turn a landed command into a 500: the
+   * events are already in the log, and a retry re-renders from `projection`, which is
+   * the complete word.
    */
-  private async settle(cmdId: string, ack: Ack): Promise<void> {
+  private async settle(cmdId: string, ack: Ack, gameNo: number): Promise<void> {
     try {
       await store.settleAck(this.tableId, cmdId, ack.seq, {
         ok: true,
         seq: ack.seq,
+        gameNo,
         events: ack.events,
       });
     } catch (e) {
@@ -1813,6 +2210,18 @@ export class TableActor {
         expiresInDays: Math.max(0, Math.ceil((st.table.expiresAt - nowMs()) / 86_400_000)),
         serverTime: nowMs(),
         headline: headlineFor(st),
+        // The nudge and the list flag, both read straight off the actor. The cooldown
+        // sentence a refusal quotes and this pair must be the same fact, and a door or
+        // a share panel that guessed from the rows instead would be a second answer to
+        // the same question - and the one a tab would get wrong after a rotation.
+        lastNudge: st.env.lastNudge,
+        // The opening position, answered by the hiding rule rather than read off the
+        // config: on a table that hides information it is null until one of its games has
+        // had its last word, which is the same moment its log rows go whole. The client's
+        // "from a position you pasted" line and the door's preview therefore flip together
+        // instead of one of them getting the FEN early.
+        start: (await st.hiding.startIsSecret(st.table.status)) ? null : st.cfg.start,
+        listed: st.table.listed === true,
       },
       codes: await this.codesFor(role, seat),
     };
@@ -1832,7 +2241,14 @@ export class TableActor {
     return this.enqueue("viewAt", async () => {
       const st = await this.load();
       const head = await this.gameHead(st, gameNo);
-      const at = Math.max(1, Math.min(Math.trunc(Number(seq) || 1), head));
+      // `seq` is optional on this read exactly as `g` is, and an absent one means
+      // NOW. The route hands 0 up as its sentinel for "the query said nothing", so
+      // 0 (or anything not a positive number) is the head, not "the board before
+      // white's first move": a reader who types `/w/<watch>/view?g=1` means the
+      // position, and pinning ply 0 read as a game that had not started. A real
+      // seq (>= 1) still clamps to the head and folds to it, which is the scrub.
+      const asked = Math.trunc(Number(seq));
+      const at = Number.isFinite(asked) && asked > 0 ? Math.max(1, Math.min(asked, head)) : head;
       const full = await this.projection(st, role, seat);
       if (at === head) {
         return { seq: at, projection: full };
@@ -1874,16 +2290,45 @@ export class TableActor {
     });
   }
 
-  /** Events for one stream, as a range read (the immutable-below-head story). */
+  /**
+   * The whole-truth range read: every payload as it was committed. `?format=pgn`
+   * renders through this and nothing else, because a file the server is willing to hand
+   * over at all is a file it has already refused to fog (a hidden-information game's
+   * export is refused until its game ends), and the renderer must never be shown a null
+   * it would then write out as a move nobody can read.
+   *
+   * `readRows` is the reader's read; this is the truth behind it. Nothing that goes OUT
+   * to a reader uses this method.
+   */
   async eventsFrom(streamId: string, from: number, to: number | null): Promise<EventRow[]> {
+    const read = await this.readRows(streamId, from, to);
+    return read.rows;
+  }
+
+  /**
+   * One stream's rows as a reader is entitled to see them, plus the two facts the route
+   * needs in order to describe that answer honestly: the stream's head (which decides
+   * whether the range it asked for is immutable) and whether anything was withheld (which
+   * decides both the body's `redacted`/`note` and whether the response may be cached at
+   * all). Answering them here rather than re-deriving them in the route is what keeps the
+   * flag, the sentence and the bytes a product of ONE rule; a route that computes them
+   * separately can say `redacted` about rows it withheld nothing from, and can pin a
+   * range whose rendering is about to flip.
+   *
+   * `to` clamps to the head exactly as `eventsFrom` did; a range above the head is empty.
+   */
+  async readRows(
+    streamId: string,
+    from: number,
+    to: number | null,
+  ): Promise<{ rows: EventRow[]; head: number; withheld: boolean }> {
     return this.enqueue("events", async () => {
       const st = await this.load();
       const head = await this.streamHead(st, streamId);
       const end = to === null ? head : Math.min(to, head);
-      if (from > end) {
-        return [];
-      }
-      return await store.readEvents(streamId, Math.max(1, from), end);
+      const keys = await this.keysForStream(st, streamId);
+      const raw = from > end ? [] : await store.readEvents(streamId, Math.max(1, from), end);
+      return { rows: redactRows(raw, keys), head, withheld: keys !== null };
     });
   }
 
@@ -2035,6 +2480,7 @@ export class TableActor {
   private async commitTable(
     events: { actor: string; type: string; payload: unknown }[],
     cmdId: string | null = null,
+    listed: { on: boolean; at: number } | null = null,
   ): Promise<{ seq: number; events: EventRow[] }> {
     const st = this.state;
     if (!st) {
@@ -2048,7 +2494,13 @@ export class TableActor {
         cmdId,
         expectedSeq: st.seq,
         events,
-        ack: { ok: true, events },
+        ack: { ok: true, gameNo: st.env.gameNo, events },
+        // The envelope rides in the same transaction as the rows it describes: every
+        // caller mutates `st.env` before it gets here, so this is the same object the
+        // separate write used to stamp, only written where a crash cannot leave the log
+        // ahead of the row. A refused commit (SeqConflict) writes neither.
+        pending: st.env,
+        ...(listed ? { listed } : {}),
       });
     } catch (e) {
       if (e instanceof SeqConflict) {
@@ -2060,8 +2512,12 @@ export class TableActor {
       throw e;
     }
     st.seq = res.seq + 1;
-    await store.setTablePending(this.tableId, st.env);
     await this.fanout(store.tableStream(this.tableId), res.events);
+    // Whole rows, for the same reason `commitGame` returns them: this caller's ack is
+    // also what a retry is answered from. The table stream is where a hiding variant's
+    // one platform key lives (`start`, on `table.created`), and no ack carries that row
+    // - the create response does - so nothing here changes shape; the render at the
+    // boundary still asks `keysForGame`, and a table row carries no key either list names.
     return { seq: res.seq, events: res.events };
   }
 
@@ -2079,20 +2535,69 @@ export class TableActor {
   }
 
   /**
+   * The rows one stream should show, as a key set or null for "show them whole". Both the
+   * fan-out and a catch-up tail ask here, so a stream's rendering has one answer; the
+   * status is read from `st.table.status`, which every path that changes it updates in the
+   * same turn it wrote the row.
+   */
+  private async keysForStream(st: ActorState, streamId: string): Promise<Set<string> | null> {
+    if (!st.hiding.fields) {
+      return null;
+    }
+    const gameNo = store.parseStream(streamId).gameNo;
+    return gameNo === null
+      ? await st.hiding.keysForTable(st.table.status)
+      : await st.hiding.keysForGame(st.table.status, gameNo);
+  }
+
+  /**
+   * The keys to render an ACK's rows with - the same question `keysForStream` answers for a
+   * live push or a tail, asked of rows that no longer name the stream they came from.
+   *
+   * One answer for a whole ack rather than one per row, because an ack's rows cannot tell
+   * two renderings apart: a game-stream row is the only kind carrying a key the module
+   * names, and the table-stream rows that ride along with one (a superseded offer, an
+   * `intermission.started`, a `table.finished`) carry none of those keys - so asking about
+   * the game the command was answered against decides nothing about them. `start`, the one
+   * key the TABLE stream hides, lives on `table.created`, which no ack carries.
+   *
+   * `gameNo` is the number stored in the ack record. Null means the record predates acks
+   * naming a game, and this table's current game is the strictest answer it has: on a rule
+   * about withholding, the safe reading of "I cannot tell which game" is the one that hides.
+   */
+  private async ackKeys(st: ActorState, gameNo: number | null): Promise<Set<string> | null> {
+    if (!st.hiding.fields) {
+      return null;
+    }
+    const target = gameNo === null ? st.env.gameNo : gameNo;
+    return target > 0 ? await st.hiding.keysForGame(st.table.status, target) : null;
+  }
+
+  /**
    * One serialized payload per event to every subscriber of that stream: the
    * bytes are built once per event, not once per socket. A socket that cannot
    * keep up is dropped and resumes by seq, rather than costing memory (or the
    * actor's queue) for the rest of the game.
+   *
+   * The payload written is the RENDERED one, so a dark game's live frames carry the same
+   * rows its log read does. The copy in the `event` table and in a stored ack is the whole
+   * one - this nulls a copy of the payload, never the row it came from - which is what lets
+   * the same rows answer whole the moment the game ends.
    */
   private async fanout(streamId: string, events: EventRow[]): Promise<void> {
     if (events.length === 0 || this.subs.size === 0) {
       return;
     }
+    const st = this.state;
+    if (!st) {
+      return;
+    }
     const gameNo = store.parseStream(streamId).gameNo;
     const label = gameNo === null ? "table" : `game:${gameNo}`;
+    const shown = redactRows(events, await this.keysForStream(st, streamId));
     // Serialized once per event, not once per socket: eight watchers of one
     // board pay for one stringify per ply.
-    const frames = events.map((e) => ({
+    const frames = shown.map((e) => ({
       seq: e.seq,
       json: JSON.stringify({
         seq: e.seq,
@@ -2172,6 +2677,14 @@ export class TableActor {
         );
         g.state = next;
         g.seq = committed.seq + 1;
+        // A clock that ran out IS the game's last word, and a server-awarded flag is not
+        // something a seat can argue with by saying it could not see the board: the end
+        // goes public on the game's own stream, in the row that names the flag. Record the
+        // fact before the fan-out so the flagging ply's own row is not fogged by this
+        // actor's own memo.
+        if (ended) {
+          st.hiding.recordGameEnd(gameNo);
+        }
         await this.maybeSnapshot(st, gameNo, committed.seq, next);
         await this.fanout(streamId, committed.events);
         if (ended) {
@@ -2233,19 +2746,26 @@ function seatToMoveFrom(module: GameModule, state: unknown): SeatOrNone {
   return seatZero === (color === "white" ? "black" : "white") ? 1 : null;
 }
 
-/** The ack body a committed command stored, read back for a retry. */
-function eventsFromAck(ack: string): unknown[] {
+/**
+ * The ack body a committed command stored, read back for a retry: its rows, and the game
+ * number they were answered against (`null` for a record written before an ack named one,
+ * which `ackKeys` reads as "hide as much as this table currently hides").
+ */
+function eventsFromAck(ack: string): { events: unknown[]; gameNo: number | null } {
+  const none = { events: [] as unknown[], gameNo: null };
   let parsed: unknown;
   try {
     parsed = JSON.parse(ack);
   } catch {
-    return [];
+    return none;
   }
-  if (!parsed || typeof parsed !== "object" || !("events" in parsed)) {
-    return [];
+  if (!parsed || typeof parsed !== "object") {
+    return none;
   }
-  const events = parsed.events;
-  return Array.isArray(events) ? events : [];
+  const rec = parsed as Record<string, unknown>;
+  const at = typeof rec.gameNo === "number" && Number.isFinite(rec.gameNo) ? Math.trunc(rec.gameNo) : null;
+  const events = rec.events;
+  return { events: Array.isArray(events) ? events : [], gameNo: at === null || at < 1 ? null : at };
 }
 
 /**
@@ -2331,9 +2851,24 @@ export interface Preview {
   format: string;
   seriesLen: number;
   sides: string;
-  clocks: { wMs: number; bMs: number } | null;
+  clocks: { wMs: number | null; bMs: number | null; perMoveMs: number | null } | null;
   /** Per-seat target-dot display, so the door can say what a table plays like. */
   hints: [boolean, boolean];
+  /**
+   * The normalized FEN this table's games open from, or null for the standard start.
+   * Null rather than the standard FEN spelled out, so "somebody pasted a position" is
+   * one null test for the door instead of a string comparison the door could get wrong
+   * about whose normalization decides what counts as the standard start.
+   */
+  start: string | null;
+  /** Whether this table's VARIANT hides information. The module declares it and the
+   *  preview reports it, so the door never keeps its own list of which variant names
+   *  mean fog and never shows a dark table as though a player saw the whole board. */
+  hides: boolean;
+  /** Whether this table is on the live list anybody can browse: the door says so,
+   *  because a preview should admit that the table it is previewing can already be
+   *  found without this code. */
+  listed: boolean;
   seat: SeatOrNone;
   seatNames: (string | null)[];
   myRole: "player" | "watcher";
@@ -2347,7 +2882,10 @@ export interface CreateInput {
   format?: string;
   seriesLen?: number;
   sides?: string;
-  clock?: { wMs: number; bMs: number } | null;
+  clock?: { wMs?: number; bMs?: number; perMoveMs?: number } | null;
+  /** A FEN string the organizer pasted, already read as a string or absent; the game
+   *  module validates it, this file only stores what the module approved. */
+  start?: string;
   name?: string;
   tableName?: string;
   /** Per-seat display handicap, `[this seat, the other seat]`; anything but `false` leaves the dots on. */
@@ -2469,6 +3007,26 @@ export async function sweep(): Promise<void> {
 /** For the test suite: what is resident, and a way to start clean. */
 export function actorCount(): number {
   return ACTORS.size;
+}
+
+/**
+ * How many transports this table has in this process right now, which is what
+ * `/api/live` reports as `watchers`. Ephemeral by nature: the answer changes the
+ * moment a tab opens, and it is deliberately 0 (not null) for a listed table with no
+ * actor resident - the process genuinely holds nobody, which is a fact about the
+ * table and not a failed read. Transient subscribers (an HTTP `hello` borrowing the
+ * catch-up computation, which no socket close ever detaches) are excluded: they are
+ * not a viewer, and counting them would make the directory's number depend on how
+ * many people happened to ask.
+ */
+export function residentSubCount(tableId: string): number {
+  const actor = ACTORS.get(tableId);
+  if (!actor) return 0;
+  let n = 0;
+  for (const s of actor.subs.values()) {
+    if (!s.transient) n += 1;
+  }
+  return n;
 }
 
 export function resetActors(): void {

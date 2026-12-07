@@ -281,6 +281,82 @@ export function inCheck(g: GameState, side: Side): boolean {
   return k >= 0 && attackedBy(g.board, k, other(side));
 }
 
+/**
+ * Which squares a colour can *see* - the geometry dark chess reads.
+ *
+ * A square is lit for `side` when it holds one of `side`'s pieces, or when it sits on
+ * one of those pieces' movement rays, stopping AT the first occupied square (which is
+ * included: the piece standing there is what you can see). Rays are the same offsets the
+ * generator already uses for legality, so this is not a second move generator - only the
+ * "does this ray stop here" read, run from each of `side`'s pieces instead of towards a
+ * target square. A knight's and a king's ray is ONE step long, because one step is the
+ * whole move they have: each square they name is seen, occupied or not, and there is
+ * nothing further along that line to be blocked by.
+ *
+ * A pawn's rays are its two capture squares, occupied or not (its forward squares are
+ * not rays: a piece sitting directly in front of a pawn is not visible to it, which is
+ * the same answer as "you may not move there"). No cumulative memory: this is a pure
+ * function of the board, which is why a redacting variant needs no new state field and
+ * no change to replay determinism.
+ *
+ * Returns 64 flags in board-array order (a1, a2, ... a8, b1, ... h8).
+ */
+export function litSquares(board: string[], side: Side): boolean[] {
+  const lit = new Array<boolean>(64).fill(false);
+  const white = side === "white";
+  for (let idx = 0; idx < 64; idx++) {
+    const p = pieceAt(board, idx);
+    if (p === null || p.side !== side) {
+      continue;
+    }
+    lit[idx] = true;
+    const f = fileOf(idx);
+    const r = (idx & 7) + 1;
+    if (p.piece === "pawn") {
+      // Both capture squares, whether or not something stands on them: a pawn that
+      // could take diagonally knows what is there, and the plan says so.
+      const cr = r + (white ? 1 : -1);
+      for (const df of [-1, 1]) {
+        if (onBoard(f + df, cr)) {
+          lit[(f + df) * 8 + cr - 1] = true;
+        }
+      }
+      continue;
+    }
+    // Two geometries, because the pieces have two geometries. Sliders walk a direction
+    // until something stands in it; a knight's offset and a king's offset ARE the move,
+    // so each names exactly one square and the walk stops there by construction.
+    if (p.piece === "knight" || p.piece === "king") {
+      const hops = p.piece === "knight" ? KNIGHT_OFFSETS : KING_OFFSETS;
+      for (const [df, dr] of hops) {
+        if (onBoard(f + df, r + dr)) {
+          lit[(f + df) * 8 + r + dr - 1] = true;
+        }
+      }
+      continue;
+    }
+    const steps =
+      p.piece === "rook" ? ROOK_DIRS :
+      p.piece === "bishop" ? BISHOP_DIRS :
+      p.piece === "queen" ? [...ROOK_DIRS, ...BISHOP_DIRS] : [];
+    for (const [df, dr] of steps) {
+      let nf = f + df;
+      let nr = r + dr;
+      while (onBoard(nf, nr)) {
+        const to = nf * 8 + nr - 1;
+        lit[to] = true;
+        // The first occupied square is seen and then the ray ends, friend or foe.
+        if (occupied(board, to)) {
+          break;
+        }
+        nf += df;
+        nr += dr;
+      }
+    }
+  }
+  return lit;
+}
+
 // ----------------------------------------------------------------- generation
 
 interface Pending {

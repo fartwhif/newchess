@@ -186,6 +186,13 @@ export interface CommitOptions {
    * stored here is the best answer available now and `settleAck` replaces it
    * with the delivered one. A command whose whole effect is this one commit is
    * already exact, and `settleAck` writes the same bytes it did.
+   *
+   * Two things the body MUST carry, because a retry reads this column back verbatim and
+   * answers a person from it: the log's WHOLE rows (never a rendering of them - a stored
+   * rendering freezes what a hiding variant was saying at commit time into a record that
+   * outlives the game, and then a retry disagrees with a read of the same seqs), and the
+   * `gameNo` those rows were answered against, which is what the actor renders them with
+   * on a retry. `src/actors.ts`'s `ackKeys` is the consumer; `docs/spec-gap.md` #23.
    */
   ack: unknown;
   /**
@@ -202,6 +209,27 @@ export interface CommitOptions {
     endedAt?: number | null;
     result?: string | null;
   };
+  /**
+   * For the table stream: write the live-list columns in the SAME transaction as the
+   * `table.listed` row. A flag that lives only in a column and a row that lives only
+   * in the log can disagree after a crash between the two writes, and the directory
+   * reads the column while a reader of the log reads the row; committing them together
+   * is what makes them one fact rather than two things that must be kept in step.
+   */
+  listed?: { on: boolean; at: number };
+  /**
+   * For the table stream: the series envelope to stamp on the SAME row the events are
+   * appended to, in this transaction. The envelope is what says which game of the
+   * series is in play, who won which, whether an offer is open and who is away - so a
+   * commit that appends `game.ended` but dies before the envelope write leaves the log
+   * and the row telling different stories, and a table whose log ends game 1 while its
+   * envelope never recorded game 1 has lost that result for every later derivation
+   * (`winsOf`, `finishSeries`). Writing it here rather than after the commit returns is
+   * what makes the schema's comment about `tables.pending` a fact instead of an intent.
+   * A commit that is refused (a `SeqConflict`) writes neither, which is the other half
+   * of the same guarantee.
+   */
+  pending?: unknown;
 }
 
 /**
@@ -278,9 +306,25 @@ export async function commitCommand(opts: CommitOptions): Promise<CommitResult> 
           }
         }
       } else {
-        const moved = await tx.$executeRaw`UPDATE tables SET seq = ${opts.expectedSeq + k}
-          WHERE id = ${opts.tableId} AND seq = ${opts.expectedSeq}`;
-        if (moved !== 1) {
+        // One guarded UPDATE carries the counter, the envelope and the list columns, so a
+        // table-stream commit cannot half-land: the seq guard is the WHERE clause, and
+        // everything the commit decides moves with it or not at all.
+        const moved = await tx.table.updateMany({
+          where: { id: opts.tableId, seq: opts.expectedSeq },
+          data: {
+            seq: opts.expectedSeq + k,
+            ...(opts.pending === undefined
+              ? {}
+              : { pending: typeof opts.pending === "string" ? opts.pending : JSON.stringify(opts.pending) }),
+            ...(opts.listed
+              ? {
+                  listed: opts.listed.on,
+                  listedAt: opts.listed.on ? BigInt(Math.trunc(opts.listed.at)) : null,
+                }
+              : {}),
+          },
+        });
+        if (moved.count !== 1) {
           const row = await tx.table.findUnique({
             where: { id: opts.tableId },
             select: { seq: true },
@@ -423,6 +467,9 @@ export interface NewTable {
   sides: string;
   clockWMs: number | null;
   clockBMs: number | null;
+  /** The per-move budget in ms, or null when the table set no deadline. A table may
+   *  set a deadline with no bank, so this column is not an addon to the other two. */
+  clockPMs: number | null;
   expiresAt: number;
   /** Codes to mint in the same transaction, already sealed. */
   codes: { kind: CodeKind; canon: string; seat: number | null; maxUses: number }[];
@@ -451,6 +498,12 @@ export async function createTable(t: NewTable): Promise<void> {
         sides: t.sides,
         clockWMs: t.clockWMs,
         clockBMs: t.clockBMs,
+        // `== null`, not `=== null`: a plain-JS caller that omits the key means "no
+        // per-move pace" exactly as one that names null does, and `Math.trunc(undefined)`
+        // is NaN, which `BigInt` refuses with a RangeError that names neither the key nor
+        // the caller. The store suite is plain JS over `dist/`, so the type that makes the
+        // key required is not a check that runs there.
+        clockPMs: t.clockPMs == null ? null : BigInt(Math.trunc(t.clockPMs)),
         createdAt: now,
         lastPlayerAt: now,
         expiresAt: t.expiresAt,
@@ -543,7 +596,16 @@ export async function sweepExpired(
       await tx.series.deleteMany({ where: { tableId: t.id } });
       await tx.table.update({
         where: { id: t.id },
-        data: { status: "expired", pending: "[]", expiresAt: now + tombstoneDays * DAY_MS },
+        // A tombstone is off the live list by definition, and clearing `listed` in
+        // the same write is what makes "expired tables are not listed" a property of
+        // this row rather than of the list query remembering to filter on status.
+        data: {
+          status: "expired",
+          pending: "[]",
+          listed: false,
+          listedAt: null,
+          expiresAt: now + tombstoneDays * DAY_MS,
+        },
       });
     });
     expired.push(t.id);
@@ -565,6 +627,149 @@ export async function sweepExpired(
     dropped.push(t.id);
   }
   return { expired, dropped };
+}
+
+/**
+ * When did this game have its last word, or null when it has not (or was never played)?
+ *
+ * `src/hiding.ts` needs exactly this answer for every copy of a game's rows on its way
+ * to a socket, and it needs it from a row rather than from an actor's memory: a hiding
+ * rule that depended on a resident actor would let one table read one way while it is
+ * loaded and another way after a restart, and the transports (which live inside the
+ * actor) and the routes (which do not) would then be two answers to one question.
+ *
+ * `series.endedAt` and the `game.ended` row are the same fact written in the same
+ * guarded transaction, so reading the column is not a second opinion about whether the
+ * game ended - it is the log's own statement, read by primary key instead of by a scan
+ * of the stream. That is why this replaces the `game.ended`-row probe this build used
+ * for the log read alone: the row-scan answer was correct but could not be afforded on
+ * a per-ply fan-out, and "correct but too expensive to reuse" is how a rule ends up
+ * applied to one transport and forgotten by the other four.
+ */
+export async function gameEndedAt(tableId: string, gameNo: number): Promise<number | null> {
+  const row = await prisma.series.findUnique({
+    where: { tableId_gameNo: { tableId, gameNo } },
+    select: { endedAt: true },
+  });
+  // Prisma reports a nullable BigInt column as `bigint | null`, and the plain() helper's
+  // number conversion does not apply to a bare `select`, so the narrowing is here.
+  return row === null ? null : row.endedAt === null ? null : Number(row.endedAt);
+}
+
+/**
+ * Has this table played any game to its last word?
+ *
+ * The start position's hiding rule asks this and nothing else: one finished game is
+ * enough to make the opening position reconstructible from that game's whole rows, so
+ * the secret is worth keeping only while every game of the table is still undecided.
+ * Served by the `series` primary key's `tableId` prefix, never by the log's length.
+ */
+export async function hasEndedGame(tableId: string): Promise<boolean> {
+  const row = await prisma.series.findFirst({
+    where: { tableId, endedAt: { not: null } },
+    select: { gameNo: true },
+  });
+  return row !== null;
+}
+
+/** One row of the live-now list: the table's own columns, the two seat names, and
+ *  the watch code a reader would click. */
+export interface ListedRow {
+  id: string;
+  name: string;
+  gameId: string;
+  variant: string;
+  status: string;
+  format: string;
+  seriesLen: number;
+  pending: string;
+  listed: boolean;
+  listedAt: number | null;
+  expiresAt: number;
+  clockWMs: number | null;
+  clockBMs: number | null;
+  clockPMs: number | null;
+  seatNames: (string | null)[];
+  watch: string | null;
+}
+
+/**
+ * The live-now list, answered without faulting a single table actor in.
+ *
+ * Three queries, all of them indexed, and no actor: the directory is read far more
+ * often than any one of the tables it names is entered, and loading twenty tables'
+ * actors to print twenty lines would make the cheapest page on the site the most
+ * expensive one. The table selection is the indexed one the schema exists for
+ * (`@@index([listed, status, expiresAt])`), newest `listedAt` first; the seat names
+ * and the watch code are then read for those ids only, because a row nobody can
+ * open is not a row worth listing.
+ *
+ * A live table is spelled `live` in this build (and `intermission` between the games
+ * of a series, which is still a table a spectator can join); `running` is in the
+ * list for the multi-table status set, so the filter does not have to be rewritten
+ * the day a registration status arrives.
+ */
+export async function listListed(limit: number): Promise<ListedRow[]> {
+  const now = Math.trunc(Date.now());
+  const rows = await prisma.table.findMany({
+    where: {
+      listed: true,
+      status: { in: ["lobby", "live", "intermission", "running"] },
+      expiresAt: { gt: now },
+    },
+    orderBy: [{ listedAt: "desc" }],
+    take: Math.max(1, Math.trunc(limit)),
+  });
+  if (rows.length === 0) {
+    return [];
+  }
+  const ids = rows.map((r) => r.id);
+  const [seats, codes] = await Promise.all([
+    prisma.seat.findMany({
+      where: { tableId: { in: ids } },
+      select: { tableId: true, seat: true, displayName: true },
+      orderBy: [{ tableId: "asc" }, { seat: "asc" }],
+    }),
+    prisma.code.findMany({
+      where: { tableId: { in: ids }, kind: "watch", revokedAt: null },
+      select: { tableId: true, sealedCode: true },
+    }),
+  ]);
+  const names = new Map<string, (string | null)[]>();
+  for (const s of seats) {
+    const pair = names.get(s.tableId) ?? [null, null];
+    if (s.seat === 0 || s.seat === 1) {
+      pair[s.seat] = s.displayName;
+    }
+    names.set(s.tableId, pair);
+  }
+  const watch = new Map<string, string>();
+  for (const c of codes) {
+    if (!watch.has(c.tableId)) {
+      const canon = unsealCode(c.sealedCode);
+      if (canon !== null) {
+        watch.set(c.tableId, canon);
+      }
+    }
+  }
+  return plainRows(rows).map((r) => ({
+    id: r.id,
+    name: r.name,
+    gameId: r.gameId,
+    variant: r.variant,
+    status: r.status,
+    format: r.format,
+    seriesLen: r.seriesLen,
+    pending: r.pending,
+    listed: r.listed,
+    listedAt: r.listedAt,
+    expiresAt: r.expiresAt,
+    clockWMs: r.clockWMs,
+    clockBMs: r.clockBMs,
+    clockPMs: r.clockPMs,
+    seatNames: names.get(r.id) ?? [null, null],
+    watch: watch.get(r.id) ?? null,
+  }));
 }
 
 /**
@@ -817,6 +1022,13 @@ export async function setTableStatus(tableId: string, status: string): Promise<v
   await prisma.table.update({ where: { id: tableId }, data: { status } });
 }
 
+/**
+ * Stamp an envelope WITHOUT appending a row. `commitCommand`'s `pending` option is the
+ * normal path - the envelope travels with the events it describes - and this is the one
+ * caller that has no row to attach it to: `enter` records which sessions arrived through
+ * an `organizer` code, and spending a credential writes no table-stream event. Losing
+ * that write costs a session its permission to list the table, not the table its history.
+ */
 export async function setTablePending(tableId: string, pending: unknown): Promise<void> {
   await prisma.table.update({ where: { id: tableId }, data: { pending: JSON.stringify(pending) } });
 }
@@ -868,6 +1080,11 @@ export async function findCommand(tableId: string, cmdId: string): Promise<Comma
  * than the ack that was lost - which is not the promise `docs/protocol.md`
  * makes. The settle runs once per command, from the actor's own serialized
  * link, after the last commit has landed.
+ *
+ * The `body` is written verbatim, so this is where the two promises about the record are
+ * either kept or broken: the actor sends the log's whole rows plus the `gameNo` they belong
+ * to, and `src/actors.ts` re-renders them when a retry asks - fog while that game is still
+ * secret, whole after. See `CommitOptions.ack` above and `docs/spec-gap.md` #23.
  *
  * Only called for a `cmdId` that just committed (the actor's replay path
  * short-circuits before its handlers run), so the row is always there.

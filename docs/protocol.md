@@ -216,8 +216,9 @@ it is rate-limited in the `enter` class.
 |route|body|
 |---|---|
 |`POST /api/create`|`{game,variant,format,seriesLen?,sides?,`|
-||`clock?,name,tableName?,hints?}` - makes a|
-||table and seats the creator at seat 0|
+||`clock?,name,tableName?,hints?,start?}` -|
+||makes a table and seats the creator at|
+||seat 0|
 |`POST /api/resolve`|`{code}` - side-effect-free preview|
 |`POST /api/enter`|`{code,name?,lastSeq?}` - the only route|
 ||body carrying a code|
@@ -231,6 +232,33 @@ it is rate-limited in the `enter` class.
 `{ok,version,games:[{id,variants}]}` (`version` is `dev` unless the container
 bakes `APP_VERSION`).
 
+`GET /api/live[?limit]` -> `{ok,limit,tables:[{…}]}`: the live-now directory,
+the one read on this server that asks for **no credential** and names tables the
+reader has never met (§7 states why that is safe, and `setListed` below states
+who puts a table on it). `limit` is clamped rather than refused - default 20,
+max 50, no error for `?limit=999` - and the answer carries `no-cache` with **no**
+`Vary`, because every reader of one URL gets the same bytes.
+
+`POST /api/resolve` answers `{ok,preview:{kind,tableId,name,status,game,variant,`
+`format,seriesLen,sides,clocks,hints,start,hides,listed,seat,seatNames,myRole,`
+`expiresInDays,headline}}` and changes nothing on the table - it is the read a door
+runs before it spends anything. Three of those fields exist only because a door
+cannot infer them: `start` (does this table open from a pasted position, and what
+is it), `hides` (does this variant hide information, i.e. should the door promise
+fog at all) and `listed` (is this table on the directory anybody can browse).
+`hides` is the MODULE's answer about the variant, never a name match - the
+platform keeping its own list of which games mean fog is what the module contract
+exists to prevent. `myRole` is what the presented code buys (`player` for an
+Invite/Resume/Organizer, `watcher` for a Watch) and `seat` which chair, so a
+second tab on an Invite code learns it will be refused before it spends the code.
+`start` is the one field in this answer that the hiding rule may null: on a table
+whose variant hides information and that has not yet played one game to its last
+word, the opening position IS what the board is withholding, and this is the read
+a stranger gets before they are seated and before they have earned the fog. The
+`null` here is the same null the same reader gets from `table.created` and from
+`projection.table.start` (§5). A null `start` is also the ordinary answer for a
+table that opens from the standard start, which has no opening to withhold.
+
 Reads, all keyed by a **watch** code in the path - the one credential allowed
 in a URL, because it is public and shareable, and what makes chat unfurling
 work:
@@ -239,6 +267,8 @@ work:
 |---|---|
 |`GET /w/<code>`|the HTML door plus `og:` unfurl tags|
 |`GET /w/<code>/events?g&from&to[&download]`|a stored range of one stream|
+||[&format=json|pgn]: the same rows, or one|
+||game rendered as a text file (§6)|
 |`GET /w/<code>/view?seq&g`|a projection folded to a past seq,|
 ||in the perspective of whoever bears a token|
 |`GET /w/<code>/stream`|SSE for the table stream, or `?g=N` for one game's|
@@ -254,11 +284,41 @@ no copy of the code at all (measured).
 to `alternate` when a value is outside the known set (`single` / `bestOf` /
 `playN`, `alternate` / `random` / `fixed`); `seriesLen` is forced to 1 for a
 `single` and to at least 1 otherwise. An unknown game or variant is 409
-`unknown_variant`; a non-positive clock pair is 400 `bad_command`. `name` is the
+`unknown_variant`. `start` is validated by the module before the table exists (see
+below), so a create that pastes an impossible position has made nothing. `name` is the
 **player's own** name and is the required one: a create with no `name`, or one the
 48-character clamp empties (a name of only spaces), is 400 `bad_name` whose message
 names that field - `tableName` is optional and its absence is never an error, so the
 refusal must not read as a complaint about the table-name box.
+
+`clock` is `{wMs,bMs,perMoveMs}`: the bank is both-or-neither, at least one of the
+three must be present, and each number is bounded (`perMoveMs` 1000..86400000). The
+pace is refused 400 at `create` because it decides when a game ends: three modes
+fall out of it and each is a real game - banks alone (today's behaviour),
+`perMoveMs` alone (correspondence: no bank, a move is due within the budget and
+nothing else), or both. The unused part of a move's budget does **not** roll over
+into the next move's deadline; an increment is a different game with a different
+unfairness profile, and would be its own field with its own argument.
+
+`start` is a FEN string (max 512 bytes) that the **game module** validates: the
+platform hands it to `normalizeStart`, stores the canonical string the module
+returned in `table.created.start`, and never parses it, exactly as it never parses
+a piece name. A bad one is 400 `bad_config` carrying the module's own sentence
+(`rank 3 names 61 squares`, `white has 2 kings`, `a pawn on a1 cannot exist`,
+`epTarget c3 cannot follow any last move`) - the server refuses the positions a
+FEN can spell but chess cannot be, and refuses none of the positions that are
+legal but unreachable from the start. The start applies to every game of that
+table's series, including a rematch: a best-of-3 whose game 2 silently returned
+to the standard start would be about two different games.
+
+Because the position is a fact of the whole SERIES, it is stored on one row: the
+normalized string goes into `table.created` (the table stream's seq 1) and the
+module's `init` opens from the config key the actor passes down, which is the same
+string. A reader's copy of that row may be nulled (§5); the STORED row is never
+nulled, so a replay, a takeback-fold and a text export all open on the board the
+game actually opened on. The export can afford to print it - `[FEN "..."]` in the
+file - precisely because a hidden-information game exports nothing until nothing
+is hidden any more.
 
 `hints` is the per-seat legal-move-dots handicap, `[seat 0, seat 1]`: whose board
 paints the target dots. `hintsOf` (`src/actors.ts`) is the one reader, and it is
@@ -293,6 +353,8 @@ requires `type` to sit flat too (it does, in the flat spelling).
 |`respond`|`{proposalId,accept,cmdId}`|the other seat answers; no minimum age|
 |`rotateCode`|`{kind,cmdId}`|new code, new generation, old sessions dead|
 |`leave`|`{cmdId}`|vacates the seat, keeps the table|
+|`nudge`|`{cmdId}`|player-only; asks the other seat to come back|
+|`setListed`|`{on,cmdId}`|only a session admitted by an organizer code|
 |`ping`|socket `{}`, HTTP `{cmdId}`|presence heartbeat; writes nothing|
 
 `gameNo` on `move` defaults to the game in play. `ready` is pressed in an
@@ -300,16 +362,65 @@ intermission, and both seats must press it, so neither side starts a game the
 other is not in. `resign` is unilateral. `ping` refreshes the session's idle
 window, writes nothing, and never slides the table's TTL - and it needs no
 `cmdId` over the socket (it is answered before the command path) but does over
-HTTP, where a body without one is 400 `bad_command`. `propose` kinds, by who
-answers them: `draw` is the one kind the game module accepts (it lives in the
-game state); `takeback` is routed to the module too but refused there (`"the
-chess module accepts only the \"draw\" proposal in this build"`); `endSeries` and
-`abandon` are answered by the table actor; `rematch` has an actor-side answer but
-is unreachable (a live table has no finished series, and on a finished one the
-game-over gate answers first - see §9); `extend`, `shorten` and `swapSides` are
-refused by the actor (`"… is not available in this build"`). So the kinds a client
-can drive to a verdict are `draw`, `endSeries` and `abandon`. `respond` is
-answered by the other seat, with no minimum age on the offer.
+HTTP, where a body without one is 400 `bad_command`.
+
+`propose` kinds, by who answers them: `draw`, `takeback`, `extend` and `shorten`
+are answered by the **game module**, because what they change is this game's state
+- its result, its board, its clocks. `endSeries` and `abandon` are answered by the
+table actor, because what they change is the series. `rematch` has an actor-side
+answer but is unreachable (a live table has no finished series, and on a finished
+one the game-over gate answers first - see §9); `swapSides` is refused by the
+actor. So the kinds a client can drive to a verdict are `draw`, `takeback`,
+`extend`, `shorten`, `endSeries` and `abandon`. `respond` is answered by the other
+seat, with no minimum age on the offer.
+
+`takeback` is `arg:{plies}`, optional, default 2, 1..8; the count is in the offer
+text so the answerer knows what they are consenting to. It writes one game-stream
+row (`game.undone`, §5), refuses `ply === 0`
+("the game has not started, so there is nothing to take back"), refuses to undo
+more than was played ("that would undo 5 plies and only 3 have been played"), and
+is refused `game_over` once the game has ended - an end is a row, and an offer
+that outlived one would be a time machine. A move supersedes an open takeback
+exactly as it supersedes a draw offer. **No clock is refunded**: the row's
+`clocks` are the values the state already had and `clockAtMs` is the takeback's
+instant. Undoing a blunder and getting the thinking time back is buying a second
+try with somebody else's patience; asking for it back is what `extend` is for.
+
+`extend` and `shorten` are `arg:{ms}` (1000..86400000) and move **both** seats'
+banks by the same amount - an offer that advantages its own offerer is not an
+offer, it is a rule change one player made. They apply to the current game only:
+a new game is built from the table's configured pace, and the refusal for a table
+with no clock is `that table has no clock to extend`. `shorten` is refused when it
+would flag somebody on the spot ("that would leave black with -40 s"). With
+`perMoveMs` set, both deadlines move with the bank; an extension that pushes the
+deadline past the bank is an extension of the bank only.
+
+`swapSides` stays refused, and the reason is the deliverable: colours are *derived*
+(seed plus game number, pinned so a replay reproduces them), so a mid-series swap
+is a change to the derivation, and a log whose replay no longer reproduces the
+colours is a log that has started lying. If it ever ships it is a `sidesSwapped`
+row the derivation reads, not a config edit.
+
+`nudge` needs no seat in the body, writes one table-stream row
+(`presence.nudged`, §5) and is answered by the seat the bearer holds. A watcher is
+refused `not_your_seat` like any other verb. It refuses when nobody is seated in
+the other chair (`nobody is seated in the other chair to nudge`) and inside its
+cooldown: `you nudged them 40 s ago - a new nudge waits 120 s`. The cooldown is
+`NUDGE_COOLDOWN_SECONDS` (default 120) and is judged from the row that seat
+already wrote, not from a per-IP counter - a per-table or per-IP lockout would let
+anybody holding the public watch link freeze a player out of their own game (§7
+refuses that shape), and the nudge is per seat for the same reason. It rides the
+`cmd` bucket as well: the bucket bounds the request, the cooldown bounds the ask.
+
+`setListed` is `{on:true|false}`. The finished-table gate answers first for free;
+past it, only a session admitted by an **organizer** code may use it - a session
+holding a resume or an invite is refused `not_your_seat` with "only the organizer
+code can list a table". Listing is that code's first exercise: M1 mints an
+organizer code per table with seat 0's resume powers and no admin authority, and
+publishing a table is an act on the table, not on the seat. The command writes the
+row AND the `listed`/`listedAt` columns in the same commit, so the directory and
+the log cannot disagree, and `on:false` is the same row type with the flag flipped
+- there is no `table.unlisted`.
 
 `cmdId` is 8-64 characters of `[0-9A-Za-z_-]`. Every committed command records
 its `cmdId` with its ack: **a repeat of a committed `cmdId` returns the stored
@@ -332,6 +443,21 @@ record is rewritten to the full answer a command actually delivered, so a client
 that lost the ack can resend and rebuild exactly the rows it missed. Treat
 `projection` as the complete word for a command, not `events` - a command that
 ends the series acks only its final commit (see §9).
+
+What the record KEEPS is the log's whole rows plus the number of the game they
+were answered against (`{ok,seq,gameNo,events}`), and the rendering §5 describes is
+chosen when the answer leaves, not when the row was committed. On a table that hides
+nothing that is the same bytes either way, and every replay measurement in this
+repository is such a table. On one that hides information the two are different
+statements, and the difference is the promise: a retry of a dark game's ply answers
+those rows fog while that game is still secret - the same answer a range read of the
+same seqs gives - and whole once the game has had its last word, which is also when
+that read goes whole. `gameNo` is why the second half works: the record says which
+game's hiding its rows are subject to, so a reply for a later game of the series
+cannot be fogged by an earlier game's answer, and a reply of a finished game cannot
+be fogged by a table that is still playing. A stored rendering would have frozen one
+moment into a row that outlives it; #23 in `docs/spec-gap.md` is the decision and its
+reasoning.
 
 Failure: JSON with **no body echo**, `{ok:false, code, message}`. The no-echo
 rule is load-bearing for `enter`, whose body *is* a claim-once credential: an
@@ -403,23 +529,28 @@ are `(streamId, seq, ts, actor, type, payload)`; `actor` is `server` or
 |---|---|---|---|
 |`table.created`|table|server|`tableId, name, game, variant,`|
 ||||`format, seriesLen, sides, clocks, hints,`|
-||||`seatNames, expiresAt`|
+||||`seatNames, expiresAt, start`|
 |`seat.claimed`|table|server|`seat, displayName`|
 |`seat.ready`|table|seat N|`seat`|
 |`seat.left`|table|seat N|`seat`|
 |`presence.left`|table|seat N|`seat, absentSince`|
 |`presence.joined`|table|seat N|`seat`|
+|`presence.nudged`|table|seat N|`seat, bySeat`|
+|`table.listed`|table|seat N|`on, bySeat`|
 |`game.started`|game then table|server|`gameNo, seatColor`|
 |`game.move`|game|seat N|`ply, seat, san, from, to, from2,`|
 ||||`to2, piece, captures, ep, castle,`|
 ||||`promotes, double, check, mate,`|
 ||||`stalemate, at, halfmove, fullmove,`|
 ||||`clocks, castling, epTarget, posKey`|
-|`clock.tick`|game|server|`clocks, at`|
+|`game.undone`|game|seat N|`ply, taken, restored, pos,`|
+||||`clocks, clockAtMs, bySeat`|
+|`clock.tick`|game|server|`clocks, at`, plus `dueAtMs` only when|
+||||the pace changed (an accepted|
+||||`extend`/`shorten`)|
 |`game.ended`|game|seat N|`reason, winnerSeat, ply` plus the|
 ||||reason's fields, listed below; a flag|
 ||||is written by `server`, not a seat|
-|`game.ended`|table|server|the game row's fields plus `gameNo`|
 |`intermission.started`|table|server|`gameNo`|
 |`proposal.opened`|game|seat N|`proposalId, kind, bySeat, openedAt`|
 |`proposal.opened`|table|seat N|`proposalId, kind, bySeat,`|
@@ -436,6 +567,44 @@ are `(streamId, seq, ts, actor, type, payload)`; `actor` is `server` or
 |`code.rotated`|table|seat N|`kind, seat, bySeat, generation,`|
 ||||`grouped`|
 
+`table.created`'s `clocks` is `{w,b,perMove}` (`perMove` null when the table set
+no deadline) and its `start` is the normalized FEN string, or null for the
+standard start. Both are in the row rather than only in the table's `config`
+column because the row is what a replay and an export must reproduce: a recording
+whose `table.created` did not name its start opens to the wrong board, and a pace
+rule that is not in the log cannot be folded from the log. The start is stored as
+a **string** - short, normalized, human - because a normalized string is stable
+where a parsed object invites a future field to drift.
+
+`presence.nudged` is a log row and not a transport-only frame, and that is the
+whole feature: a row is why a seat that returns in an hour still sees that they
+were asked, and it is why "transparency replaces trust" is not bent - the nudge is
+public. A nudge lands in an open tab and in the log; there is no push, and the row
+is what makes it survive a closed tab. There is no read/unread flag beside it
+because there is nowhere honest to put one (client storage is the session token in
+`sessionStorage`): the row's AGE is the message, and a nudge older than the
+cooldown is history rather than a notification. `table.lastNudge`
+(`{to, from, at}` or null) is the projection's copy.
+
+`table.listed` is the directory's own row; the `listed`/`listedAt` columns are an
+index on it, not a second truth - the pair is reproducible from these rows.
+`on:false` is the same type with the flag flipped rather than a second event type,
+because "not on the list" is the same affordance in the other position. `on` goes
+false in the same commit that writes `table.finished`, and the sweep clears it on
+tombstone, so the directory cannot hold a decided or dead table, and "a listed
+table nobody is playing" is a lobby rather than a lie.
+
+`game.undone` is a **checkpoint row**, not an edit: `restored` carries the whole
+position in exactly the shape `init`'s position override takes (`board, turn,
+castling, epTarget, halfmove, fullmove`), `pos` carries the repetition map with
+the undone plies' occurrences decremented (a key deleted at 0), and the fold
+ASSIGNS from it - the same self-correcting property `clock.tick` has. An un-apply
+stack would have to re-derive the counts and the ep/castling rights from the plies
+it removed, i.e. re-run legality the log already judged. `ply` is the plies left
+after the undo. The log grows; it never shrinks - rows `1..k` digest the same
+before and after an undo, which `scripts/verify.sh` §14 asserts rather than
+asserts in prose.
+
 `game.ended` by reason: `mate` and `stalemate` add `winner` (a colour or
 `draw`); `threefold` adds `posKey, count`; `fiftyMove` adds `halfmove`;
 `resign` adds `by` (the colour that resigned); `agreement` adds `acceptedBy,
@@ -449,14 +618,107 @@ needs no client-side fold; `at` is what makes a fold's clock accrual exact, and
 `clock.tick`'s `at` is the instant its `clocks` were true. `posKey` is the
 repetition key (8 rank strings joined `/`, rank 8 first, plus turn, castling
 rights and the ep square or `-`), and it is what lets the server - not a client
-- award threefold repetition. `code.rotated`'s `seat` names the row that was
-replaced (null for a watch link, the other seat for an invite) and `bySeat` the
-player who pressed it; only `grouped` is logged, because a new code is not
-public to watchers.
+- award threefold repetition. `san` is THIS SERVER'S spelling, not SAN: `from` +
+`to` plus the promotion letter (`e2e4`, `e7e8K`, `e1g1`) - no piece letter, no
+disambiguation, no `+`/`#`, because the check and mate FLAGS are on the row and
+are the authority while the text is only a rendering of them. `docs/spec-gap.md`
+#21 records why that spelling outlived its naming, and why the redaction list
+below makes real SAN a decision to take on purpose rather than inside another
+feature. `code.rotated`'s `seat` names the row that was replaced (null for a watch
+link, the other seat for an invite) and `bySeat` the player who pressed it; only
+`grouped` is logged, because a new code is not public to watchers.
 
 A game-ending command writes the game's rows on the game stream and the
 table's tail (`game.ended` with `gameNo`, then `intermission.started` or
 `table.finished`) on the table stream, in one queue turn per stream.
+
+### What a read may not show
+
+A variant that hides information says which fields it hides: `hidesInformation`
+names the variant and `hiddenLogFields` names the keys. The platform switches on
+neither name, and never on a variant - the module answers, and the read nulls the
+keys it was told to null on **every row of that game's stream** and adds one
+body-level `redacted:true` plus one `note`. Three things must hold for a row to
+be redacted: the variant hides something, **this** game has not had its last
+word, and the table is still `lobby` or `live`. A series awarded by an accepted
+`abandon`, or a table whose TTL ran out mid-game, leaves a game stream with no
+end row of its own, and its rows are answered whole: nobody is left with an
+advantage to protect. **The end of a game is never redacted**: once that game's
+stream holds its `game.ended` row the same read answers whole rows to every
+reader, including a seated player, because the result and the final position are
+already public. A finished game is a record; the promise was about the game while
+it runs, and that is the only window in which a move carried information nobody
+had yet been given.
+
+|what the read does|the keys|
+|---|---|
+|**kept**, for every reader, in both states|`ply`, `seat`, `at`, `from`, `to`,|
+||`from2`, `to2`, `clocks`, `clockAtMs`,|
+||`gameNo`, `proposalId`, `accept`, `taken`,|
+||`bySeat`, `reason`, `winnerSeat`, `flagged`,|
+||`acceptedBy`, `proposedBy`, `by`|
+|**nulled** while the game runs, **kept** once|`piece`, `san`, `captures`, `promotes`,|
+|its game has had its last word - for every|`ep`, `castle`, `double`, `check`, `mate`,|
+|reader, a seated player included in both|`stalemate`, `posKey`, `castling`,|
+|directions|`epTarget`, `restored`, `pos`|
+
+Why that line. A hidden-information game's hiding place is the board a player is
+shown, not that game's own log: a log that could not say which square a piece left
+cannot be replayed at all, so `from` and `to` stay. The nulled keys name the
+piece, the destination's contents, or the position itself - `piece`, `san`,
+`captures` and `promotes` say what moved and what was taken; `ep`, `castle` and
+`double` prove where the mover's pieces had been, which names them; `check`,
+`mate` and `stalemate` announce a threat a watcher should not own yet; and
+`posKey`, `castling` and `epTarget` **are** the position - `posKey` is a full
+board spelled out, and a watcher who can read it has been handed the engine's
+view. `restored` and `pos` are on the list together because a takeback's payload
+is the same position written twice: `restored` as a board map, `pos` as the
+repetition map whose **keys are themselves full position strings**. Nulling one
+and keeping the other would hand a reader every position the game has passed
+through, each one named. A key is **nulled, never deleted** - a reader that asked
+for a field must be able to tell "the server is not telling you" from "this move
+had no such field", which is the contract the projection already keeps.
+
+The one key the **platform** withholds is `start`, the table's opening position,
+and it lives on the table stream's `table.created` row. It is not in
+`hiddenLogFields` (that list is the module's answer about its own rows) and a
+module that named it there is rejected at startup. While it is secret it is nulled
+on the table stream too - the projection's `table.start`, the door's preview and
+the row read alike - and it goes public the moment the table has played one game
+to its last word, which is also the moment that game's rows go whole. The reason
+it is a key at all: `game.move` rows keep `from` and `to`, so a reader who knows
+the opening position can put every piece back where it ever stood, i.e. replay the
+whole game out of the log. A table that opens from the standard start has nothing
+to withhold and its `start` is `null` in every copy - the public answer, not a
+redaction. So the accurate rule is: a dark table's **game** stream carries the
+module's keys nulled while its game is secret, and its **table** stream carries
+exactly one key, `start`, nulled while the opening is secret. Nothing else on
+either stream is ever touched.
+
+This is applied to **every copy of a row on its way to a reader**, not to the log
+route alone, because there are more copies of a row than there are routes: the
+HTTP log read; the live frame a commit fans out; a reconnect's catch-up tail
+(`hello`'s `lastSeen`, `Last-Event-ID`); the command ack that hands the mover the
+rows its own command wrote; and the projection. `src/hiding.ts` is the single
+implementation and `src/hiding.ts:redactRows` the single application, so the flag,
+the sentence and the bytes are one rule's output. The log itself is never edited on
+the way out - a redaction that nulled in place would null it on the way in as well,
+and a game would end with a log that no longer says what was played.
+
+The ack's copy deserves its own sentence, because it is the one copy that is stored
+twice. `commands.ack` holds the log's **whole** rows plus the `gameNo` they belong
+to, and the rendering a `cmdId` replay answers with is computed from the rule's
+answer at the moment of the replay (§3) - so the copy a retry reads out of the
+commands table agrees with a range read of the same seqs in both directions, fog
+while the game is secret and whole after, instead of keeping whichever rendering was
+current when the command first landed. That record is also what the ack a client saw
+was built from, so a retry and its original differ at most by the flip of the rule
+between the two moments, never by which rows were chosen or by their seqs.
+
+The same coupling is why a text export of a hidden-information game is refused
+until its game ends: the file is one render of the log that every reader gets the
+same copy of, so the redaction cannot be per-reader, and a file that said `1. e4`
+would leak in the one form nobody can un-read.
 
 ### Transport-only frames
 
@@ -586,9 +848,15 @@ which is also the server's evidence that a seat is present (see section 8).
 |---|---|
 |anything under `/api/`|`no-store`, set before the handler|
 ||runs, so failures carry it too|
+|`GET /api/live`|`no-cache`, and **no** `Vary`: one|
+||url, one byte sequence, for every reader|
 |the door and `/events` at or above the head|`no-cache`|
 |`/events` with `to` below the head|`public, max-age=31536000,`|
-||`immutable`|
+||`immutable` - **except** on a range whose|
+||read withheld anything, which is `no-cache`|
+|`/events?format=pgn` of a game whose rows|`public, max-age=31536000, immutable`|
+|can no longer change (see below), while its|while its game runs on a table that is|
+|game runs|still playing|
 |`/w/<watch>/view?seq=` (a replay read)|`no-cache` plus `Vary: Authorization`|
 |`/main.<content-hash>.js`|`public, max-age=31536000, immutable`|
 |other static|`public, max-age=0` (express's default, measured)|
@@ -596,12 +864,38 @@ which is also the server's evidence that a seat is present (see section 8).
 Measured on a scratch table with head 3: `?from=1&to=1` is `immutable`,
 `?from=1&to=99` and `?from=1` are `no-cache`. The immutability test is on the
 `to` the client asked for, not on the clamped range it got back - asking for a
-range that reaches the head is asking for something that can still change. A
+range that reaches the head is asking for something that can still change - and a
+below-head range of a game that is still hiding information is `no-cache` for the
+same reason: what flips is the RENDERING, not the stored bytes. A
 replay scrub is a sequence of immutable below-head reads plus
 `GET /w/<watch>/view?seq=N`, which is why "rewind" needs no client-side undo
 stack. `?download` returns the same JSON as an attachment
 (`Content-Disposition: attachment; filename="newchess-<tableId>.json"`), pretty
 printed with a 1-space indent, and is `no-cache`.
+
+`?format=pgn` asks for one game rendered as a text file rather than for a range
+of rows: `Content-Type: text/plain; charset=utf-8`, `?download` composing on top
+of it with `filename="newchess-<tableId>-game<N>.pgn"`, `?g=N` picking the game
+exactly as it picks one for the JSON read (an absent `g` means the game being
+played now, and a lobby table has no such game and says so). The bytes come from
+the module that wrote the rows (`exportFile`), because a text format is a game
+fact: a platform that rendered them would have to know what a ply is. A game of a
+variant that hides information exports nothing (`409 bad_command`) until its game
+has had its last word. `format=json` is
+today's JSON, and an absent `format` is byte-for-byte what it is today. A format
+the game does not answer is 400 `bad_command`.
+
+The render's cache rule is the export's seal, and it is asked of the STORED rows
+(`hiding.gameIsFinal`, which reads the `series.endedAt` the same transaction that
+writes a game's `game.ended` row stamps, or answers "this table has stopped
+playing"), never of an actor's live belief - an actor's cache would have to guess,
+and "this file never changes again" is exactly the kind of claim that must not be
+a guess. A sealed game gets a year with `immutable`; a running game gets
+`no-cache`, and so does a below-head JSON range whose game is still hiding
+information, because the day that game ends the same url answers whole rows and an
+immutable copy taken that morning would otherwise serve a finished game as still
+hidden. `?format=pgn` is the only route on this server that consults the store
+before answering about a game, and that is the point of the question.
 
 `Vary` on the replay read is not decoration: ONE url now has two answers. Seat 0
 sees white below and seat 1 sees black below, because `myColor` (and the status
@@ -626,6 +920,7 @@ watch link lock the real player out of their own game.
 |`resolve`|`POST /api/resolve`|10/min|5|
 |`enter`|`POST /api/enter`, `POST /api/create`|20/min|5|
 |`cmd`|`POST /api/cmd/<tableId>`, `POST /api/hello`|60/min|20|
+|`list`|`GET /api/live`|30/min|10|
 
 Measured from a fresh IP on a scratch server: 5 `resolve` calls, then 429; 5
 `enter` calls, then 429; 20 `cmd` calls, then 429. Every miss is the same
@@ -637,6 +932,29 @@ The buckets are a `Map`, not a table: an IP lives only as long as its bucket
 does, and entries idle for more than an hour are pruned once the map passes 50
 000. A body over 256 KB is refused 400 before it is parsed.
 
+`GET /api/live` is the one read on this server that asks for **no credential at
+all** - no token, no code, not even `?token=` in the query, which the client
+deliberately never sends even though `apiPost` would tack it on. It is guarded by
+a token bucket and by nothing else, and it may be because a live directory is not
+a lookup - the reader does not already hold a secret, and the answer is a list of
+things the organizer chose to publish. That is also why the route does not reuse
+the one-token-guard `preview`/`enter` share for links: a directory has no token to
+guard, and a guard for a thing that has no credential would only make the read
+look like a lookup it is not. Nothing may be added to that read that a guesser
+could not otherwise learn by asking twice: `expiresInDays` is a coarse number
+derived from `Date.now()`, which the response's own `Date:` header gives anybody
+anyway; a raw `expiresAt` or an `id` would be the kind of exact fact a listing is
+not supposed to hand out.
+
+`list` is the loosest class on purpose - 30/min with a burst of 10 - because the
+cost of a hit is one indexed query over a table with a `LIMIT` and no actor load,
+and because the client's honest usage is a refresh: a person watching the lobby
+reload every 30 s is 2/min, and a burst of 10 covers a page that reloads itself
+twice plus a person who clicks reload impatiently. It is still a bucket, because
+an unauthenticated route with no guard is the one route a script can hammer
+forever, and every miss is the same shape, size and timing as every other miss:
+`{"ok":false,"code":"rate_limited","message":"too many attempts from here, slow down"}`.
+
 Guess odds, from the entropy table and the bucket above them, and not from any
 count of live tables (which nobody has measured): a `resume` code is a 60-bit
 space, so a random guess is about 1 in 10^18 per attempt, and the specs'
@@ -646,7 +964,9 @@ guess for a single target, and the Tournament Spec's own figure for that class
 - about 1 in 10^7 per guess against 100 000 open codes - is the same arithmetic
 seen through many targets. `src/api.ts` states the single-target pair:
 60-bit resume against 20/min, about 1 in 10^18; 40-bit invite against 20/min,
-about 1 in 10^12.
+about 1 in 10^12. A `watch` code is the 48-bit public one, and no odds are quoted
+for it because it guards nothing secret: guessing one buys a read of a table whose
+link was already meant to be shared.
 
 ## 8. Lifetime and expiry
 
@@ -725,25 +1045,28 @@ shown as away for 3 hours can never be refused for being away 0 hours.
 
 ## 9. Gaps measured in this build
 
-Reported rather than papered over. Two deviations this section first listed have
+Reported rather than papered over. Three deviations this section first listed have
 since been fixed in `src/` and covered by tests, so they now belong to the body and
 are gone from this list: `presence.joined` reaches the log when a seat's first
 socket arrives (it used to be counted *after* `attach` registered that socket, so
 the arriving socket was itself the presence the check was looking for and the emit
-was skipped), and a game-scope `draw` offer lapses on the server's own `tick` even
+was skipped), a game-scope `draw` offer lapses on the server's own `tick` even
 when the table has no clocks (the module now drops due offers before its early
-`clock` return, so a no-clock table no longer keeps a dead offer answerable). What
-follows are the deviations that still hold in this build.
+`clock` return, so a no-clock table no longer keeps a dead offer answerable), and
+`takeback`, `extend` and `shorten` are answered by the module instead of refused -
+`"the chess module accepts only the \"draw\" proposal in this build"` is no longer
+what this build says. What follows are the deviations that still hold in this
+build.
 
-1. **`rematch` is unreachable; four offer kinds are refused on purpose.**
+1. **`rematch` is unreachable, and `swapSides` is refused on purpose.**
    `propose {kind:"rematch"}` is only meaningful once a series is decided, but
    every verb except `rotateCode` on a finished table is refused by the "this
    table is finished" gate before the rematch logic is reached - measured `403
    game_over`, "this table is finished (seriesComplete)". The `respond`-side
    rematch branch (restart in place, `series.restarted`) therefore has no way in.
-   `extend`, `shorten` and `swapSides` are refused by the actor (`"swapSides" is
-   not available in this build`); `takeback` is refused by the module (`"the chess
-   module accepts only the \"draw\" proposal in this build"`). `draw`, `endSeries`
+   `swapSides` is refused by the actor, and §3 gives the reason that outlives the
+   refusal: colours are derived, and a mid-series swap is a change to a derivation
+   a replay must reproduce. `draw`, `takeback`, `extend`, `shorten`, `endSeries`
    and `abandon` are the kinds a client can actually drive to a verdict.
 
 2. **A command that commits twice acks only its last commit.** Accepting

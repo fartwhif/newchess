@@ -76,14 +76,19 @@ async function rawTable(opts) {
     id,
     name: o.name ?? "api fixture",
     gameId: "chess",
-    variant: "standard",
-    config: { format: "single", seriesLen: 1, sides: "fixed" },
+    variant: o.variant ?? "standard",
+    config: { format: "single", seriesLen: 1, sides: "fixed", ...(o.start ? { start: o.start } : {}) },
     status: o.status ?? "lobby",
     format: "single",
     seriesLen: 1,
     sides: "fixed",
-    clockWMs: null,
-    clockBMs: null,
+    // The pace lives in columns because a file header and a directory row are
+    // decided on them, not on the config blob: a fixture that played a timed game
+    // without stamping the columns would be a table whose rows and columns told
+    // different stories about its clock.
+    clockWMs: o.clock ? Math.trunc(o.clock.wMs ?? 0) || null : null,
+    clockBMs: o.clock ? Math.trunc(o.clock.bMs ?? 0) || null : null,
+    clockPMs: o.clock?.perMoveMs === undefined ? null : Math.trunc(o.clock.perMoveMs),
     expiresAt: o.expiresAt ?? Date.now() + 7 * DAY_MS,
     codes: [],
   });
@@ -135,7 +140,7 @@ async function rawEvent(tableId, type, payload, expectedSeq) {
 async function seededGame(opts) {
   const o = opts || {};
   const m = require("../dist/chess/module.js").chessModule;
-  const id = o.id ?? (await rawTable({ status: "live" }));
+  const id = o.id ?? (await rawTable({ status: "live", name: o.tableName, clock: o.clock }));
   const watch = await rawCode(id, "watch", null);
   const resume0 = await rawCode(id, "resume", 0);
   const resume1 = await rawCode(id, "resume", 1);
@@ -654,7 +659,12 @@ test("create refuses a name it cannot print, a clock it cannot run and a game it
   assert.equal(failureOf(blankName), "bad_name", "a name of only spaces is refused too");
   const badClock = await api("POST", "/api/create", { body: { name: "Matt", clock: { wMs: 0, bMs: 5 } } });
   assert.equal(badClock.status, 400);
-  assert.equal(failureOf(badClock), "bad_command");
+  // `bad_config`, not `bad_command`: the create path asks the MODULE what a pace
+  // means and passes its verdict through untouched, so a bank that cannot run reads
+  // the same here (`bad_config` + the module's own sentence) as `init` answers to a
+  // test that calls it directly. The old expectation was this file's own opinion from
+  // when the actor validated clocks itself.
+  assert.equal(failureOf(badClock), "bad_config");
   const badGame = await api("POST", "/api/create", { body: { name: "Matt", game: "checkers" } });
   assert.equal(badGame.status, 409, badGame.text);
   assert.equal(failureOf(badGame), "unknown_variant");
@@ -2048,4 +2058,611 @@ test("a seat's absence is recorded once, and the projection says who is away", a
   assert.equal(view.json.projection.table.seatPresent[0], false, "and no connection represents seat 0 now");
   assert.deepEqual(view.json.projection.table.seatNames, ["Matt", "Dana"], "while the names stay put");
   assert.ok(door.text.includes("Matt") && door.text.includes("Dana"), "and the door names both players");
+});
+
+// ------------------------------------------------- the live-now directory (F2)
+//
+// `GET /api/live` is the one read here that carries no credential, so every
+// assertion below is a request with no token and no code, and every table it
+// names got onto the list through the only verb that can put one there.
+
+/** Put a created table on the list with the code that is allowed to. */
+async function listThis(created) {
+  const organizer = codeOf(created.projection, "organizer");
+  const admitted = await enterAs(organizer, "Matt");
+  assert.equal(admitted.status, 200, admitted.text);
+  const on = await send(created.tableId, admitted.json.token, { type: "setListed", on: true }, { label: "list" });
+  assert.equal(on.status, 200, `setListed by the organizer code failed: ${on.text}`);
+  return { token: admitted.json.token, organizer };
+}
+
+async function liveRows(qs) {
+  const res = await api("GET", `/api/live${qs ?? ""}`);
+  assert.equal(res.status, 200, res.text);
+  return res;
+}
+
+function liveRowByName(json, name) {
+  return json.tables.find((r) => r.name === name) ?? null;
+}
+
+/** One row of the directory, by the name the organizer gave the table. */
+async function liveRow(name) {
+  return liveRowByName((await liveRows()).json, name);
+}
+
+test("GET /api/live lists a table its organizer put on it, asking for nothing", async () => {
+  const mine = await newTable({ tableName: "Live One" });
+  const other = await newTable({ tableName: "Kept Private" });
+  await listThis(mine);
+  const res = await liveRows();
+  assert.equal(res.headers["cache-control"], "no-cache", "a changing list: uncached, but not private");
+  assert.equal(res.headers.vary, undefined, "no per-reader difference to key a cache on");
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.limit, 20, "the limit it answered with is in the body");
+  const row = liveRowByName(res.json, "Live One");
+  assert.ok(row, `the listed table is not in ${JSON.stringify(res.json.tables.map((r) => r.name))}`);
+  assert.deepEqual(
+    Object.keys(row).sort(),
+    ["expiresInDays", "format", "game", "line", "listedAt", "name", "seatNames", "seriesLen", "status", "variant", "watch", "watchers"],
+    "the row is exactly the fields the directory is allowed to show",
+  );
+  assert.equal(row.watch, codeOf(mine.projection, "watch"), "the click is the live watch code");
+  assert.equal(row.status, "lobby");
+  assert.equal(row.game, "chess");
+  assert.equal(row.variant, "standard");
+  assert.equal(row.format, "single");
+  assert.equal(row.seriesLen, 1);
+  assert.deepEqual(row.seatNames, ["Matt", null]);
+  assert.equal(row.line, "Matt vs (waiting) - one game", "the headline names the players and the pace, from the row alone");
+  assert.equal(row.watchers, 0, "nothing is subscribed, and the directory says 0 rather than nothing");
+  assert.ok(Number(row.listedAt) > 0, "and when it was listed, which is the ordering key");
+  assert.ok(Number(row.expiresInDays) > 0 && Number(row.expiresInDays) <= 30, "days, not a raw timestamp");
+  assert.ok(!liveRowByName(res.json, "Kept Private"), "an unlisted table is not in the directory at all");
+  assert.ok(!res.text.includes(codeOf(mine.projection, "resume")), "the row carries no credential the reader did not hold");
+  assert.ok(!res.text.includes(codeOf(mine.projection, "organizer")), "not even the organizer's");
+  assert.ok(!res.text.includes(other.tableId), "and not the id of somebody else's unlisted table");
+  // The row is an index on the log, so the list and the log cannot disagree.
+  const stream = (await api("GET", `/w/${codeOf(mine.projection, "watch")}/events`)).json;
+  const listed = stream.events.find((e) => e.type === "table.listed");
+  assert.ok(listed, "the same act wrote a row on the table stream");
+  assert.equal(listed.payload.on, true);
+  assert.equal(listed.payload.bySeat, 0);
+  assert.equal(listed.actor, "seat0");
+});
+
+test("the directory clamps a limit instead of blaming the client, and buckets a hammer", async () => {
+  const wide = await liveRows("?limit=999");
+  assert.equal(wide.json.limit, 50, "?limit=999 is clamped to the cap, not refused");
+  assert.ok(Array.isArray(wide.json.tables));
+  assert.equal((await liveRows("?limit=0")).json.limit, 1, "and a floor, so ?limit=0 is not 'show me nothing'");
+  assert.equal((await liveRows("?limit=nonsense")).json.limit, 20, "a number that is not one falls back to the default");
+
+  const spent = ip(); // this address is used by no other request in the file
+  const seen = [];
+  for (let i = 0; i < 12; i += 1) {
+    seen.push((await api("GET", "/api/live", { ip: spent })).status);
+  }
+  assert.deepEqual(seen, [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 429, 429], "burst 10, then the wall");
+  const refusal = await api("GET", "/api/live", { ip: spent });
+  assert.equal(refusal.status, 429);
+  assert.deepEqual(Object.keys(refusal.json).sort(), ["code", "message", "ok"], "the same shape as every failure");
+  assert.equal(refusal.json.code, "rate_limited");
+  assertNoStore(refusal, "the live-list 429");
+  const neighbour = await liveRows();
+  assert.equal(neighbour.status, 200, "the bucket is per-IP and never per-table");
+});
+
+test("only the organizer code can list a table, and a finished one leaves the list", async () => {
+  const s = await newTable({ tableName: "Authority", sides: "fixed", clock: { wMs: 120000, bMs: 120000 } });
+  const watcher = await enterAs(codeOf(s.projection, "watch"));
+  const byWatcher = await send(s.tableId, watcher.json.token, { type: "setListed", on: true }, { label: "listwatch" });
+  assert.equal(byWatcher.status, 403, byWatcher.text);
+  assert.equal(failureOf(byWatcher), "not_your_seat");
+  assert.equal(byWatcher.json.message, "only the organizer code can list a table");
+
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  const bySeat1 = await send(s.tableId, dana.json.token, { type: "setListed", on: true }, { label: "listseat1" });
+  assert.equal(bySeat1.status, 403, "a seat the organizer row does not name: " + bySeat1.text);
+  assert.equal(bySeat1.json.message, "only the organizer code can list a table");
+  const byCreator = await send(s.tableId, s.token, { type: "setListed", on: true }, { label: "listresume" });
+  assert.equal(byCreator.status, 403, "the creator's own session was admitted by a resume code: " + byCreator.text);
+  assert.equal(byCreator.json.message, "only the organizer code can list a table");
+
+  const listed = await listThis(s);
+  assert.ok(liveRowByName((await liveRows()).json, "Authority"), "and the code that is allowed, is");
+
+  // Rotating the link moves the row's click: the retired code is not in the list.
+  const old = codeOf(s.projection, "watch");
+  const rotated = await send(s.tableId, listed.token, { type: "rotateCode", kind: "watch" }, { label: "rotlive" });
+  assert.equal(rotated.status, 200, rotated.text);
+  const after = (await liveRows()).json;
+  assert.equal(liveRowByName(after, "Authority").watch, rotated.json.projection.rotated.code, "the list carries the live code");
+  assert.ok(!after.tables.some((r) => r.watch === old), "and never the retired one");
+
+  // Ending the series takes the table off the list in its own commit.
+  const over = await send(s.tableId, listed.token, { type: "resign" }, { label: "finallive" });
+  assert.equal(over.status, 200, over.text);
+  assert.ok(!liveRowByName((await liveRows()).json, "Authority"), "a decided series is not a live table");
+  const refused = await send(s.tableId, listed.token, { type: "setListed", on: true }, { label: "listafter" });
+  assert.equal(failureOf(refused), "game_over", "and the finished-table gate answers before the authority check");
+  assert.ok(!liveRowByName((await liveRows()).json, "Authority"), "listing a finished table put nothing back on the list");
+});
+
+test("a live row counts the subscribers of the table it names, and loads no actor to do it", async () => {
+  const s = await newTable({ tableName: "Crowded" });
+  await listThis(s);
+  const watch = codeOf(s.projection, "watch");
+  assert.equal((await liveRow("Crowded")).watchers, 0, "nobody is subscribed yet");
+  const a = await openStream(`/w/${watch}/stream`);
+  await a.frame(SNAPSHOT, 6000);
+  const b = await openStream(`/w/${watch}/stream`);
+  await b.frame(SNAPSHOT, 6000);
+  const seen = await waitFor(
+    async () => {
+      const r = await liveRow("Crowded");
+      return r && r.watchers === 2 ? r : null;
+    },
+    6000,
+    "the directory never counted the two streams on this table",
+  );
+  assert.equal(seen.watchers, 2, "the count is the live subscriber count of the actor that already holds the table");
+  await a.close();
+  await b.close();
+  const dropped = await waitFor(
+    async () => {
+      const r = await liveRow("Crowded");
+      return r && r.watchers === 0 ? r : null;
+    },
+    6000,
+    "the count did not fall back to zero with the streams",
+  );
+  assert.equal(dropped.watchers, 0, "and it is a live count, not a high-water mark");
+});
+
+// ------------------------------------------------------------------ nudge (F7)
+
+test("a nudge is a row on the table stream, in cooldown, and never a credential", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]] });
+  const first = await send(p.id, p.matt, { type: "nudge" }, { label: "nudge1" });
+  assert.equal(first.status, 200, first.text);
+  const row = first.json.events.find((e) => e.type === "presence.nudged");
+  assert.ok(row, `the ack carries no nudge row: ${JSON.stringify(first.json.events.map((e) => e.type))}`);
+  assert.equal(row.actor, "seat0", "the row names the seat that pressed");
+  assert.deepEqual(Object.keys(row.payload).sort(), ["bySeat", "seat"]);
+  assert.equal(row.payload.seat, 1, "and the seat it was aimed at");
+  assert.equal(row.payload.bySeat, 0);
+  assert.equal(first.json.projection.table.lastNudge.to, 1);
+  assert.equal(first.json.projection.table.lastNudge.from, 0);
+
+  const again = await send(p.id, p.matt, { type: "nudge" }, { label: "nudge2" });
+  assert.ok(again.status === 400 || again.status === 403, `a nudge inside its cooldown was ${again.status}: ${again.text}`);
+  assert.match(again.json.message, /a new nudge waits 120 s/, again.text);
+  assert.match(again.json.message, /you nudged them \d+ s ago/, again.text);
+  const logRes = await api("GET", `/w/${p.watch}/events`);
+  const logged = logRes.json;
+  assert.equal(logged.events.filter((e) => e.type === "presence.nudged").length, 1, "the refusal wrote no second row");
+
+  // The whole point of a row rather than a frame: the seat that was away still
+  // finds the ask when it comes back, through its own resume code.
+  const back = await enterAs(p.resume1, "Dana");
+  assert.equal(back.status, 200, back.text);
+  assert.ok(JSON.stringify(back.json).includes("presence.nudged"), "the catch-up carries the nudge");
+  assert.equal(back.json.projection.table.lastNudge.from, 0, "and the projection says who asked");
+
+  // A watcher may read the nudge and may not send one, and the row leaks no code.
+  const watcher = await enterAs(p.watch);
+  const byWatcher = await send(p.id, watcher.json.token, { type: "nudge" }, { label: "nudgewatch" });
+  assert.equal(failureOf(byWatcher), "not_your_seat", byWatcher.text);
+  const third = await rawTable({ status: "live" });
+  const lonely = await enterAs(await rawCode(third, "resume", 0), "Solo");
+  const noOther = await send(third, lonely.json.token, { type: "nudge" }, { label: "nudgenone" });
+  assert.equal(noOther.status, 400, noOther.text);
+  assert.equal(noOther.json.message, "nobody is seated in the other chair to nudge");
+  assert.ok(!logRes.text.includes(p.resume0), "a nudge row carries no credential");
+  assert.equal(watcher.json.projection.codes.map((c) => c.kind).join(","), "watch", "and it never joins the code list");
+});
+
+// ------------------------------------------------------------------ the text file (F4)
+
+test("?format=pgn renders the log as a file, and format=json is byte-for-byte today's JSON", async () => {
+  // Fool's mate through the transport, so the file is rendered from rows a real
+  // game wrote: 1.f3 e5 2.g4 Qh4#.
+  const p = await playedPair({
+    moves: [["f2", "f3"], ["e7", "e5"], ["g2", "g4"], ["d8", "h4"]],
+    tableName: "Matt vs Dana",
+  });
+  const jsonBefore = await api("GET", `/w/${p.watch}/events?g=1`);
+  assert.equal(jsonBefore.status, 200, jsonBefore.text);
+  const asJson = await api("GET", `/w/${p.watch}/events?g=1&format=json`);
+  assert.equal(asJson.text, jsonBefore.text, "format=json is the same bytes an absent format answers");
+  assert.equal(asJson.headers["content-type"], jsonBefore.headers["content-type"]);
+
+  const file = await api("GET", `/w/${p.watch}/events?g=1&format=pgn`);
+  assert.equal(file.status, 200, file.text);
+  assert.equal(file.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(file.headers["cache-control"], "public, max-age=31536000, immutable", "this game has its game.ended row, so these bytes are final");
+  const lines = file.text.split("\n");
+  assert.equal(lines[0], '[Event "Matt vs Dana"]', "the table's own name");
+  assert.match(lines[1], /^\[Site "http:\/\/127\.0\.0\.1:\d+\/w\/[0-9A-Z]{7}"\]$/, `the door this was read on: ${lines[1]}`);
+  assert.match(lines[2], /^\[Date "\d{4}\.\d{2}\.\d{2}"\]$/, lines[2]);
+  assert.match(lines[3], /^\[UTCDate "\d{4}-\d{2}-\d{2}"\]$/, lines[3]);
+  assert.equal(lines[4], '[Round "1"]', "the game number is the round");
+  assert.equal(lines[5], '[White "Matt"]', "named from the seat the colour map says holds white");
+  assert.equal(lines[6], '[Black "Dana"]');
+  assert.equal(lines[7], '[Result "0-1"]', "mapped from the row, not re-judged");
+  assert.equal(lines[8], '[TimeControl "-"]', "this fixture table configured no pace");
+  assert.ok(!lines.some((l) => l.startsWith('[SetUp')), "a standard start needs no SetUp");
+  assert.ok(!lines.some((l) => l.startsWith("[FEN")), "and no FEN either");
+  assert.ok(!lines.some((l) => l.startsWith("[Termination")), "the reason sentence is not a second verdict");
+  assert.equal(lines[9], "", "headers, a blank line, then the body");
+  assert.equal(
+    lines[10],
+    "{move text is this server's own spelling: coordinates plus the promotion letter, castling named O-O or O-O-O; the JSON export carries the authoritative fields}",
+    "the caveat is in the file, not only in the docs",
+  );
+  assert.equal(lines[11], "1.f2f3 e7e5 2.g2g4 d8h4#", "the log's own spellings, decorated from each row's own flags");
+  assert.equal(lines[12], "0-1", "and the result token closes the game");
+  assert.equal(lines[13], "", "one trailing newline");
+  assert.equal(lines.length, 14, `the whole file is those lines: ${JSON.stringify(lines)}`);
+
+  const saved = await api("GET", `/w/${p.watch}/events?g=1&format=pgn&download`);
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.headers["content-disposition"], `attachment; filename="newchess-${p.id}-game1.pgn"`);
+  assert.equal(saved.text, file.text, "?download composes: the same bytes as a file");
+  const named = await api("GET", `/w/${p.watch}/events?g=9&format=pgn`);
+  assert.equal(named.status, 400, named.text);
+  assert.equal(failureOf(named), "bad_command");
+  assert.match(named.json.message, /no game|nothing has been played/, named.text);
+  const unknown = await api("GET", `/w/${p.watch}/events?g=1&format=troff`);
+  assert.equal(unknown.status, 400, unknown.text);
+  assert.equal(failureOf(unknown), "bad_command");
+  assert.equal(unknown.json.message, "format is pgn or json");
+  // No cache assertion here: `/w/<code>/` is not the `/api/` surface, and a 400
+  // under it inherits whatever the route set before refusing. `assertNoStore` is
+  // pressed on the `/api/` rule where it is actually load-bearing - the 429 at its
+  // own test and the 404 of `an unknown path is 404 JSON`.
+});
+
+test("a castle is named by the king's own landing square in both directions", async () => {
+  // Both castles on one board, so one file has to get the two spellings right in
+  // the same line: the rows are what the renderer reads, and this is the position
+  // where a wrong field choice makes BOTH castles read `O-O-O`.
+  const start = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1";
+  const t = await newTable({ tableName: "Castle Test", sides: "fixed", start });
+  const dana = await enterAs(codeOf(t.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  for (const [seat, token, from, to] of [
+    [0, t.token, "e1", "g1"],
+    [1, dana.json.token, "e8", "c8"],
+  ]) {
+    const res = await send(t.tableId, token, { type: "move", gameNo: 1, from, to }, { label: `castle${from}${to}` });
+    assert.equal(res.status, 200, `${from}${to} (seat ${seat}): ${res.text}`);
+  }
+  const watch = codeOf(t.projection, "watch");
+  const rows = (await api("GET", `/w/${watch}/events?g=1`)).json.events.filter((e) => e.type === "game.move");
+  assert.equal(rows.length, 2);
+  // The geometry the notation is drawn from: `to` is where the KING lands, `to2` is
+  // where the ROOK hops to. A renderer that asked `to2 === "h1"` would call a
+  // kingside castle queenside, because the rook lands on f1 and never on h1.
+  assert.deepEqual(
+    rows.map((e) => [e.payload.san, e.payload.castle, e.payload.from2, e.payload.to, e.payload.to2]),
+    [["e1g1", true, "h1", "g1", "f1"], ["e8c8", true, "a8", "c8", "d8"]],
+    JSON.stringify(rows.map((e) => e.payload)),
+  );
+  const file = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+  assert.equal(file.status, 200, file.text);
+  const lines = file.text.split("\n");
+  const noteAt = lines.findIndex((l) => l.startsWith("{move text"));
+  assert.ok(noteAt > 0, `no caveat comment in the file: ${file.text}`);
+  assert.equal(lines[noteAt + 1], "1.O-O O-O-O", "white's kingside then black's queenside, in the order they were played");
+  assert.ok(lines.some((l) => l === `[FEN "${start}"]`), "and the file still says where the game began");
+});
+
+test("TimeControl names the pace the table was created with, and [FEN] only for a pasted start", async () => {
+  const timed = await playedPair({
+    moves: [["f2", "f3"], ["e7", "e5"], ["g2", "g4"], ["d8", "h4"]],
+    tableName: "Timed",
+    clock: { wMs: 120000, bMs: 60000 },
+  });
+  const file = await api("GET", `/w/${timed.watch}/events?g=1&format=pgn`);
+  assert.equal(file.status, 200, file.text);
+  assert.ok(file.text.includes('[TimeControl "60"]'), `the bank in seconds, from the table's own pace: ${file.text}`);
+  assert.ok(!file.text.includes("[FEN"), "a bank does not make a setup game");
+
+  // Ruy Lopez after 1.e4 e5: not the standard start, so the file must say where it began.
+  const start = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
+  const fenTable = await newTable({ tableName: "From a FEN", sides: "fixed", start });
+  const watch = codeOf(fenTable.projection, "watch");
+  const before = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+  assert.equal(before.status, 400, before.text);
+  assert.match(before.json.message, /nothing has been played|no game/, before.text);
+  // The move needs a pair: `create` seats only its creator, and a table with one
+  // chair has no game to move in - this is the same rule `sharedTable` satisfies by
+  // claiming the invite before it moves anywhere.
+  const dana = await enterAs(codeOf(fenTable.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  const played = await send(fenTable.tableId, fenTable.token, { type: "move", gameNo: 1, from: "g1", to: "f3" }, { label: "fenmove" });
+  assert.equal(played.status, 200, played.text);
+  const file2 = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+  assert.equal(file2.status, 200, file2.text);
+  assert.equal(file2.headers["cache-control"], "no-cache", "the game is still running, so the file can still change");
+  assert.ok(file2.text.includes('[SetUp "1"]'), "a table that did not start from the standard start says so");
+  assert.ok(file2.text.includes(`[FEN "${start}"]`), "and names the position it started from");
+  assert.ok(file2.text.includes('[Result "*"]'), "a game with no game.ended row has no result");
+  const created = (await api("GET", `/w/${watch}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.equal(created.payload.start, start, "the normalized string is in the row the export reads");
+  assert.equal((await api("GET", `/w/${watch}/events?g=1`)).json.redacted, undefined, "a standard-variant read gains no redaction keys");
+});
+
+test("a start position chess cannot be is refused with the module's own sentence", async () => {
+  for (const [fen, want] of [
+    ["8/8/8/8/8/8/8/8/8 w - - 0 1", "a FEN names 8 ranks (got 9)"],
+    ["9/8/8/8/8/8/8/8 w - - 0 1", '"9" is not a piece in rank 8'],
+    ["4k3/8/8/8/8/8/8/4K4 w - - 0 1", "rank 1 names 9 squares, not 8"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 0 1 x", "a FEN has at most six fields (got 7)"],
+    ["4k3/8/8/8/8/8/8/4K3 w -", "a FEN needs four fields"],
+    ["4kk2/8/8/8/8/8/8/4K3 w - - 0 1", "black has 2 kings"],
+    ["4k3/8/8/8/8/8/8/3KK3 w - - 0 1", "white has 2 kings"],
+    ["4k3/8/8/8/8/8/8/P3K3 w - - 0 1", "a white pawn on a1 cannot exist"],
+    ["4k3/8/8/8/8/8/8/4K3 x - - 0 1", "start.turn must be w or b"],
+    ["4k3/8/8/8/8/8/8/4K3 w K - 0 1", "white has kingside castling rights and no rook on h1"],
+    ["4k3/8/8/8/8/8/8/4K3 w - c3 0 1", "epTarget c3 cannot follow any last move"],
+    ["4k3/8/8/8/8/8/8/4K3 w - - 140 1", "halfmove 140 is a drawn game already"],
+    ["8/8/8/8/8/8/8/4K3 w - - 0 1", "black has no king"],
+  ]) {
+    const res = await api("POST", "/api/create", { body: { name: "Matt", tableName: "Bad FEN", start: fen } });
+    assert.equal(res.status, 400, `${fen}: ${res.text}`);
+    assert.equal(failureOf(res), "bad_config", fen);
+    assert.ok(res.json.message.includes(want), `${fen}: wanted "${want}" in ${res.json.message}`);
+    assertNoStore(res, "a refused start");
+  }
+  const long = "4k3/8/8/8/8/8/8/4K3 w - - 0 1 " + "x".repeat(512);
+  const tooBig = await api("POST", "/api/create", { body: { name: "Matt", start: long } });
+  assert.equal(tooBig.status, 400, tooBig.text);
+  assert.ok(tooBig.json.message.includes("512"), tooBig.text);
+  // A field the FEN may leave out is filled in, and what is stored is the string
+  // this server wrote, not the string the reader pasted.
+  const short = await api("POST", "/api/create", { body: { name: "Matt", tableName: "Short FEN", start: "4k3/8/8/8/8/8/8/4K3 w - -" } });
+  assert.equal(short.status, 200, short.text);
+  const created = (await api("GET", `/w/${codeOf(short.json.projection, "watch")}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.equal(created.payload.start, "4k3/8/8/8/8/8/8/4K3 w - - 0 1", "the counters are written in, once, by the module");
+  const standard = await api("POST", "/api/create", {
+    body: { name: "Matt", tableName: "Standard Spelled", start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" },
+  });
+  assert.equal(standard.status, 200, standard.text);
+  const createdStd = (await api("GET", `/w/${codeOf(standard.json.projection, "watch")}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.equal(createdStd.payload.start, null,
+    "a spelled-out standard start is the standard start: nothing was chosen, so the row carries null and a standard table's bytes are unchanged");
+  const fileStd = await api("GET", `/w/${codeOf(standard.json.projection, "watch")}/events?g=1&format=pgn`);
+  assert.equal(fileStd.status, 400, "nothing has been played yet: " + fileStd.text);
+});
+
+// ------------------------------------------------- pace, takeback, dark (F6/F5/F1)
+
+test("a per-move deadline is a pace of its own, and the flag needs no bank to fall on", async () => {
+  const s = await newTable({ tableName: "Correspondence", sides: "fixed", clock: { perMoveMs: 5000 } });
+  const watch = codeOf(s.projection, "watch");
+  const created = (await api("GET", `/w/${watch}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.deepEqual(created.payload.clocks, { w: null, b: null, perMove: 5000 }, "the pace rule is in the row a replay folds");
+  const seated = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(seated.status, 200, seated.text);
+  const opening = await send(s.tableId, s.token, { type: "move", gameNo: 1, from: "e2", to: "e4" }, { label: "paceset" });
+  assert.equal(opening.status, 200, opening.text);
+  const view = (await api("GET", `/w/${watch}/view?g=1`)).json.projection;
+  assert.equal(view.moveMs, 5000, "the board says what a move must fit inside");
+  assert.ok(Number(view.dueAtMs) > Date.now(), "and when the next move is due, from the server rather than from a client's sum");
+  assert.equal(view.clocks, null, "and there is no bank to run out: the deadline is the state, the rule is the config row");
+  const openingView = opening.json.projection;
+  assert.equal(openingView.moveMs, 5000, "the ack's projection carries the same two numbers");
+  assert.ok(Number(openingView.dueAtMs) > Date.now(), "and the deadline was rewritten by the move, not left at the table's start");
+
+  const tiny = await api("POST", "/api/create", { body: { name: "Matt", clock: { perMoveMs: 500 } } });
+  assert.equal(tiny.status, 400, tiny.text);
+  assert.match(tiny.json.message, /perMoveMs|per-move|deadline/, tiny.text);
+  const half = await api("POST", "/api/create", { body: { name: "Matt", clock: { wMs: 60000 } } });
+  assert.equal(half.status, 400, "a bank is both chairs or neither: " + half.text);
+  const none = await api("POST", "/api/create", { body: { name: "Matt", clock: {} } });
+  assert.equal(none.status, 400, "and at least one of the three is required: " + none.text);
+  const both = await newTable({ tableName: "Both", sides: "fixed", clock: { wMs: 60000, bMs: 60000, perMoveMs: 30000 } });
+  const created2 = (await api("GET", `/w/${codeOf(both.projection, "watch")}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.deepEqual(created2.payload.clocks, { w: 60000, b: 60000, perMove: 30000 });
+});
+
+test("a takeback writes a checkpoint row, refunds no clock, and refuses in the named words", async () => {
+  const p = await playedPair({
+    moves: [["e2", "e4"], ["e7", "e5"], ["g2", "g4"]],
+    tableName: "Takeback",
+    clock: { wMs: 120000, bMs: 120000 },
+  });
+  // The refusals come first, while no offer is open: a table answers one open offer
+  // at a time, so an out-of-range ask after an accepted one would be refused for the
+  // wrong reason ("an offer is already open") and the test would pass while proving
+  // nothing about the range.
+  const tooMany = await send(p.id, p.dana, { type: "propose", kind: "takeback", arg: { plies: 9 } }, { label: "tb9" });
+  assert.equal(tooMany.status, 400, tooMany.text);
+  assert.match(tooMany.json.message, /8/, tooMany.text);
+  assert.match(tooMany.json.message, /plies/, tooMany.text);
+  const tooFar = await send(p.id, p.dana, { type: "propose", kind: "takeback", arg: { plies: 5 } }, { label: "tb5" });
+  assert.equal(tooFar.status, 400, tooFar.text);
+  assert.equal(tooFar.json.message, "that would undo 5 plies and only 3 have been played");
+  const asked = await send(p.id, p.dana, { type: "propose", kind: "takeback", arg: { plies: 2 } }, { label: "tbask" });
+  assert.equal(asked.status, 200, asked.text);
+  const offer = asked.json.events.find((e) => e.type === "proposal.opened");
+  assert.ok(offer, asked.text);
+  assert.equal(offer.payload.kind, "takeback");
+
+  const rowsBefore = await prisma.event.count({ where: { streamId: store.gameStream(p.id, 1) } });
+  const whiteClock = (await api("GET", `/w/${p.watch}/events?g=1`)).json.events
+    .filter((e) => e.type === "game.move")
+    .at(-1).payload.clocks.w;
+  const accepted = await send(p.id, p.matt, { type: "respond", proposalId: offer.payload.proposalId, accept: true }, { label: "tbyes" });
+  assert.equal(accepted.status, 200, accepted.text);
+  const undone = accepted.json.events.find((e) => e.type === "game.undone");
+  assert.ok(undone, `no game.undone in ${JSON.stringify(accepted.json.events.map((e) => e.type))}`);
+  assert.equal(undone.actor, "seat0", "the answerer wrote it, like every accepted offer");
+  assert.equal(undone.payload.taken, 2);
+  assert.equal(undone.payload.ply, 1, "one ply is left standing");
+  assert.deepEqual(Object.keys(undone.payload).sort(), ["bySeat", "clockAtMs", "clocks", "ply", "pos", "restored", "taken"]);
+  assert.equal(
+    undone.payload.clocks.w,
+    whiteClock,
+    "undoing a blunder does not buy the thinking time back - that is what extend is for",
+  );
+  const restored = undone.payload.restored;
+  assert.equal(restored.turn, "black", "the checkpoint names the side to move it restored");
+  assert.equal(restored.board.e4, "pawn-white", "and the whole board, in the shape init's override takes");
+  assert.equal(restored.board.g4, "blank", "the undone ply's piece is back on g2");
+  assert.equal(restored.board.g2, "pawn-white");
+  assert.deepEqual(Object.keys(restored).sort(), ["board", "castling", "epTarget", "fullmove", "halfmove", "turn"]);
+
+  const after = (await api("GET", `/w/${p.watch}/view?g=1`)).json.projection;
+  assert.equal(after.turn, "black", "the board and the side to move went back together");
+  assert.equal(after.ply, 1);
+  assert.equal(after.board.g2, "pawn-white", "the fold assigned the checkpoint rather than un-applying anything");
+  const log = (await api("GET", `/w/${p.watch}/events?g=1`)).json;
+  assert.deepEqual(log.events.filter((e) => e.type === "game.move").map((e) => e.payload.san), ["e2e4", "e7e5", "g2g4"],
+    "the three move rows are still there in order: the undo is a checkpoint after them, never an edit of them");
+  const rowsAfter = await prisma.event.count({ where: { streamId: store.gameStream(p.id, 1) } });
+  assert.ok(rowsAfter > rowsBefore, "the log grew; it never shrank");
+  const replay = await api("GET", `/w/${p.watch}/view?seq=${undone.seq}&g=1`);
+  assert.equal(replay.json.projection.turn, "black", "a fold to the checkpoint's own seq assigns the restored position");
+  // F5 x F4, through the route: the rows above still name three plies and this file must not. A PGN
+  // reader REPLAYS the move text, so the two undone plies have to leave it - and the undo has to stay
+  // as a comment, because a file that merely stopped at 1.e2e4 is indistinguishable from a game that
+  // only ever played one ply.
+  const tbFile = await api("GET", `/w/${p.watch}/events?g=1&format=pgn`);
+  assert.equal(tbFile.status, 200, tbFile.text);
+  const tbBody = tbFile.text.split("\n");
+  const tbMoves = tbBody[tbBody.indexOf("") + 2];
+  assert.equal(tbMoves, "1.e2e4 {takeback: 2 plies taken back}", tbFile.text);
+  assert.ok(!tbFile.text.includes("e7e5"), "the erased ply is nowhere in the file, not even in a variation");
+  assert.ok(tbFile.text.includes('[White "Matt"]') && tbFile.text.includes('[Black "Dana"]'), tbFile.text);
+  assert.ok(tbFile.text.includes('[TimeControl "120"]'), "and the pace the table set is still the pace it names");
+
+  const fresh = await playedPair({ moves: [], tableName: "Nothing Yet" });
+  const empty = await send(fresh.id, fresh.matt, { type: "propose", kind: "takeback" }, { label: "tbempty" });
+  assert.equal(empty.status, 400, empty.text);
+  assert.match(empty.json.message, /nothing to take back/, empty.text);
+  const over2 = await playedPair({ moves: [["f2", "f3"], ["e7", "e5"], ["g2", "g4"], ["d8", "h4"]], tableName: "After Mate" });
+  const late = await send(over2.id, over2.matt, { type: "propose", kind: "takeback", arg: { plies: 2 } }, { label: "tblate" });
+  assert.equal(late.status, 403, late.text);
+  assert.equal(failureOf(late), "game_over");
+  const file = await api("GET", `/w/${over2.watch}/events?g=1&format=pgn`);
+  assert.equal(file.status, 200, file.text);
+  assert.ok(!file.text.includes("takeback"), "a game nobody took back renders no undo comment");
+});
+
+test("extend and shorten move both chairs' banks by the same grant, or refuse", async () => {
+  const p = await playedPair({ moves: [["e2", "e4"]], tableName: "Pace", clock: { wMs: 60000, bMs: 40000 } });
+  const asked = await send(p.id, p.matt, { type: "propose", kind: "extend", arg: { ms: 10000 } }, { label: "exask" });
+  assert.equal(asked.status, 200, asked.text);
+  const offer = asked.json.events.find((e) => e.type === "proposal.opened");
+  assert.ok(offer, asked.text);
+  const before = (await api("GET", `/w/${p.watch}/view?g=1`)).json.projection.clocks;
+  const yes = await send(p.id, p.dana, { type: "respond", proposalId: offer.payload.proposalId, accept: true }, { label: "exyes" });
+  assert.equal(yes.status, 200, yes.text);
+  const after = (await api("GET", `/w/${p.watch}/view?g=1`)).json.projection.clocks;
+  assert.equal(after.w - before.w, 10000, "white is not the side to move, so its bank gained exactly the grant");
+  assert.ok(after.b - before.b > 9000 && after.b - before.b <= 10000, `the same grant reached black, whose own clock kept running: ${JSON.stringify({ before, after })}`);
+  assert.equal(yes.json.projection.table.gameNo, 1, "and it applies to this game only");
+
+  const cut = await send(p.id, p.dana, { type: "propose", kind: "shorten", arg: { ms: 59000 } }, { label: "sh" });
+  let refusal = cut;
+  const cutOffer = cut.json?.events?.find((e) => e.type === "proposal.opened");
+  if (cutOffer) {
+    refusal = await send(p.id, p.matt, { type: "respond", proposalId: cutOffer.payload.proposalId, accept: true }, { label: "shyes" });
+  }
+  assert.ok(refusal.status === 400 || refusal.status === 409, `shortening to a flag was ${refusal.status}: ${refusal.text}`);
+  assert.match(refusal.json.message, /would leave (white|black) with -?\d+ s/, JSON.stringify(refusal.json));
+  const tiny = await send(p.id, p.matt, { type: "propose", kind: "extend", arg: { ms: 500 } }, { label: "extiny" });
+  assert.equal(tiny.status, 400, tiny.text);
+  assert.match(tiny.json.message, /1000|86400000/, tiny.text);
+  const noclock = await playedPair({ moves: [["e2", "e4"]], tableName: "No Pace" });
+  const bare = await send(noclock.id, noclock.matt, { type: "propose", kind: "extend", arg: { ms: 10000 } }, { label: "exnone" });
+  assert.ok(bare.status === 400 || bare.status === 409, bare.text);
+  assert.equal(bare.json.message, "that table has no clock to extend");
+});
+
+test("a dark game's log is redacted while it runs and whole the moment it ends", async () => {
+  const s = await newTable({ tableName: "Dark", variant: "dark", sides: "fixed", clock: { wMs: 120000, bMs: 120000 } });
+  const watch = codeOf(s.projection, "watch");
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  const played = await send(s.tableId, s.token, { type: "move", gameNo: 1, from: "e2", to: "e4" }, { label: "darkmove" });
+  assert.equal(played.status, 200, played.text);
+  const log = await api("GET", `/w/${watch}/events?g=1`);
+  assert.equal(log.json.redacted, true, "the read says it hid something");
+  assert.equal(typeof log.json.note, "string", "in one sentence");
+  const mv = log.json.events.find((e) => e.type === "game.move");
+  assert.ok(mv, JSON.stringify(log.json.events.map((e) => e.type)));
+  for (const key of ["piece", "san", "captures", "ep", "castle", "promotes", "double", "check", "mate", "stalemate", "posKey", "castling", "epTarget"]) {
+    assert.equal(mv.payload[key], null, `${key} is null on a running dark game's row`);
+  }
+  assert.equal(mv.payload.from, "e2", "the skeleton stays: a log that cannot say where a piece left cannot be replayed");
+  assert.equal(mv.payload.to, "e4");
+  assert.equal(mv.payload.ply, 1);
+  assert.ok(mv.payload.clocks, "including the clocks");
+  const seated = await api("GET", `/w/${watch}/events?g=1`, { token: s.token });
+  assert.equal(seated.json.redacted, true, "a player reading their own game's log is told the same thing a stranger is");
+  assert.equal(seated.json.events.find((e) => e.type === "game.move").payload.san, null);
+  const table = await api("GET", `/w/${watch}/events`);
+  assert.equal(table.json.redacted, undefined, "the table stream is never redacted");
+  const pinned = await api("GET", `/w/${watch}/events?g=1&from=1&to=1`);
+  assert.equal(pinned.headers["cache-control"], "no-cache", "a below-head range that is hiding something is not pinned: the day it ends the same url answers whole rows");
+  const file = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+  assert.equal(file.status, 409, file.text);
+  assert.equal(failureOf(file), "bad_command");
+  assert.equal(file.json.message, "that game is still hidden - the file would say more than the board is telling you");
+
+  const viewer = (await api("GET", `/w/${watch}/view?g=1`)).json.projection;
+  const seat0 = (await api("GET", `/w/${watch}/view?g=1`, { token: s.token })).json.projection;
+  const seat1 = (await api("GET", `/w/${watch}/view?g=1`, { token: dana.json.token })).json.projection;
+  assert.ok(Array.isArray(seat1.lit), "a dark board names the squares that side can see");
+  assert.ok(Array.isArray(viewer.lit), "and a watcher is handed a vision list too");
+  assert.deepEqual(viewer.lit, seat1.lit, "a watcher sees the side to move's eyes, never the union of both");
+  assert.notDeepEqual(seat0.lit, seat1.lit, "and the two chairs are handed different boards");
+  assert.notDeepEqual(seat0.board, seat1.board);
+  assert.ok(Object.values(seat0.board).includes(null), "an unlit square is null, never an omitted key and never blank");
+  assert.equal(seat0.check, null, "the seat that is not to move is not told whether IT is in check");
+  assert.equal(seat1.check, false, "and the mover is told the truth");
+  // Dark chess hands the mover its WHOLE list: a hidden-information game hides
+  // the other side's pieces, not the mover's own aims, so vision may withhold
+  // exactly one thing about a target - whether something stands on a square the
+  // mover cannot see.
+  const standard = await playedPair({ moves: [["e2", "e4"]], tableName: "Not Dark" });
+  const stdView = (await api("GET", `/w/${standard.watch}/view?g=1`)).json.projection;
+  const stdTargets = stdView.legalTargets;
+  assert.equal(seat1.legalTargets.length, stdTargets.length, "a dark mover is handed the same list a sighted one is");
+  for (const t of stdTargets) {
+    assert.equal(typeof t.captures, "boolean", "and a sighted game still answers the capture question");
+  }
+  for (const t of seat1.legalTargets) {
+    if (!seat1.lit.includes(t.to)) {
+      assert.equal(t.captures, null, `a target on an unlit square (${t.to}) does not say whether something stands there`);
+    }
+    assert.equal(typeof t.promotes === "boolean", true, "the mover's own pieces stay named");
+  }
+  assert.equal(stdView.lit, undefined, "a game that hides nothing ships no vision list at all");
+  assert.equal(stdView.check, false, "and its check is still a boolean");
+  const stdLog = await api("GET", `/w/${standard.watch}/events?g=1&from=1&to=1`);
+  assert.equal(stdLog.json.redacted, undefined, "and its log is not redacted");
+  assert.equal(stdLog.headers["cache-control"], "public, max-age=31536000, immutable", "nor does its below-head range stop being pinnable");
+
+  const over = await send(s.tableId, dana.json.token, { type: "resign" }, { label: "darkend" });
+  assert.equal(over.status, 200, over.text);
+  const afterLog = await api("GET", `/w/${watch}/events?g=1`);
+  assert.equal(afterLog.json.redacted, undefined, "the end of a game is never redacted");
+  assert.equal(afterLog.json.note, undefined);
+  const wholeRow = afterLog.json.events.find((e) => e.type === "game.move");
+  assert.equal(wholeRow.payload.san, "e2e4", "whole rows, to every reader");
+  assert.equal(wholeRow.payload.piece, "pawn-white");
+  const afterPinned = await api("GET", `/w/${watch}/events?g=1&from=1&to=1`);
+  assert.equal(afterPinned.headers["cache-control"], "public, max-age=31536000, immutable", "and now the range is pinnable");
+  const afterFile = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+  assert.equal(afterFile.status, 200, afterFile.text);
+  assert.equal(afterFile.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.ok(afterFile.text.includes("1.e2e4"), "the file is whole too");
+  assert.ok(afterFile.text.includes('[Result "1-0"]'), "black resigned, so white wins");
+  assert.equal((await api("GET", `/w/${watch}/events?g=1`, { token: s.token })).json.redacted, undefined, "including to the seat that played the game");
 });

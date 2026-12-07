@@ -8,8 +8,33 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
 "match" are one object with one code path.
 
 - A **Table** has two seats, a series format (`single`, `bestOf`, `playN`), a
-  sides rule (`alternate`, `random`, `fixed`), optional clocks, and the codes
-  that open it.
+  sides rule (`alternate`, `random`, `fixed`), optional clocks - a bank, a per-move
+  deadline, or both - and the codes that open it. A move left longer than its
+  deadline loses the game and nothing else expires, and the spare part of a move's
+  budget does not carry into the next move: a carry-over is an increment, and an
+  increment is a different game (`docs/spec-gap.md` #14).
+- A table may **start from a position you paste**: a FEN the server checks before
+  anybody sits down, kept in the `table.created` row so a recording of that series
+  opens at the position it was played from, not at the standard one.
+- **`chess:dark`** hides information: a seat sees its own pieces and what they can
+  reach, and nothing else. A new variant is a registry key plus a vision function,
+  not a new platform mechanism - and a log read of a dark game is redacted the same
+  way its board is, until the game ends and everybody is served the whole truth
+  (`docs/spec-gap.md` #12).
+- **`listed`** puts a table on `GET /api/live`: its name, its players, its status
+  line and its raw watch code, for anybody, answered by one indexed query with no
+  actor resident. The organizer code lists a table, not the seat (#18), and finishing
+  the series takes the row off the list in the same commit.
+- A game can be **taken back**: the offer is real now, and an answer appends one
+  `game.undone` checkpoint row, so the log still never shrinks - it grows past the
+  plies it took back (#13). No thinking time is refunded; time back is an `extend`
+  both seats agree to.
+- The seat that is away can be **nudged**: one command, one `presence.nudged` row,
+  and the row is the whole feature - it is why a seat that comes back in an hour
+  still reads that it was asked, in a tab that was shut when the nudge landed.
+- **`?format=pgn`** renders one finished game's rows as a text file a stranger can
+  open. It is a rendering of the log, never a second source of truth, and the file
+  says so (#16).
 - Codes carry capability and nothing else. `watch` (7 characters) is the public
   door; `invite` (9) sits one person down and dies on the claim; `resume` and
   `organizer` (13) are what you keep. Format, storage and guess odds:
@@ -21,9 +46,12 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
   credential travels in a URL again; the one code that does appear in a path is
   the watch code, because that one is meant to be shared.
 - A second game is a directory, not a code path. `src/games/index.ts` holds the
-  registry and the module contract (`init`, `apply`, `view`, `result`, plus
-  `tick` for clocks and `fold` for snapshot hydration); `src/chess/` is the only
-  module today. The platform knows seats `0` and `1`, never colours.
+  registry and the module contract (`init`, `apply`, `view`, `result`, plus `tick`
+  for clocks and `fold` for snapshot hydration, plus `hidesInformation`,
+  `normalizeStart` and `exportFile`, each absent until a game needs that notion);
+  `src/chess/` is the only module today, and it ships two variants: `standard`,
+  where nothing is hidden, and `dark`, where nearly everything is. The platform
+  knows seats `0` and `1`, never colours.
 - The *New table* card never shows an empty table name: it prefills a generated
   two-word name (one entry from each of two 100-word lists), with a *shuffle*
   control, and hands the box over on the first keystroke (`client/src/names.ts`; the
@@ -62,8 +90,9 @@ with an empty body.
 |`POST /api/hello`|bearer token or body|a session, then a tail per stream|
 |`GET /api/health`|none|`{ok, version, actors}`|
 |`GET /api/version`|none|`{ok, version, games}`|
+|`GET /api/live`|none|the listed tables, newest first, with their watch codes|
 |`GET /w/<watch>`|code in the path|the HTML door, with an `og:title` unfurl|
-|`GET /w/<watch>/events`|code in the path|the log range `?from&to`, or a file|
+|`GET /w/<watch>/events`|code in the path|the log range `?from&to`, as JSON or `?format=pgn`, or a file|
 |`GET /w/<watch>/view`|code in the path, token optional|that projection folded to `?seq=`, as the bearer sees it|
 |`GET /w/<watch>/stream`|code in the path|SSE: one JSON frame per event|
 |`WS /api/ws`|first frame body|a `session` frame, then one frame per event|
@@ -103,14 +132,18 @@ the real player out of their own game:
 |`resolve`|10|5|
 |`enter` (and `create`)|20|5|
 |`cmd` (and `hello`)|60|20|
+|`list` (the live-now list)|30|10|
 
-Cache rules: `no-store` on everything under `/api/`, success or failure;
+Cache rules: `no-store` on every `/api/` answer a credential or a table actor stands
+behind, success or failure; `no-cache` on the credential-free live-now list, which is
+a changing answer with no per-reader difference and so carries no `Vary` either;
 `no-cache` on the door, on a fold and on a log range that reaches the head;
 `public, max-age=31536000, immutable` on a log range strictly below the head
-(the log is append-only, so that range can never change) and on
-`main.<hash>.js`. The hand-written `index.html`, the css and the tilesets keep
-static's own short cache: pinning them would keep serving the page that names
-the old bundle.
+(the log is append-only, so that range can never change), on a pgn rendering of a
+game that has ended (that game can never change again, which is a stronger and
+simpler test than where the asked-for range sat), and on `main.<hash>.js`. The
+hand-written `index.html`, the css and the tilesets keep static's own short cache:
+pinning them would keep serving the page that names the old bundle.
 
 Static is mounted ahead of the routes only so an exact file wins; `/nope` still
 404s because the router and the fallthrough follow.
@@ -132,17 +165,23 @@ that lost the ack can resend safely.
 |`ready`|none|records readiness; the next game starts when both seats are ready|
 |`leave`|none|vacates the seat, keeps the table and its codes|
 |`rotateCode`|`kind`|a new code for that kind; the old link answers `rotated`|
+|`setListed`|`on`|put this table on the live-now list, or take it off; only a session the `organizer` code admitted|
+|`nudge`|none|ask the away chair to come back: one row on the table stream, one cooldown per seat|
 |`ping`|none|heartbeat: no event, and no slide of the table's expiry|
 
 `propose` kinds are `draw`, `takeback`, `extend`, `shorten`, `swapSides`,
-`endSeries`, `rematch` and `abandon`. The kinds a client can drive to a verdict
-today are `draw` (the one the chess module accepts), `endSeries` (needs a game in
-play) and `abandon` (needs no answer but is refused while the other seat is
-connected or has been away less than `ABANDON_DAYS`). `takeback` is refused by the
-module and `extend`/`shorten`/`swapSides` by the actor as not available in this
-build; `rematch` has an answer but is unreachable - a live table has no finished
-series and on a finished one the game-over gate replies first. `docs/protocol.md`
-§9 lists these. A player command carries a seat, so a watcher pressing a piece is
+`endSeries`, `rematch` and `abandon`. Six reach a verdict. `draw` and `takeback` are
+judged by the chess module because they change the position it owns; `extend` and
+`shorten` are judged there too, because what they change is *this game's* clocks and
+the clocks are game state, so the actor's refusal list shrank to `swapSides` alone.
+`endSeries` (needs a game in play) and `abandon` (needs no answer but is refused
+while the other seat is connected or has been away less than `ABANDON_DAYS`) are the
+actor's. `swapSides` is refused for a reason that is not a missing feature: a table's
+colours are *derived* - seed plus game number, pinned so a replay reproduces them -
+so a mid-series swap is a change to the derivation (`docs/spec-gap.md` #15).
+`rematch` has an answer but is unreachable - a live table has no finished series and
+on a finished one the game-over gate replies first. `docs/protocol.md` §9 lists
+these. A player command carries a seat, so a watcher pressing a piece is
 refused `not_your_seat` and nothing is written.
 
 ## Run it
@@ -181,6 +220,7 @@ the suite measures, the container is the truth.
 |`ABANDON_DAYS`|7: silence a present seat may claim a series against|
 |`TOMBSTONE_DAYS`|90: how long an expired table keeps answering|
 |`WATCH_BUFFER_BYTES`|131072: how far behind a watcher may fall|
+|`NUDGE_COOLDOWN_SECONDS`|120: how long one seat waits before it may nudge again|
 
 `WG_PEER_ALLOWEDIPS` naming only the hub is not fussiness: the tunnel runs on a
 pinned routing table, and a route for a whole mesh or LAN placed there is looked
@@ -199,9 +239,12 @@ config tweak: every code minted before it stops resolving. Set them only when
 the keys are managed outside the container. `src/codes.ts` treats a missing key
 as a startup failure rather than inventing a per-process one.
 
-The five lifetime values in `.env.example` ARE the defaults, spelled out so an
-operator sees what a bare deploy gets. Changing one is a policy decision, not
-tuning. A table's expiry slides only when a **player** acts: a watcher - or an
+The values in `.env.example` ARE the defaults, spelled out so an operator sees what
+a bare deploy gets: five lifetimes, and `NUDGE_COOLDOWN_SECONDS` default 120 - how
+long one seat waits before it may ask the other chair to come back again, which is
+not a lifetime but the same kind of decision, judged per seat from the nudge row that
+seat already wrote. Changing one is a policy decision, not tuning. A table's expiry
+slides only when a **player** acts: a watcher - or an
 attacker holding the watch link - cannot keep a table alive, and cannot lock one
 out either. Once `expiresAt` passes, the 60 s sweep deletes the table's events,
 snapshots, commands, sessions, seats and series rows, leaves the row with
@@ -232,7 +275,7 @@ there.
 
 |table|what it is|
 |---|---|
-|`tables`|name, game, variant, format, sides, clocks, status, seq, expiry|
+|`tables`|name, game, variant, format, sides, clocks and the per-move deadline, status, seq, expiry, and the `listed` pair|
 |`seats`|two rows per table; a null name is a seat anyone may claim|
 |`series`|one row per game: the module state, its stream seq, the result|
 |`events`|the append-only log; PK `(streamId, seq)`|
@@ -302,11 +345,13 @@ says why - never a silent pass.
   table-name generator the page's *shuffle* button calls - so a client change
   that was never rebuilt cannot ship as a stale bundle that still matches its
   own digest. The same pairing is demanded of every control added since: each
-  `#id` in the markup (the two dots boxes, the bot's style dropdown) must be
-  named by the bundle that wires it, the css must carry the rule the markup's
-  class needs, and the three build-free client checks (`check:codes`,
-  `check:names`, `check:bot` - the last one against the shipped bundle) must
-  pass on this tree.
+  `#id` in the markup (the two dots boxes, the bot's style dropdown, and everything
+  this build added - the takeback and nudge buttons, the start-position and
+  move-deadline fields, the pgn link, the list-this-table box, the live-now strip)
+  must be named by the bundle that wires it, the css must carry the rule the markup's
+  class needs - including the rule that dims a square a dark game has not seen - and
+  the three build-free client checks (`check:codes`, `check:names`, `check:bot` - the
+  last one against the shipped bundle) must pass on this tree.
 - **2 sqlite.** All the M1 tables exist, WAL is on, and the row counts say the
   app is using them: four codes and two seats per table.
 - **3 tunnel.** `wg0` has received traffic, read from machine-format byte
@@ -349,6 +394,44 @@ says why - never a silent pass.
   `$connection_upgrade` map, 3600 s read timeouts on the WebSocket and stream
   locations, buffering off on the stream, the ACME webroot before the 301, and
   passes `nginx -t`.
+- **10 dark.** Two seats and a spectator at a `chess:dark` table driven over HTTP:
+  the two seats' `board` maps differ on the same position and carry `lit`, the
+  spectator's equals the side to move's, the log read answers `redacted: true` with the
+  information-bearing fields nulled and flips to whole rows at `game.ended`, the `cmdId`
+  record a retry is answered from holds the log's WHOLE rows plus the game they belong to
+  on both days - so a replay fogs while that game is secret and answers whole after it,
+  byte-for-byte the row the log route serves at the same seq, and writes nothing - and a
+  standard table's bytes are unchanged (`lit` absent): the redaction the platform shipped
+  and never proved is now proven, and a game that hides information is on the list of
+  variants the door offers.
+- **11 live now.** `setListed` over HTTP, then `GET /api/live`: the table appears
+  with its raw watch code, its players and its line, `?limit=999` comes back clamped
+  rather than refused, and finishing the series takes the row out of the list. The
+  same list is fetched over the public host, which is the assertion that no gateway
+  change was needed: `/api/live` falls under the conf's existing `location /`.
+- **12 start position.** Create with a pasted FEN, play it to its recorded end,
+  download the log and assert the file's `table.created` carries the normalized
+  string, then fold the file from that start and assert it reproduces the final
+  `posKey`; create the same table with a bad FEN and assert the named refusal.
+- **13 export.** Finish a game, fetch `?format=pgn&download`, and assert the file's
+  `[Result]` names the winner the `table.finished` row named, its `[TimeControl]`
+  is what the game actually ran under, and the JSON export of the same range is
+  byte-unchanged - the byte-compatibility claim the feature makes about itself.
+- **14 takeback.** A proposed takeback and its answer leave rows `1..k` of the game
+  stream byte-identical: the digest of those rows before and after match, the head
+  grew by exactly the `game.undone` row, and the board the next fold names is the
+  restored one. This is the append-only claim measured instead of asserted.
+- **15 pace.** A deadline-only table where one seat plays and the other never moves
+  reaches `game.ended{reason:"timeout"}` naming the silent colour, and the
+  `table.finished` the mover was acked names that mover as series winner; a
+  bank-only table created in the same run still behaves as it did before the
+  deadline existed.
+- **16 nudge.** Two sockets, one drops so the absence is a log row: the other's
+  `nudge` lands as `presence.nudged`, the same seat nudging again inside
+  `NUDGE_COOLDOWN_SECONDS` is refused by a sentence naming when that seat last
+  nudged and how long a new one waits, and re-entering on the resume code replays
+  the nudge - the seat that was asked reads that it was asked, out of the log, in a
+  tab that was shut when the nudge landed.
 
 ## Rebuilding the client bundle
 
@@ -473,7 +556,10 @@ dropped.
   quick-match codes, and the front door.
 - `docs/tournament-spec.md` - the bracket layer M2 builds on: Entrant, Match,
   Organizer, formats, paces, the organizer console and webhooks.
-- `docs/spec-gap.md` - where the implementation deviates from those two specs,
+- `docs/feature-specs.md` - the spec this build implements: the seven features
+  (dark chess, `listed` and the live-now list, a pasted start position, the pgn
+  export, takeback, a per-move deadline with real `extend`/`shorten`, the nudge),
+  each with its wire shape, its copy and the decisions inside it.
+- `docs/spec-gap.md` - where the implementation deviates from those specs,
   and each open question with the default it took.
-- `public/about.html` - the feature tiers, and the page that links the three
-  above.
+- `public/about.html` - the feature tiers, and the page that links the docs above.

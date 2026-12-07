@@ -65,6 +65,9 @@ async function newTable(opts) {
     sides: "white",
     clockWMs: null,
     clockBMs: null,
+    // No deadline either: `createTable` truncates this into a BigInt, so a fixture that
+    // means "no pace" must name the key rather than leave it undefined.
+    clockPMs: null,
     // Default: a week out, so the sweep leaves it alone unless a test says so.
     expiresAt: o.expiresAt ?? Date.now() + 7 * DAY_MS,
     codes: [],
@@ -519,8 +522,25 @@ test("sweepExpired tombstones a past-expiry table and leaves a live one alone", 
       generation: 1, idleExpiresAt: Date.now() + DAY_MS,
     });
     await store.insertCode({ canon: codes.encodeCode("resume"), tableId: id, kind: "resume", seat: 0, generation: 1, maxUses: 1 });
+    // List the doomed table so the sweep has a listing to take away, and list it the way
+    // the server does - on a table-stream commit, because a listing IS a row. The live
+    // table gets one too, so "the sweep cleared every listing" cannot pass this test.
+    await store.commitCommand({
+      tableId: id, streamId: stream, cmdId: "cmd-sweep-list", expectedSeq: 2,
+      events: [ev("table.listed", { on: true, bySeat: 0 })], ack: { ok: true },
+      listed: { on: true, at: 1_700_000_000_000 },
+    });
   }
-  assert.equal((await store.readEvents(store.tableStream(gone), 1, 9)).length, 1);
+  assert.equal((await store.readEvents(store.tableStream(gone), 1, 9)).length, 2,
+    "the doomed table's log holds its created row AND the listing row");
+  assert.equal((await store.loadTable(gone)).table.listed, true, "both fixtures are listed going in");
+  assert.equal((await store.loadTable(live)).table.listed, true, "including the one that survives");
+  // The directory already hides the doomed table - its TTL ran out - while its ROW still says
+  // `listed:true`. That gap is the whole point of clearing the flag in the tombstone write: the
+  // row is what a later reader trusts, and a row that lies about the list is a row that will be
+  // listed again the day somebody adds a second way to read the directory.
+  assert.deepEqual((await store.listListed(50)).map((r) => r.id), [live],
+    "the directory shows the unexpired listed table and not the expired one");
 
   const swept = await store.sweepExpired();
   assert.deepEqual(swept.expired, [gone], "only the table whose TTL ran out");
@@ -529,6 +549,13 @@ test("sweepExpired tombstones a past-expiry table and leaves a live one alone", 
   const tomb = (await store.loadTable(gone)).table;
   assert.equal(tomb.status, "expired", "a tombstone, not a deletion: an old code must answer expired");
   assert.ok(tomb.expiresAt > Date.now() + 89 * DAY_MS, "and it survives the 90-day tombstone window");
+  // The claim that makes this a property of the ROW rather than of the list query: the
+  // tombstone itself says `listed:false`, so no future query has to remember to filter on
+  // status to keep a dead table out of the directory.
+  assert.equal(tomb.listed, false, "a tombstone is off the list in its OWN row, not merely filtered out");
+  assert.equal(tomb.listedAt, null, "and it leaves no ordering stamp behind for a sorter to trip on");
+  assert.equal((await store.listListed(50)).some((r) => r.id === gone), false,
+    "so the directory query cannot return it");
   assert.equal((await store.readEvents(store.tableStream(gone), 1, 9)).length, 0, "its table log is gone");
   assert.equal((await store.loadTable(gone)).seats.length, 0, "its seats are gone");
   assert.equal(await store.findCommand(gone, "cmd-sweep-game"), null, "its command rows are gone");
@@ -545,7 +572,11 @@ test("sweepExpired tombstones a past-expiry table and leaves a live one alone", 
   const kept = (await store.loadTable(live)).table;
   assert.equal(kept.status, "lobby", "a live table is untouched");
   assert.ok(kept.expiresAt > Date.now() + DAY_MS, "and its TTL is not shortened by the sweep");
-  assert.equal((await store.readEvents(store.tableStream(live), 1, 9)).length, 1, "its log survives");
+  assert.equal(kept.listed, true, "including its listing: the sweep is not a listing sweep");
+  assert.equal((await store.listListed(50)).some((r) => r.id === live), true,
+    "and it is still in the directory, so what disappeared was the tombstone, not the list");
+  assert.equal((await store.readEvents(store.tableStream(live), 1, 9)).length, 2,
+    "its log survives - both rows of it, the created one and the listing the sweep left alone");
   assert.equal((await store.listCodes(live)).length, 1, "its code survives");
   assert.equal((await store.loadTable(live)).seats.length, 2);
   assert.equal((await store.loadSeries(live, 1)).state, '{"v":1}');
@@ -656,4 +687,51 @@ test("a claim-once invite closes itself on its last use", async () => {
   assert.ok((await store.lastSessionSeenAt(id, 0)) > 0);
   await store.sessionKillSeat(id, 0);
   assert.equal(await store.sessionFind("hash-gen"), null, "the old generation's session is dead");
+});
+
+// ------------------------------------------------------- the envelope commit
+
+test("a table commit stamps the envelope and the list columns in the same guard that moves the counter", async () => {
+  const id = await newTable();
+  const stream = store.tableStream(id);
+  const env = (extra) => Object.assign({
+    v: 1, colorSeed: "seed", gameNo: 1, games: [], seriesOffset: 0,
+    intermission: false, seriesResult: null, offer: null,
+    absentSince: [null, null], lastNudge: null, organizerTokens: [],
+  }, extra);
+
+  const ENDED = { gameNo: 1, reason: "mate", winnerSeat: 0 };
+  const after = env({ games: [ENDED], intermission: true });
+  const committed = await store.commitCommand({
+    tableId: id, streamId: stream, cmdId: "cmd-env-atomic-1", expectedSeq: 1,
+    events: [ev("game.ended", ENDED)], ack: { ok: true },
+    pending: after, listed: { on: true, at: 1_700_000_000_000 },
+  });
+  assert.equal(committed.seq, 1, "the row is seq 1, as the guard promised");
+  let row = (await store.loadTable(id)).table;
+  assert.equal(row.seq, 2, "the counter moved with the rows");
+  assert.deepEqual(JSON.parse(row.pending), after, "and so did the envelope the rows describe");
+  assert.equal(row.listed, true, "the directory's column too");
+  assert.equal(row.listedAt, 1_700_000_000_000);
+
+  // The half that makes it a guarantee rather than an ordering: a commit that lands on a
+  // seq conflict may not stamp ANY of the three things it decided. Somebody else wrote
+  // seq 2 first (appendEvents is that path - a clock tick, a presence row), so this
+  // writer's belief is stale and its envelope and its list change stay unwritten with it.
+  await store.appendEvents(id, stream, 2, [ev("clock.tick", { atMs: 5 })]);
+  const stale = await failure(store.commitCommand({
+    tableId: id, streamId: stream, cmdId: "cmd-env-atomic-stale", expectedSeq: 1,
+    events: [ev("table.finished", { reason: "abandoned" })], ack: { ok: true },
+    pending: env({ seriesResult: { reason: "abandoned", winnerSeat: null } }),
+    listed: { on: false, at: 0 },
+  }));
+  assert.ok(stale instanceof store.SeqConflict, "the counter is what guards the whole statement");
+  assert.match(stale.message, /expected next seq 1, found 3/, stale.message);
+  row = (await store.loadTable(id)).table;
+  assert.equal(row.seq, 3, "the loser did not touch the counter");
+  assert.deepEqual((await store.readEvents(stream, 1, 9)).map((e) => e.type),
+    ["game.ended", "clock.tick"], "nor the log - only the append that won the race is in it");
+  assert.deepEqual(JSON.parse(row.pending), env({ games: [ENDED], intermission: true }),
+    "nor the envelope - a refused commit cannot leave the row ahead of the log");
+  assert.equal(row.listed, true, "nor the list columns");
 });

@@ -210,6 +210,17 @@ export interface CommitOptions {
     result?: string | null;
   };
   /**
+   * For the table stream: the table's STATUS, written in the same guarded UPDATE
+   * as the rows. A caller that knows a commit changes the table's phase says so
+   * here (`afterGameEnd` -> `intermission`, `maybeStartGame` -> `live`) rather
+   * than through `setTableStatus` after the fact, because a crash between the two
+   * writes would leave a row claiming a phase the stream never entered - and the
+   * directory reads this column, so the lie would be published. The key absent
+   * leaves the column alone; this is the table-stream shape only, exactly as
+   * `pending` and `listed` are.
+   */
+  status?: string;
+  /**
    * For the table stream: write the live-list columns in the SAME transaction as the
    * `table.listed` row. A flag that lives only in a column and a row that lives only
    * in the log can disagree after a crash between the two writes, and the directory
@@ -306,9 +317,10 @@ export async function commitCommand(opts: CommitOptions): Promise<CommitResult> 
           }
         }
       } else {
-        // One guarded UPDATE carries the counter, the envelope and the list columns, so a
-        // table-stream commit cannot half-land: the seq guard is the WHERE clause, and
-        // everything the commit decides moves with it or not at all.
+        // One guarded UPDATE carries the counter, the envelope, the list columns
+        // and the status, so a table-stream commit cannot half-land: the seq guard
+        // is the WHERE clause, and everything the commit decides moves with it or
+        // not at all.
         const moved = await tx.table.updateMany({
           where: { id: opts.tableId, seq: opts.expectedSeq },
           data: {
@@ -322,6 +334,7 @@ export async function commitCommand(opts: CommitOptions): Promise<CommitResult> 
                   listedAt: opts.listed.on ? BigInt(Math.trunc(opts.listed.at)) : null,
                 }
               : {}),
+            ...(opts.status === undefined ? {} : { status: opts.status }),
           },
         });
         if (moved.count !== 1) {
@@ -673,7 +686,10 @@ export async function hasEndedGame(tableId: string): Promise<boolean> {
 }
 
 /** One row of the live-now list: the table's own columns, the two seat names, and
- *  the watch code a reader would click. */
+ *  the watch code a reader would click. `createdAt` and `lastPlayerAt` ride along
+ *  because a directory that cannot say WHEN anything happened cannot say whether a
+ *  table is live: the TTL is 30 days, so an abandoned listing is still a row, and
+ *  those two instants are the only honest answer about how old one is. */
 export interface ListedRow {
   id: string;
   name: string;
@@ -690,6 +706,8 @@ export interface ListedRow {
   clockBMs: number | null;
   clockPMs: number | null;
   seatNames: (string | null)[];
+  createdAt: number;
+  lastPlayerAt: number;
   watch: string | null;
 }
 
@@ -768,6 +786,8 @@ export async function listListed(limit: number): Promise<ListedRow[]> {
     clockBMs: r.clockBMs,
     clockPMs: r.clockPMs,
     seatNames: names.get(r.id) ?? [null, null],
+    createdAt: r.createdAt,
+    lastPlayerAt: r.lastPlayerAt,
     watch: watch.get(r.id) ?? null,
   }));
 }

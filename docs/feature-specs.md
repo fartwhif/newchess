@@ -250,7 +250,7 @@ it from the row plus `pending`'s envelope JSON —
 This is also the moment to state, in `docs/spec-gap.md`, what `pending` really
 holds (below, Finding 1).
 
-### Door UI
+### Door UI, and the destination it points at
 
 A strip on the door pane (`#doorPane`, `public/index.html:22-36`), fetched when the
 door opens and by an explicit `refresh` button — **no timer**, because this client
@@ -269,13 +269,40 @@ does no ambient polling for anything it can ask once.
 consumer. (Decision: the count is worth showing where a reader is choosing what to
 watch, not where they already chose.)
 
+**Shipped shape (spec-gap #24): the strip is a headline and `/tables` is the
+destination.** The strip shows the five most-watched tables and a *see all* link;
+`GET /tables` serves the app's own page (the same `index.html`, one pane up),
+which reads the same route at the cap (`?limit=50`) and presents it the way a
+browse needs it: sort (newest listed / most watching / last player action /
+name), filter (every table / in play / between games / waiting for players /
+somebody is watching / a clock is running), a search box over name/line/players/
+variant/format, and every fact the row carries — `gameNo`, `hides` (the module's
+answer), the pace, `listedAt`, `createdAt`, `lastPlayerAt`. One read per face:
+the controls re-present the rows the read answered, so a keystroke spends no
+rate-bucket token. The row's own fields are stated rather than parsed because a
+TTL of 30 days means an abandoned listing is still a row, and without the two
+instants nothing distinguishes a lobby from a table everybody forgot about.
+
+The `status` column is written by the commit that knows the phase
+(`CommitOptions.status`): `intermission` lands in the same guarded commit as
+`intermission.started`, `live` with `game.started`, `finished` with
+`table.finished`. Before that, `afterGameEnd` left the column alone and
+`maybeStartGame` promoted it only from `lobby`, so a table could keep a phase its
+own log had moved past — and the directory, which reads the column and never the
+log (#18's zero-actor read), published the stale one. `lineFor` likewise says
+`between games` rather than the next game's number, because "game 2" beside a
+0-0 scorecard reads as a game in progress when what is in progress is the pause.
+
 ### Tests / proof
 
 - `test/api.test.js`: unlisted table absent from `/api/live`; `setListed` by a
   watch session is 403 and by an organizer-admitted session is 200; a rotated watch
   code does not appear; a finished table leaves the list within its own finish
   commit; `?limit=999` is clamped, not refused; the bucket answers 429 in the
-  shared shape.
+  shared shape. The row's key set is pinned (the five new fields included), and a
+  real best-of-3 is driven to its intermission and back: the column's phase words
+  and the headline's move together at every step, and `GET /tables` answers the
+  app's own page with the pane, the controls and the bundle it names.
 - `verify.sh` **11 live now**: create → `setListed` over HTTP → `GET /api/live`
   (container) lists it with its watch code → the public host lists it (proves no
   gateway change is needed: `/api/live` falls under the existing `location /`,

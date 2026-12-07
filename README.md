@@ -24,7 +24,12 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
 - **`listed`** puts a table on `GET /api/live`: its name, its players, its status
   line and its raw watch code, for anybody, answered by one indexed query with no
   actor resident. The organizer code lists a table, not the seat (#18), and finishing
-  the series takes the row off the list in the same commit.
+  the series takes the row off the list in the same commit. The door's strip is the
+  headline - the most-watched tables, five of them - and `/tables` is the
+  destination: the same page, one pane up, with sort, filter, a search box and
+  every fact the row carries (`gameNo`, `hides`, the pace, when a player last
+  acted). The status column is written in the same commit as the row that
+  describes the phase, so the directory never publishes a stale one.
 - A game can be **taken back**: the offer is real now, and an answer appends one
   `game.undone` checkpoint row, so the log still never shrinks - it grows past the
   plies it took back (#13). No thinking time is refunded; time back is an `extend`
@@ -91,6 +96,7 @@ with an empty body.
 |`GET /api/health`|none|`{ok, version, actors}`|
 |`GET /api/version`|none|`{ok, version, games}`|
 |`GET /api/live`|none|the listed tables, newest first, with their watch codes|
+|`GET /tables`|none|the app's own page: the directory's destination|
 |`GET /w/<watch>`|code in the path|the HTML door, with an `og:title` unfurl|
 |`GET /w/<watch>/events`|code in the path|the log range `?from&to`, as JSON or `?format=pgn`, or a file|
 |`GET /w/<watch>/view`|code in the path, token optional|that projection folded to `?seq=`, as the bearer sees it|
@@ -409,6 +415,12 @@ says why - never a silent pass.
   rather than refused, and finishing the series takes the row out of the list. The
   same list is fetched over the public host, which is the assertion that no gateway
   change was needed: `/api/live` falls under the conf's existing `location /`.
+  The row's own facts are gated too - `gameNo`, `hides`, `clocks`, `createdAt` and
+  `lastPlayerAt` on a lobby row - and a real best-of-3 is driven to its
+  intermission and back, so the column's phase words (`live` -> `intermission` ->
+  `live`) and the headline's (`game 1` -> `between games (0-1)` -> `game 2 (0-1)`)
+  are proven to move together. `GET /tables` is gated as the app's own page: the
+  pane, the controls and the bundle the page names all ship.
 - **12 start position.** Create with a pasted FEN, play it to its recorded end,
   download the log and assert the file's `table.created` carries the normalized
   string, then fold the file from that start and assert it reproduces the final

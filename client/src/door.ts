@@ -146,6 +146,21 @@ export class Door {
     on("btnShuffleName", () => {
       this.suggestTableName(true);
     });
+    // The question mark by the start-position label. Hover opens the tip on its
+    // own (the CSS wrap rule keeps it open while the mouse crosses into it);
+    // the press is the touch and keyboard path: it pins the same box with
+    // `.tipOpen` and records the state on the button. `preventDefault` because
+    // the button sits INSIDE the field's label - without it the press would
+    // also activate the input underneath the button.
+    const startHelp = byId("btnStartHelp");
+    if (startHelp) {
+      startHelp.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const tip = byId("startHelp");
+        const open = tip !== null && tip.classList.toggle("tipOpen");
+        startHelp.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+    }
   }
 
   /** Which face of the door is up: the code box, or the new-table form. */
@@ -154,6 +169,16 @@ export class Door {
     show("newPane", which === "new");
     clear(this.previewBox);
     show("doorPreview", false);
+    // A tip pinned open by a press is closed whenever the face switches: its
+    // pane is hidden with it, and coming back should show the card as shipped.
+    const tip = byId("startHelp");
+    if (tip) {
+      tip.classList.remove("tipOpen");
+    }
+    const tipBtn = byId("btnStartHelp");
+    if (tipBtn) {
+      tipBtn.setAttribute("aria-expanded", "false");
+    }
     const input = byId("inpCode");
     if (which === "door" && input instanceof HTMLInputElement) {
       input.focus();

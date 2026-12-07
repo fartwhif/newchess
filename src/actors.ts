@@ -1484,7 +1484,13 @@ export class TableActor {
       return await this.finishSeries(st, tail);
     }
     tail.push({ actor: "server", type: "intermission.started", payload: { gameNo: st.env.gameNo } });
-    const onTable = await this.commitTable(tail);
+    const onTable = await this.commitTable(tail, null, null, "intermission");
+    // The column moves with the row it describes, in the same guarded commit:
+    // `intermission` is a phase the DIRECTORY can read, and a table whose column
+    // still said `live` while its own log said `intermission.started` would read
+    // as a game in play to every reader of `/api/live`. The actor's belief follows
+    // the write, which is what `finishSeries`' own `setTableStatus` pair does.
+    st.table.status = "intermission";
     return {
       seq: onTable.seq,
       events: [...committed.events, ...onTable.events],
@@ -1985,14 +1991,21 @@ export class TableActor {
     for (const s of st.seats) {
       s.readyAt = null;
     }
-    const onTable = await this.commitTable([
-      { actor: "server", type: "game.started", payload: { gameNo, seatColor: { 0: colors[0], 1: colors[1] } } },
-    ]);
+    // The table stream's row, and the STATUS the table is in now: `live` whether
+    // this came from a lobby or out of an intermission, written in the same guarded
+    // commit as the row that says a game started. The old shape wrote the row
+    // first and then `setTableStatus` only when the status happened to be `lobby`,
+    // so a table whose second game opened left its column saying `intermission`
+    // after its own log said `game.started` - and the directory, which reads the
+    // column and never the log, published that.
+    const onTable = await this.commitTable(
+      [{ actor: "server", type: "game.started", payload: { gameNo, seatColor: { 0: colors[0], 1: colors[1] } } }],
+      null,
+      null,
+      "live",
+    );
     await this.fanout(streamId, started.events);
-    if (st.table.status === "lobby") {
-      await store.setTableStatus(this.tableId, "live");
-      st.table.status = "live";
-    }
+    st.table.status = "live";
     void onTable;
     return true;
   }
@@ -2476,11 +2489,23 @@ export class TableActor {
 
   // ---------------------------------------------------------------- commits
 
-  /** Append to the table stream, stamp the envelope, fan out. */
+  /**
+   * Append to the table stream, stamp the envelope, fan out.
+   *
+   * The fourth argument is the table's STATUS, written in the same guarded UPDATE
+   * as the rows when a caller knows the commit changes it. `status` is a column a
+   * directory reads (`listListed` filters on it) and a log row cannot answer for
+   * itself without a per-row read of the stream's tail, so the write that KNOWS
+   * (`afterGameEnd` writing `intermission`, `maybeStartGame` writing `live`) says
+   * so here rather than through `setTableStatus` after the fact - the same
+   * reasoning `pending` and `listed` already ride on for. Null leaves the column
+   * alone, which is every commit that decides nothing about it.
+   */
   private async commitTable(
     events: { actor: string; type: string; payload: unknown }[],
     cmdId: string | null = null,
     listed: { on: boolean; at: number } | null = null,
+    status: string | null = null,
   ): Promise<{ seq: number; events: EventRow[] }> {
     const st = this.state;
     if (!st) {
@@ -2501,6 +2526,7 @@ export class TableActor {
         // ahead of the row. A refused commit (SeqConflict) writes neither.
         pending: st.env,
         ...(listed ? { listed } : {}),
+        ...(status === null ? {} : { status }),
       });
     } catch (e) {
       if (e instanceof SeqConflict) {

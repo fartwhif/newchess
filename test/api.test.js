@@ -2104,7 +2104,7 @@ test("GET /api/live lists a table its organizer put on it, asking for nothing", 
   assert.ok(row, `the listed table is not in ${JSON.stringify(res.json.tables.map((r) => r.name))}`);
   assert.deepEqual(
     Object.keys(row).sort(),
-    ["expiresInDays", "format", "game", "line", "listedAt", "name", "seatNames", "seriesLen", "status", "variant", "watch", "watchers"],
+    ["clocks", "createdAt", "expiresInDays", "format", "game", "gameNo", "hides", "lastPlayerAt", "line", "listedAt", "name", "seatNames", "seriesLen", "status", "variant", "watch", "watchers"],
     "the row is exactly the fields the directory is allowed to show",
   );
   assert.equal(row.watch, codeOf(mine.projection, "watch"), "the click is the live watch code");
@@ -2118,6 +2118,11 @@ test("GET /api/live lists a table its organizer put on it, asking for nothing", 
   assert.equal(row.watchers, 0, "nothing is subscribed, and the directory says 0 rather than nothing");
   assert.ok(Number(row.listedAt) > 0, "and when it was listed, which is the ordering key");
   assert.ok(Number(row.expiresInDays) > 0 && Number(row.expiresInDays) <= 30, "days, not a raw timestamp");
+  assert.equal(row.gameNo, 0, "a lobby's first game is not in play yet");
+  assert.equal(row.hides, false, "the module's answer about the variant, not a name match");
+  assert.deepEqual(row.clocks, { wMs: null, bMs: null, perMoveMs: null }, "no pace on a table that set none");
+  assert.ok(Number(row.createdAt) > 0, "when the table was made");
+  assert.ok(Number(row.lastPlayerAt) > 0, "and when a player last acted on it");
   assert.ok(!liveRowByName(res.json, "Kept Private"), "an unlisted table is not in the directory at all");
   assert.ok(!res.text.includes(codeOf(mine.projection, "resume")), "the row carries no credential the reader did not hold");
   assert.ok(!res.text.includes(codeOf(mine.projection, "organizer")), "not even the organizer's");
@@ -2218,6 +2223,65 @@ test("a live row counts the subscribers of the table it names, and loads no acto
     "the count did not fall back to zero with the streams",
   );
   assert.equal(dropped.watchers, 0, "and it is a live count, not a high-water mark");
+});
+
+test("the directory's rows tell the phases apart, and /tables serves the app", async () => {
+  // The phantom this gate exists for: a table whose COLUMN still said `live`
+  // after its own log had moved on, and a row a reader could not tell apart
+  // from a game in play. A real best-of-3 driven to its intermission and back,
+  // the directory read at each step - no fixture rows, no `setTablePending` by
+  // hand, nothing but commands a browser could send.
+  const s = await newTable({
+    tableName: "Phase Proof",
+    format: "bestOf",
+    seriesLen: 3,
+    sides: "fixed",
+    clock: { wMs: 300000, bMs: 300000 },
+  });
+  // Seats first, so the game starts by itself the way it does in a browser:
+  // the second claim is what opens game 1.
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  const org = await enterAs(codeOf(s.projection, "organizer"), "Matt");
+  assert.equal(org.status, 200, org.text);
+  const listed = await send(s.tableId, org.json.token, { type: "setListed", on: true }, { label: "listphase" });
+  assert.equal(listed.status, 200, listed.text);
+  const inPlay = await liveRow("Phase Proof");
+  assert.ok(inPlay, "the listed table is in the directory");
+  assert.equal(inPlay.status, "live", "a table with a game in play says `live`");
+  assert.equal(inPlay.gameNo, 1, "and names the game in play");
+  assert.equal(inPlay.line, "Matt vs Dana - game 1", "the headline says game 1");
+  assert.deepEqual(inPlay.clocks, { wMs: 300000, bMs: 300000, perMoveMs: null }, "the pace the table was made under");
+  // A resign ends the GAME; the series goes on, so the table lands in its
+  // intermission - and the column moves with the row that says so.
+  const resign = await send(s.tableId, org.json.token, { type: "resign" }, { label: "phaseResign" });
+  assert.equal(resign.status, 200, resign.text);
+  const paused = await liveRow("Phase Proof");
+  assert.equal(paused.status, "intermission", "between games the COLUMN says intermission - the phase the directory publishes");
+  assert.equal(paused.gameNo, 1, "the game that just ended is still the one named");
+  assert.equal(paused.line, "Matt vs Dana - between games (0-1)", "and the headline says between games, not the next game's number");
+  // Both seats ready: game 2 opens, and the column goes back to `live` in the
+  // same commit that writes the `game.started` row.
+  const r1 = await send(s.tableId, org.json.token, { type: "ready" }, { label: "phaseReady1" });
+  assert.equal(r1.status, 200, r1.text);
+  const r2 = await send(s.tableId, dana.json.token, { type: "ready" }, { label: "phaseReady2" });
+  assert.equal(r2.status, 200, r2.text);
+  const resumed = await liveRow("Phase Proof");
+  assert.equal(resumed.status, "live", "game 2 open: the column is `live` again");
+  assert.equal(resumed.gameNo, 2, "and the game number moved");
+  assert.equal(resumed.line, "Matt vs Dana - game 2 (0-1)", "the headline carries the score now");
+  // The destination itself: the same page the door is, served on its own path.
+  const page = await api("GET", "/tables");
+  assert.equal(page.status, 200, page.text.slice(0, 200));
+  assert.match(page.headers["content-type"], /text\/html/, "the tables page is a page");
+  assert.equal(page.headers["cache-control"], "no-cache", "a page over a live list is not cached");
+  assert.ok(page.text.includes('id="tablesPane"'), "the served page carries the pane");
+  assert.ok(page.text.includes('id="tablesList"'), "and the box the view paints into");
+  assert.ok(page.text.includes('id="inpTableSearch"'), "and the controls");
+  assert.ok(page.text.includes('id="selTableSort"') && page.text.includes('id="selTableFilter"'));
+  const bundle = /main\.[0-9a-f]{8}\.js/.exec(page.text);
+  assert.ok(bundle, "the page names its bundle");
+  assert.ok(fs.existsSync(path.join(PUBLIC_DIR, bundle[0])), `the named bundle ${bundle[0]} ships`);
 });
 
 // ------------------------------------------------------------------ nudge (F7)

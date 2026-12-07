@@ -604,6 +604,20 @@ ALPHA=$(grep -o '0123456789ABCDEFGHJKMNPQRSTVWXYZ' "public/$BUNDLE" | wc -l)
 # runtime, so no literal ever carried it - which is why this side checks ownership of
 # the alphabet and `check-names.mjs` checks the composed shape per draw.
 ok "the New table card's suggested name ships in the page and in the bundle that wires it"
+# The start position's question mark is two-sided for the same reason
+# #btnShuffleName is: markup whose handler is missing is a dead button, a handler
+# whose markup is missing is the same failure from the other side. The gate also
+# pins the CSS half of the contract - the tip opens on hover of `.tipWrap` or on
+# the pinned `.tipOpen` class - because hover is a rule no bundle byte can prove,
+# and a stylesheet that lost it would leave the button pinning a box no rule
+# ever shows.
+grep -q 'id="btnStartHelp"' public/index.html || bad "the page has no #btnStartHelp, so nothing opens the start-position tip"
+grep -q 'id="startHelp"' public/index.html || bad "the page has no #startHelp tip box"
+grep -q 'btnStartHelp' "public/$BUNDLE" || bad "the shipped bundle never names #btnStartHelp: the question mark in index.html is dead markup"
+grep -q 'tipOpen' "public/$BUNDLE" || bad "the shipped bundle never toggles tipOpen: the question mark pins nothing"
+grep -qE '^\.tipWrap:hover \.tipBox,$' public/css/style.css || bad "style.css has no \".tipWrap:hover .tipBox\" rule: hovering the question mark shows nothing"
+grep -qE '^\.tipBox\.tipOpen \{$' public/css/style.css || bad "style.css has no \".tipBox.tipOpen\" rule: the pinned tip never shows"
+ok "the start position's question mark ships in the page, in the bundle that wires it, and in the css that shows it"
 [ -f public/css/style.css ] || bad "public/css/style.css missing"
 for t in 64 128 256 512 1024; do [ -f "public/img/tileset_$t.png" ] || bad "public/img/tileset_$t.png missing"; done
 [ -f public/favicon.ico ] || bad "public/favicon.ico missing"
@@ -1910,7 +1924,7 @@ post /api/enter "{\"code\":\"$LINVITE\",\"name\":\"Dana\"}" >/dev/null
 LROW=$(body "http://127.0.0.1/api/live" | jq -c --arg n "$LNAME" '.tables[] | select(.name == $n)')
 [ -n "$LROW" ] && [ "$LROW" != null ] || bad "the listed table is not in the directory: $(body "http://127.0.0.1/api/live" | jq -c '[.tables[].name]')"
 LKEYS=$(printf '%s' "$LROW" | jq -r 'keys | join(",")')
-[ "$LKEYS" = "expiresInDays,format,game,line,listedAt,name,seatNames,seriesLen,status,variant,watch,watchers" ] \
+[ "$LKEYS" = "clocks,createdAt,expiresInDays,format,game,gameNo,hides,lastPlayerAt,line,listedAt,name,seatNames,seriesLen,status,variant,watch,watchers" ] \
   || bad "the directory row carries [$LKEYS], want exactly the fields a list may show and no credential"
 [ "$(printf '%s' "$LROW" | jqr .watch)" = "$LWATCH" ] || bad "the row's click is not the live watch code (got $(printf '%s' "$LROW" | jqr .watch))"
 [ "$(printf '%s' "$LROW" | jq -r '.line')" = "Matt vs Dana - one game" ] \
@@ -1919,6 +1933,13 @@ LKEYS=$(printf '%s' "$LROW" | jq -r 'keys | join(",")')
 [ "$(printf '%s' "$LROW" | jq -r '.listedAt | type')" = number ] || bad "listedAt is not a number, so the newest-first order has no key to sort on"
 [ "$(printf '%s' "$LROW" | jq -r '.watchers | type')" = number ] \
   || bad "watchers is $(printf '%s' "$LROW" | jq -c .watchers), want a number: the directory answers 0 rather than unknown when no process holds the table"
+[ "$(printf '%s' "$LROW" | jqr .status)" = live ] && [ "$(printf '%s' "$LROW" | jqr .gameNo)" = 1 ] \
+  || bad "the fixture has both seats, so its row is $(printf '%s' "$LROW" | jq -c '{status,gameNo}'), want live/1: the second claim is what opens game 1"
+[ "$(printf '%s' "$LROW" | jqr .hides)" = false ] || bad "a standard table's row hides information, so `hides` is not the module's answer"
+[ "$(printf '%s' "$LROW" | jq -c '.clocks')" = '{"wMs":null,"bMs":null,"perMoveMs":null}' ] \
+  || bad "a table that set no pace answers clocks $(printf '%s' "$LROW" | jq -c .clocks), want three nulls"
+[ "$(printf '%s' "$LROW" | jq -r '.createdAt | type')" = number ] && [ "$(printf '%s' "$LROW" | jq -r '.lastPlayerAt | type')" = number ] \
+  || bad "createdAt/lastPlayerAt are not numbers, so a row cannot say how old it is or when a player last acted"
 for c in "$LINVITE" "$LRESUME" "$LORG"; do
   body "http://127.0.0.1/api/live" | grep -qF "$c" && bad "/api/live put a private code in its body ($c): every fact a list shows is one a watch link already shows, and a code is not"
 done
@@ -2027,6 +2048,69 @@ LAFTER=$(post /api/cmd/"$LTID" '{"type":"setListed","on":true,"cmdId":"list-afte
 [ "$(printf '%s' "$LAFTER" | jqr .code)" = game_over ] \
   || bad "setListed on the finished table answered $(printf '%s' "$LAFTER" | jqr .code), want the finished-table gate (game_over)"
 ok "finishing the series withdraws the table from both lists, and re-listing a finished table is game_over"
+ok "the row states its own facts: the phase the log is in, hides false, three null clocks, and the two instants"
+# The phase column, over HTTP, against the deployed image: a real best-of-3 driven to its
+# intermission and back, the directory read at each step. The column is written in the same
+# guarded commit as the row that describes the phase (`CommitOptions.status`), so what this
+# gate proves is that the DIRECTORY's phase words move with the log's - the phantom a
+# `live`-only promotion left behind was a column that lagged its own stream.
+LP2=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"format\":\"bestOf\",\"seriesLen\":3,\"name\":\"Matt\",\"tableName\":\"Phase proof $RUN\"}")
+LP2T=$(printf '%s' "$LP2" | jqr .tableId)
+LP2ORG=$(printf '%s' "$LP2" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)
+LP2INV=$(printf '%s' "$LP2" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+LP2D=$(post /api/enter "{\"code\":\"$LP2INV\",\"name\":\"Dana\"}" | jqr .token)
+LP2O=$(post /api/enter "{\"code\":\"$LP2ORG\",\"name\":\"Matt\"}" | jqr .token)
+[ -n "$LP2D" ] && [ "$LP2D" != null ] && [ -n "$LP2O" ] && [ "$LP2O" != null ] || bad "the phase fixture got no session: $LP2"
+post /api/cmd/"$LP2T" "{\"type\":\"setListed\",\"on\":true,\"cmdId\":\"phase-list-001\"}" "$LP2O" >/dev/null
+LPH=$(body "http://127.0.0.1/api/live" | jq -c --arg n "Phase proof $RUN" '.tables[] | select(.name == $n)')
+[ "$(printf '%s' "$LPH" | jqr .status)" = live ] && [ "$(printf '%s' "$LPH" | jqr .gameNo)" = 1 ] \
+  || bad "a game-in-play table's row is $(printf '%s' "$LPH" | jq -c '{status,gameNo}'), want live/1"
+[ "$(printf '%s' "$LPH" | jq -r '.line')" = "Matt vs Dana - game 1" ] \
+  || bad "the in-play line reads '$(printf '%s' "$LPH" | jq -r .line)', want 'Matt vs Dana - game 1'"
+post /api/cmd/"$LP2T" '{"type":"resign","cmdId":"phase-res-001"}' "$LP2O" >/dev/null
+LPH=$(body "http://127.0.0.1/api/live" | jq -c --arg n "Phase proof $RUN" '.tables[] | select(.name == $n)')
+[ "$(printf '%s' "$LPH" | jqr .status)" = intermission ] \
+  || bad "between games the row says $(printf '%s' "$LPH" | jqr .status), want intermission: the column moves with the row that describes the phase"
+[ "$(printf '%s' "$LPH" | jq -r '.line')" = "Matt vs Dana - between games (0-1)" ] \
+  || bad "the between-games line reads '$(printf '%s' "$LPH" | jq -r .line)', want 'between games (0-1)', not the next game's number"
+post /api/cmd/"$LP2T" '{"type":"ready","cmdId":"phase-rdy-001"}' "$LP2O" >/dev/null
+post /api/cmd/"$LP2T" '{"type":"ready","cmdId":"phase-rdy-002"}' "$LP2D" >/dev/null
+LPH=$(body "http://127.0.0.1/api/live" | jq -c --arg n "Phase proof $RUN" '.tables[] | select(.name == $n)')
+[ "$(printf '%s' "$LPH" | jqr .status)" = live ] && [ "$(printf '%s' "$LPH" | jqr .gameNo)" = 2 ] \
+  || bad "game 2 open and the row is $(printf '%s' "$LPH" | jq -c '{status,gameNo}'), want live/2"
+[ "$(printf '%s' "$LPH" | jq -r '.line')" = "Matt vs Dana - game 2 (0-1)" ] \
+  || bad "the resumed line reads '$(printf '%s' "$LPH" | jq -r .line)', want 'game 2 (0-1)'"
+ok "the directory's phase words move with the log: live/game 1, intermission/between games (0-1), live/game 2 (0-1)"
+# The destination itself: the app's own page on its own path, carrying the pane, the
+# controls and the bundle it names.
+# The container publishes no host port, so this read goes through `docker exec` like every
+# other request in the section: a host `curl` to a 127.0.0.1 nothing listens on answers
+# nothing, and "the page answered nothing" reads as a missing route rather than a missing
+# harness. `-D` writes the headers INSIDE the container, so the header file is read back
+# with a second exec rather than a host redirect.
+LPAGE=$(docker exec newchess curl -s -m 20 http://127.0.0.1/tables)
+LHEAD=$(docker exec newchess curl -s -m 20 -D - -o /dev/null http://127.0.0.1/tables)
+case "$(printf '%s' "$LHEAD" | head -1)" in *200*) : ;; *) bad "/tables answered $(printf '%s' "$LHEAD" | head -1), want 200" ;; esac
+printf '%s' "$LHEAD" | grep -qi '^cache-control: no-cache' || bad "/tables is not no-cache: a page over a live list must not be cached"
+for id in tablesPane tablesList inpTableSearch selTableSort selTableFilter btnTablesRefresh; do
+  printf '%s' "$LPAGE" | grep -q "id=\"$id\"" || bad "/tables serves a page with no #$id: the pane's controls are missing"
+done
+LBUNDLE=$(printf '%s' "$LPAGE" | grep -o 'main\.[0-9a-f]*\.js' | head -1)
+[ -n "$LBUNDLE" ] && [ -f "public/$LBUNDLE" ] || bad "/tables names the bundle '$LBUNDLE', which does not ship"
+printf '%s' "$LPAGE" | grep -q "$LBUNDLE" || bad "the served page does not reference its own bundle"
+ok "/tables serves the app's own page: the pane, every control, and the bundle that ships"
+# And the same page over the gateway, which is the assertion that matters for a real
+# visitor: the pane is served through `location /` like everything else, so a future conf
+# that special-cases a path would break the destination silently.
+LPUBPAGE=$(curl -s -m 20 "$PUB/tables")
+for id in tablesPane tablesList; do
+  printf '%s' "$LPUBPAGE" | grep -q "id=\"$id\"" || bad "the gateway's /tables has no #$id: the destination is not being served through the gateway"
+done
+ok "the gateway serves /tables too: the destination needed no conf change, the same proof /api/live carries"
+# Clean up: the fixture is left mid-series (game 2 open) and comes back off the list, so
+# a re-run reads a clean directory and the sweep tombstones it like every other fixture.
+post /api/cmd/"$LP2T" '{"type":"setListed","on":false,"cmdId":"phase-unlist-1"}' "$LP2O" >/dev/null
+ok "the phase fixture comes back off the list, so a re-run reads a clean directory"
 
 echo SECT_PASS_11
 

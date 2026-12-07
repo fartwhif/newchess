@@ -239,6 +239,24 @@ who puts a table on it). `limit` is clamped rather than refused - default 20,
 max 50, no error for `?limit=999` - and the answer carries `no-cache` with **no**
 `Vary`, because every reader of one URL gets the same bytes.
 
+Each row is the table's own facts, stated so a reader can choose rather than
+parse: `watch` (the click), `name`, `status` (`lobby`/`live`/`intermission` -
+the column's own phase words, written in the same commit as the row that
+describes the phase), `gameNo` (which game of the series is in play; 0 for a
+lobby's first game), `game`, `variant`, `hides` (the module's answer about the
+variant, never a name match), `format`, `seriesLen`, `seatNames`, `line` (the
+composed headline), `watchers` (live subscriber count, 0 when no process holds
+the table), `listedAt` (the ordering key), `createdAt` and `lastPlayerAt` (the
+two instants that make an old listing honest: when the table was made and when
+a player last acted on it), `clocks` (`{wMs,bMs,perMoveMs}`; null bank is "no
+bank") and `expiresInDays`. No field is a credential and none is a table id.
+
+`GET /tables` serves the app's own page - the same `index.html` the door is,
+`no-cache`, no unfurl tags - which is the directory's destination: the page
+boots on that path and shows the tables pane, which reads this same route at
+the cap. One bundle, one stylesheet, one router; the directory is a face of the
+app rather than a second file.
+
 `POST /api/resolve` answers `{ok,preview:{kind,tableId,name,status,game,variant,`
 `format,seriesLen,sides,clocks,hints,start,hides,listed,seat,seatNames,myRole,`
 `expiresInDays,headline}}` and changes nothing on the table - it is the read a door
@@ -593,6 +611,15 @@ because "not on the list" is the same affordance in the other position. `on` goe
 false in the same commit that writes `table.finished`, and the sweep clears it on
 tombstone, so the directory cannot hold a decided or dead table, and "a listed
 table nobody is playing" is a lobby rather than a lie.
+
+The `status` column is the same kind of index, and it is written the same way:
+`intermission` lands in the same guarded commit as the `intermission.started`
+row, `live` in the same one as a `game.started` row, `finished` with
+`table.finished`. A writer that moved the column only when it happened to be
+`lobby` - or a directory that read the column after the fact - could leave a
+table whose log had moved on and whose column had not, and the directory would
+publish the stale phase. The commit that knows the phase says so
+(`CommitOptions.status`), exactly as `pending` and `listed` ride along.
 
 `game.undone` is a **checkpoint row**, not an edit: `restored` carries the whole
 position in exactly the shape `init`'s position override takes (`board, turn,

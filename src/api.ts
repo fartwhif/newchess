@@ -363,6 +363,25 @@ function requestedStreams(tableId: string, requested: unknown): Set<string> {
   }
   return streams;
 }
+/**
+ * The row's series envelope, parsed once for the two fields a row carries but a
+ * reader could not see: `gameNo` (which game is in play, 0 for a lobby) and the
+ * `intermission` flag `lineFor` reads. A tombstone's cleared envelope (`"[]"`)
+ * and a hand-edited row both land here as an empty object, which is the same
+ * answer both would give: no game in play and nothing between games.
+ */
+function envelopeOf(row: { pending: string }): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(row.pending) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // A tombstone's cleared envelope and a hand-edited row: no game, no pause.
+  }
+  return {};
+}
+
 /** One live-now headline, from a row and nothing else. */
 function lineFor(row: {
   name: string;
@@ -402,11 +421,13 @@ function lineFor(row: {
   }
   // `game N` only while both chairs are filled: a lobby's game 1 has no player
   // yet, and "Men vs (waiting) - game 1 (0-0)" reads as an invitation that has
-  // already been accepted.
+  // already been accepted. An intermission gets its own words rather than the
+  // next game's number, because "game 2" beside a 0-0 scorecard reads as a game
+  // in progress when what is in progress is the pause.
   if (names[0] !== null && names[1] !== null) {
     const played = games.length - offset;
     const n = Math.max(1, Number(env.gameNo) || played + 1);
-    return `${vs} - game ${n}${score}`;
+    return `${vs} - ${env.intermission === true ? `between games${score}` : `game ${n}${score}`}`;
   }
   return `${vs} - best of ${row.seriesLen}`;
 }
@@ -718,6 +739,7 @@ export function createApp(publicDir: string): AppHandle {
         if (typeof r.watch !== "string" || r.watch === "") {
           continue;
         }
+        const env = envelopeOf(r);
         tables.push({
           watch: r.watch,
           name: r.name,
@@ -726,12 +748,29 @@ export function createApp(publicDir: string): AppHandle {
           variant: r.variant,
           format: r.format,
           seriesLen: r.seriesLen,
+          // Which game of the series is in play (0 for a lobby's first game),
+          // and whether this table's variant hides information - the MODULE's
+          // answer, never a name match, the same question `preview` asks with
+          // `hides`. Both were in `pending` and unreachable without parsing it.
+          gameNo: Number(env.gameNo) || 0,
+          hides: getModule(r.gameId)?.hidesInformation?.(r.variant) === true,
           seatNames: r.seatNames,
           line: lineFor(r),
           // Ephemeral like `seatPresent`, and deliberately 0 rather than null when
           // no process is holding this table: a directory that says "unknown"
           // about its own tables would make the reader think the read broke.
           watchers: residentSubCount(r.id),
+          // The two instants that make an old listing honest. The TTL is 30
+          // days, so an abandoned listing is still a row; `createdAt` says how
+          // old the table is and `lastPlayerAt` when a player last acted on it
+          // - the only difference between a lobby and a table everybody forgot
+          // about. `listedAt` sorts the list; these two say what it is about.
+          createdAt: r.createdAt,
+          lastPlayerAt: r.lastPlayerAt,
+          // The pace, as the table row spells it (null bank is "no bank"). A
+          // spectator is choosing what to sit INTO, and a clock is the one
+          // table fact they cannot infer from a headline.
+          clocks: { wMs: r.clockWMs, bMs: r.clockBMs, perMoveMs: r.clockPMs },
           listedAt: r.listedAt,
           expiresInDays: Math.max(0, Math.ceil((r.expiresAt - now) / 86_400_000)),
         });
@@ -743,6 +782,22 @@ export function createApp(publicDir: string): AppHandle {
       send(res, 200, { ok: true, limit, tables });
     }),
   );
+
+  /**
+   * The destination the strip's *see all* points at: the same page the door is,
+   * which is the whole point of a pane rather than a separate file - one bundle,
+   * one stylesheet, one router, and the directory is a FACE of the app the way
+   * the door and the table are. The page boots on the path (no code, no fragment,
+   * no stored session) and shows the tables pane, which reads the same
+   * `/api/live` the strip reads, at the cap.
+   */
+  router.get("/tables", (_req, res) => {
+    if (indexHtml === null) {
+      indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
+    }
+    res.setHeader("Cache-Control", "no-cache");
+    res.type("html").send(indexHtml);
+  });
 
   // The public door: a watch code is the one credential that belongs in a URL.
   router.get(

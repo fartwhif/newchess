@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.cccd0394.js"></script>
+	<script defer src="/main.bb4ff189.js"></script>
 </head>
 
 <body>
@@ -47,6 +47,49 @@
 					<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
 				</div>
 			</div>
+
+		<!-- The tables page: the directory's proper destination, and the reason the
+		     strip above is only a strip. Same one read (`/api/live` at the cap),
+		     presented the way a browse needs it - a sort, a filter, a search box -
+		     over every fact the row carries. No timer and no per-keystroke fetch:
+		     the controls re-present the rows the one read answered, and `refresh`
+		     is how you ask the server again. The pane is markup like every other
+		     screen; `#tablesList` is the only node the view writes. -->
+		<div id="tablesPane" class="hidden">
+			<h1 class="doorTitle">Tables</h1>
+			<p class="doorHint">Every table somebody listed, and what you would be walking into.</p>
+			<div class="liveControls">
+				<label class="field" for="inpTableSearch">find
+					<input class="inp" id="inpTableSearch" type="text" autocomplete="off" spellcheck="false"
+						placeholder="a name, a player, a variant">
+				</label>
+				<label class="field" for="selTableSort">sort
+					<select class="inp" id="selTableSort">
+						<option value="listed">newest listed</option>
+						<option value="watchers">most watching</option>
+						<option value="players">last player action</option>
+						<option value="name">table name</option>
+					</select>
+				</label>
+				<label class="field" for="selTableFilter">show
+					<select class="inp" id="selTableFilter">
+						<option value="all">every table</option>
+						<option value="live">in play</option>
+						<option value="intermission">between games</option>
+						<option value="lobby">waiting for players</option>
+						<option value="watched">somebody is watching</option>
+						<option value="clock">a clock is running</option>
+					</select>
+				</label>
+				<div class="field">
+					<button class="btn" id="btnTablesRefresh" type="button">refresh</button>
+					<a class="btn" href="/">the door</a>
+				</div>
+			</div>
+			<p id="tablesCount" class="note"></p>
+			<div id="tablesList"></div>
+			<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
+		</div>
 
 		<div id="newPane" class="hidden">
 				<h1 class="doorTitle">New table</h1>
@@ -119,17 +162,52 @@
 							<input class="inp" id="inpClockMinutes" type="number" min="1" max="600" value="10">
 						</label>
 						<label class="field" for="inpStart">start position
-							<input class="inp" id="inpStart" type="text" maxlength="512" autocomplete="off"
-								spellcheck="false" placeholder="standard">
+							<span class="tipWrap">
+								<button class="helpTip" id="btnStartHelp" type="button" aria-describedby="startHelp"
+									aria-expanded="false">?</button>
+								<!-- The tip the question mark opens, kept as markup like every
+								     other screen instead of being built at run time. It is a
+								     CHILD of the wrap, not a sibling of the button: the wrap is
+								     what hover is measured against (style.css), so the tip stays
+								     open while the mouse crosses from the button into it - a
+								     reader can copy a FEN out of it at their own pace. Hidden
+								     by its own base rule, `.tipBox{display:none}`, NOT by
+								     `.hidden`: the !important there would beat the hover and
+								     click rules that open it. `standard` is the position a chess
+								     game begins from; pasting a FEN says "start from THIS
+								     position" - the server checks it (its validator owns the
+								     rule) and stores the position every game of the series
+								     opens from. The card text is the ELI5 version;
+								     `client/src/door.ts` wires the button, and the shipped-bundle
+								     gate in `scripts/verify.sh` §1 insists the bundle carries
+								     this id, because markup whose handler is missing is a dead
+								     button. -->
+								<div class="tipBox" id="startHelp" role="note">
+									<p><strong>standard</strong> is the position a chess game begins
+									from: 16 white and 16 black pieces set up the usual way. Leave
+									the box empty and every game of this table starts there.</p>
+									<p>Paste a position - a <strong>FEN</strong>, one line of text
+									that writes a board out - and the table starts from THAT
+									instead. A puzzle, a position a friend described, a famous
+									endgame: paste it in and both players sit down on it.</p>
+									<p>The usual start, spelled as a FEN:</p>
+									<code class="tipFen">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</code>
+									<p>Read it row by row from black's back rank:
+									<code>rnbqkbnr</code> is black's pieces (lowercase = black,
+									capitals = white), each <code>8</code> is a row of eight empty
+									squares, then white's pieces. After the board: <code>w</code> =
+									white moves first (the usual), <code>KQkq</code> = both sides may
+									still castle, <code>-</code> = no en passant to remember,
+									<code>0 1</code> = move bookkeeping. Paste anything that amounts
+									to the same thing and the server simply treats it as standard.</p>
+								</div>
+							</span>
 						</label>
-						<label class="field" for="inpMoveDeadline">move deadline
-							<input class="inp" id="inpMoveDeadline" type="number" min="1" max="43200" placeholder="none">
-						</label>
-					</div>
 					<!-- The hint the server owns the rule for, spelled out on the card because the
 					     box accepts a FEN copied from anywhere and the card does not check it: the
 					     position goes to the server's own validator, which refuses the positions a
-					     FEN can spell and chess cannot be. -->
+					     FEN can spell and chess cannot be. The question mark by the label opens the
+					     full explanation (`#startHelp`); this line is the one-sentence version. -->
 					<p class="note">paste a FEN - the server checks it before anybody sits down</p>
 					<!-- The pace rule the server awards on its own, spelled on the card because a deadline
 					     can end a game while nobody is at the board and the box beside it is minutes, not a

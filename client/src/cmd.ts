@@ -299,6 +299,17 @@ export function fetchLive(): Promise<ApiResponse> {
 }
 
 /**
+ * `GET /api/live?limit=50`: the whole directory, at the server's cap, which is
+ * what the tables page reads. The strip reads the default twenty; this asks for
+ * every row the server will show, so the page's filters and sorts operate on the
+ * same answer rather than on a prefix of it. Same no-credential read, same
+ * retry-once-on-no-answer rule, same rate bucket.
+ */
+export function fetchTables(): Promise<ApiResponse> {
+  return getJson("/api/live?limit=50", { retry: true });
+}
+
+/**
  * The save affordances: absolute URLs for links, because both exports are a
  * download and not a fetch. The watch code is the credential these URLs are
  * allowed to carry.

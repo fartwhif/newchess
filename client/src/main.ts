@@ -35,6 +35,7 @@ import { enterCode, fetchGames, hello, isApiError, newCmdId, sendCmd, streamUrl,
 import { decodeAnyCode, explainCode, isWatchCode, normCode } from "./codes.js";
 import { BoardView, byId, replaceText, setText, show } from "./display.js";
 import { Door, fillVariants, setDoorStatus, type DoorResult } from "./door.js";
+import { TablesView } from "./live.js";
 import { HistoryPanel, foldEventInto } from "./history.js";
 import { PromotionPicker } from "./promotion.js";
 import { SharePanel } from "./share.js";
@@ -119,6 +120,8 @@ class Page implements Client {
   private readonly history: HistoryPanel;
   private readonly delay: WatchDelay;
   private readonly door: Door;
+  /** The tables page: the directory's proper destination, shown on `/tables`. */
+  private readonly tables: TablesView;
 
   private belief: Projection | null = null;
   private info: SessionInfo | null = null;
@@ -152,6 +155,7 @@ class Page implements Client {
     this.delay = new WatchDelay("delaySelect");
     this.boardCtl = new BoardController(this, this.board, this.picker);
     this.door = new Door(this.doorHooks);
+    this.tables = new TablesView();
   }
 
   // ------------------------------------------------------------- Client impl
@@ -773,6 +777,7 @@ class Page implements Client {
     // projection; nothing here needs to store them a second time.
     show("doorPane", false);
     show("appPane", true);
+    show("tablesPane", false);
     this.adoptSession(session, result.code);
   }
 
@@ -851,6 +856,14 @@ class Page implements Client {
       this.bootWatchPath(watchMatch[1]);
       return;
     }
+    // The directory's own address: the same page, one pane up. Checked before
+    // the stored session, because a tab that was watching a table and then
+    // opened `/tables` means it means to browse - the resume path is for a RELOAD
+    // of the table itself, not for a path that names somewhere else.
+    if (location.pathname === "/tables") {
+      this.bootTables();
+      return;
+    }
     const fragment = /[#&]code=([^&]+)/.exec(location.hash || "");
     if (fragment) {
       this.bootFragment(fragment[1]);
@@ -863,7 +876,20 @@ class Page implements Client {
     }
     show("doorPane", true);
     show("appPane", false);
+    show("tablesPane", false);
     this.door.show("door");
+  }
+
+  /**
+   * The tables page: the directory's destination. No code, no token, nothing
+   * stored - the pane reads `/api/live` itself and paints the rows, so the only
+   * thing this method does is put the pane up and tell the view to read.
+   */
+  private bootTables(): void {
+    show("doorPane", false);
+    show("appPane", false);
+    show("tablesPane", true);
+    this.tables.open();
   }
 
   /** The watch door: no enter, no token, nothing stored, an SSE stream. */
@@ -872,6 +898,7 @@ class Page implements Client {
     if (isWatchCode(canon)) {
       show("doorPane", false);
       show("appPane", true);
+      show("tablesPane", false);
       this.info = { token: "", tableId: "", role: "watcher", seat: null, code: null, watchCode: canon };
       setText("connectionLine", "listening");
       this.openWatchStreams(canon);
@@ -882,6 +909,7 @@ class Page implements Client {
     // said, with the paste still in hand.
     show("doorPane", true);
     show("appPane", false);
+    show("tablesPane", false);
     this.door.show("door");
     this.door.setCode(raw);
     const explained = explainCode(raw);
@@ -900,6 +928,7 @@ class Page implements Client {
     history.replaceState(null, "", location.pathname + location.search);
     show("doorPane", true);
     show("appPane", false);
+    show("tablesPane", false);
     this.door.show("door");
     this.door.setCode(code);
     const explained = explainCode(code);
@@ -922,13 +951,8 @@ class Page implements Client {
   private async bootStored(stored: Stored): Promise<void> {
     show("doorPane", false);
     show("appPane", true);
+    show("tablesPane", false);
     this.resumeCopied = true;
-    if (stored.kind === "watch" && stored.code) {
-      this.info = { token: "", tableId: stored.tableId, role: "watcher", seat: null, code: null, watchCode: stored.code };
-      setText("connectionLine", "listening");
-      this.openWatchStreams(stored.code);
-      return;
-    }
     // No token means the last attempt already learned this one is dead. The code
     // is still in hand, so go straight back to the door instead of asking twice.
     if (stored.token === "") {

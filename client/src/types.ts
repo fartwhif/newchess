@@ -275,14 +275,37 @@ export interface Preview {
  *
  * `line` is the directory's OWN headline for the row, and `watchers` is a live
  * subscriber count rather than a log row - both are stated by the server and
- * repeated by nobody here. The strip that paints them adds the watcher count to
- * the line and nothing else, because a row you can click is the whole point.
+ * repeated by nobody here. Everything else the row carries is the table's own
+ * facts, stated so a reader can CHOOSE rather than parse: the phase words
+ * (`status`), which game of the series is in play (`gameNo`), the variant and
+ * its fog flag, the pace, and the two instants that say whether the table is
+ * still anyone's business. The strip paints `line` plus the watcher count; the
+ * tables page sorts and filters on the rest.
  */
 export interface LiveTable {
   /** The public watch code: without it the row is not a link. */
   watch: string;
   line: string;
   watchers: number;
+  /** The organizer's label for the table. */
+  name: string;
+  /** `lobby` | `live` | `intermission`: the table's own phase words. */
+  status: string;
+  /** Which game of the series is in play; 0 for a lobby's first game. */
+  gameNo: number;
+  game: string;
+  variant: string;
+  /** The module's answer about the variant, never a name match. */
+  hides: boolean;
+  format: string;
+  seriesLen: number;
+  seatNames: (string | null)[];
+  /** `{wMs, bMs, perMoveMs}`: null bank is "no bank", null deadline is none. */
+  clocks: { wMs: number | null; bMs: number | null; perMoveMs: number | null } | null;
+  listedAt: number;
+  createdAt: number;
+  lastPlayerAt: number;
+  expiresInDays: number;
 }
 
 /** One row of an event stream, as SSE or a WS push delivers it. */
@@ -575,10 +598,42 @@ export function liveTablesOf(res: unknown): LiveTable[] | null {
     const seats =
       `${typeof names[0] === "string" ? names[0] : "(waiting)"} vs ` +
       `${typeof names[1] === "string" ? names[1] : "(waiting)"}`;
+    const clocksRaw = (r.clocks ?? null) as Record<string, unknown> | null;
     out.push({
       watch: r.watch,
       line: typeof r.line === "string" && r.line !== "" ? r.line : seats,
       watchers: Number(r.watchers) > 0 ? Math.trunc(Number(r.watchers)) : 0,
+      name: typeof r.name === "string" ? r.name : "",
+      status: typeof r.status === "string" ? r.status : "",
+      gameNo: Number.isFinite(Number(r.gameNo)) ? Math.trunc(Number(r.gameNo)) : 0,
+      game: typeof r.game === "string" ? r.game : "",
+      variant: typeof r.variant === "string" ? r.variant : "",
+      hides: r.hides === true,
+      format: typeof r.format === "string" ? r.format : "",
+      seriesLen: Number.isFinite(Number(r.seriesLen)) ? Math.trunc(Number(r.seriesLen)) : 1,
+      seatNames: [
+        typeof names[0] === "string" ? names[0] : null,
+        typeof names[1] === "string" ? names[1] : null,
+      ],
+      clocks:
+        clocksRaw !== null && typeof clocksRaw === "object"
+          ? {
+              // `Number(null)` is 0, so the finite test alone reads "no bank" as
+              // "a bank of zero milliseconds" - and a zero bank then paints as
+              // "1 min each" on every row of a directory where no table set a
+              // clock. Null is tested for null, first.
+              wMs: typeof clocksRaw.wMs === "number" && Number.isFinite(clocksRaw.wMs) ? clocksRaw.wMs : null,
+              bMs: typeof clocksRaw.bMs === "number" && Number.isFinite(clocksRaw.bMs) ? clocksRaw.bMs : null,
+              perMoveMs:
+                typeof clocksRaw.perMoveMs === "number" && Number.isFinite(clocksRaw.perMoveMs)
+                  ? clocksRaw.perMoveMs
+                  : null,
+            }
+          : null,
+      listedAt: Number.isFinite(Number(r.listedAt)) ? Number(r.listedAt) : 0,
+      createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : 0,
+      lastPlayerAt: Number.isFinite(Number(r.lastPlayerAt)) ? Number(r.lastPlayerAt) : 0,
+      expiresInDays: Number.isFinite(Number(r.expiresInDays)) ? Number(r.expiresInDays) : 0,
     });
   }
   return out;

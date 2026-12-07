@@ -704,6 +704,53 @@ including a finished game's retry staying whole while the series' next game is
 secret, `test/store.test.js` pins that `settleAck` writes the body it is handed, and
 `scripts/verify.sh` §10 proves the whole chain over HTTP against the deployed image.
 
+**24. The live-now list is a destination, not a strip: `/tables`, and the status
+column is written by the commit that knows the phase.**
+F2 shipped the directory as a STRIP on the door: every row the read answered,
+newest-listed first, one headline each, no sort, no filter, no way to ask for
+more than the default twenty. Two problems came out of that shape, and both are
+visible in a deployment's own directory.
+
+The first is the phantom: a table whose COLUMN still said `live` after its own
+log had moved on. `afterGameEnd` wrote `intermission.started` and left the
+column alone, and `maybeStartGame` promoted the column only when it happened to
+be `lobby` - so a table that had reached its intermission and then opened its
+next game kept whichever phase the column had been given last, and a directory
+that reads the column (and never the log, by design - #18's zero-actor read)
+published it. The phantoms on this box were two `Live proof` fixtures from an
+aborted `verify.sh` run, both `live`, both with a game started and nothing since:
+rows nobody could tell from a game in play. The fix is the same shape #18 already
+uses for `listed` and `pending`: the commit that KNOWS the phase says so
+(`CommitOptions.status`), in the same guarded UPDATE as the rows it describes,
+so `intermission` lands with `intermission.started`, `live` with `game.started`,
+and a crash between the two writes cannot leave a row claiming a phase the log
+never entered.
+
+The second is the browse itself. The row carried the facts a reader needed and
+showed none of them: `gameNo` and `pending`'s envelope were in the row, the
+variant's fog flag was in the module's registry, the pace was in columns, and
+`createdAt`/`lastPlayerAt` were columns - and a row showed a headline and a
+watcher count. A TTL of 30 days means an abandoned listing is still a row, and
+without the two instants nothing distinguished a lobby from a table everybody
+forgot about. So the row states them (`gameNo`, `hides`, `clocks`, `createdAt`,
+`lastPlayerAt`; no credential, no table id - the guessing-cost rule of #18
+holds), `lineFor` says `between games` rather than the next game's number, and
+the strip became what a strip should be: the most-watched five, and a *see all*
+link. The destination is `/tables` - the app's own page on its own path, one
+pane up, reading the same route at the cap, with sort (newest listed / most
+watching / last player action / name), filter (every table / in play / between
+games / waiting for players / somebody is watching / a clock is running) and a
+search box. One read per face, never two: the controls re-present the rows the
+read answered, so a keystroke in the search box spends no rate-bucket token.
+
+Anchor: `commitTable`'s status argument and `afterGameEnd`/`maybeStartGame` in
+`src/actors.ts`, `CommitOptions.status` plus the guarded UPDATE in `src/store.ts`,
+`lineFor`/`envelopeOf`/the row assembly in `src/api.ts` (and the `/tables`
+route), `TablesView` in `client/src/live.ts`, `#tablesPane` in
+`public/index.html`. Gates: `test/api.test.js`'s phase test drives a real
+best-of-3 to its intermission and back and reads the directory at each step, and
+`scripts/verify.sh` §11 does the same over HTTP against the deployed image.
+
 ## Open questions the specs left, and the answer this build took
 
 **Who may reissue a spent or unspent invite?** The specs say the invite dies on

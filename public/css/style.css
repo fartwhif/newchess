@@ -253,6 +253,38 @@ form {
   position: relative;
 }
 
+/* The label's first line: the field's name, then the two controls that
+   explain and edit it, grouped in one row. `.field` is a block label, so
+   the text node and the inline-block children already sit on one line;
+   this only aligns them and spaces the group. The controls are SIBLINGS of
+   the tip's wrap, never children of it: the wrap is what the tip's hover is
+   measured against, and a button inside it would open the tip when hovered. */
+.field > .tipWrap,
+.field > .startOpen {
+  vertical-align: middle;
+}
+
+.field > .startOpen {
+  margin-left: 6px;
+}
+
+/* The opener is the page's own `.btn small` shape - the same element class
+   as the table name's shuffle button - with a spanner glyph in front, the
+   iconography convention for "open the tool". The glyph is aria-hidden:
+   the button's accessible name is its text, `board`. */
+.startOpen {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.toolIcon {
+  font-size: 0.9em;
+  line-height: 1;
+}
+
 .helpTip {
   margin-left: 6px;
   padding: 0 7px;

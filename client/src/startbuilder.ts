@@ -158,11 +158,16 @@ export class StartBuilder {
     for (const sq of RANK8_FIRST) {
       this.board[sq] = "blank";
     }
-    // The toggle beside the label: a twin of the tip's question mark, labelled
-    // so it never reads as a second question mark.
+    // The opener beside the label: a real button of the page's own shape
+    // (`.btn small`, like the table name's shuffle), with a spanner glyph.
+    // It is a SIBLING of the tip's wrap, not a child, so hovering it never
+    // opens the tip. `preventDefault` because the button sits INSIDE the
+    // field's label - without it the press would also activate the input
+    // underneath, the same guard the tip's handler needs.
     const toggle = byId("btnStartBuilder");
     if (toggle) {
-      toggle.addEventListener("click", () => {
+      toggle.addEventListener("click", (ev) => {
+        ev.preventDefault();
         const open = this.pane.classList.toggle("hidden") === false;
         toggle.setAttribute("aria-expanded", open ? "true" : "false");
         if (open) this.load();

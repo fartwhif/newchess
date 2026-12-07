@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.4889ebbe.js"></script>
+	<script defer src="/main.07c04a75.js"></script>
 </head>
 
 <body>
@@ -202,6 +202,20 @@
 									to the same thing and the server simply treats it as standard.</p>
 								</div>
 							</span>
+							<!-- The builder's door: the tip explains WHAT a start position is,
+							     this opens the place to make one by clicking instead of
+							     typing. A SIBLING of the wrap, not a child of it: the wrap
+							     is what the tip's hover is measured against, and a button
+							     inside it would open the tip when hovered. Same GROUP as
+							     the tip - both sit on the label's first line, one row,
+							     because a field and the controls that explain and edit it
+							     are ONE control (the `nameRow` precedent). Iconography
+							     like the tip's: a spanner glyph, the page's own word for
+							     "open the tool", with the words as the accessible name. -->
+							<button class="btn small startOpen" id="btnStartBuilder" type="button" aria-controls="startBuilderPane"
+								aria-expanded="false" title="place the pieces on a board">
+								<span class="toolIcon" aria-hidden="true">🔧</span>board
+							</button>
 						<!-- The box itself. It is the LAST child on purpose: `.inp` is
 						     display:block, so label text, the question mark and the tip
 						     all sit on the first line and the input takes the full
@@ -213,12 +227,6 @@
 						<input class="inp" id="inpStart" type="text" maxlength="512" autocomplete="off"
 							spellcheck="false" placeholder="standard">
 						</label>
-						<!-- The builder's door: the tip explains WHAT a start position is,
-						     this opens the place to make one by clicking instead of
-						     typing. Beside the tip, not instead of it. -->
-						<button class="helpTip" id="btnStartBuilder" type="button" aria-controls="startBuilderPane"
-							aria-expanded="false" title="build it by clicking">board</button>
-					</div>
 					<!-- The builder itself: one 8x8 board over the FEN box's own
 					     squares, a palette of the six pieces plus an eraser, and
 					     three verbs. It edits the box and nothing else - open it,

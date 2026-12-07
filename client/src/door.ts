@@ -28,6 +28,7 @@ import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
 import { LISTED_LINE, LiveStrip } from "./live.js";
 import { suggestName } from "./names.js";
+import { StartBuilder } from "./startbuilder.js";
 import { decodeSession, describePace, type Preview } from "./types.js";
 
 export interface DoorResult {
@@ -146,6 +147,13 @@ export class Door {
     on("btnShuffleName", () => {
       this.suggestTableName(true);
     });
+    // The builder's tiny door. Its own module owns the board, the palette and
+    // the box write, and wires itself in its constructor; the door only hands
+    // it the pane id, because the box the builder edits (#inpStart) is already
+    // this file's read-on-submit and the whole contract is that the builder
+    // never has a second copy of the truth. No field: nothing else in this
+    // file touches it after construction.
+    new StartBuilder("startBuilderPane");
     // The question mark by the start-position label. Hover opens the tip on its
     // own (the CSS wrap rule keeps it open while the mouse crosses into it);
     // the press is the touch and keyboard path: it pins the same box with

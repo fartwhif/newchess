@@ -620,6 +620,17 @@ grep -q 'tipOpen' "public/$BUNDLE" || bad "the shipped bundle never toggles tipO
 grep -qE '^\.tipWrap:hover \.tipBox,$' public/css/style.css || bad "style.css has no \".tipWrap:hover .tipBox\" rule: hovering the question mark shows nothing"
 grep -qE '^\.tipBox\.tipOpen \{$' public/css/style.css || bad "style.css has no \".tipBox.tipOpen\" rule: the pinned tip never shows"
 ok "the start position's question mark ships in the page, in the bundle that wires it, and in the css that shows it"
+# The builder's tiny door is two-sided on the same rule, and its contract is
+# the strongest of the three: the builder writes #inpStart and NOTHING else,
+# so the gate pins the whole chain - the toggle and the pane in the page, the
+# builder module in the bundle, and the box's own id still present (a builder
+# that outlived its box would be a board that paints into nowhere).
+grep -q 'id="btnStartBuilder"' public/index.html || bad "the page has no #btnStartBuilder, so nothing opens the start builder"
+grep -q 'id="startBuilderPane"' public/index.html || bad "the page has no #startBuilderPane"
+grep -q 'btnStartBuilder' "public/$BUNDLE" || bad "the shipped bundle never names #btnStartBuilder: the builder's door is dead markup"
+grep -q 'startBuilderPane' "public/$BUNDLE" || bad "the shipped bundle never names #startBuilderPane: nothing constructs the builder"
+grep -q 'sqb' "public/$BUNDLE" || bad "the shipped bundle never paints sqb squares: the builder's board would be empty divs"
+ok "the start builder ships in the page, in the bundle that constructs it, and paints its own board"
 [ -f public/css/style.css ] || bad "public/css/style.css missing"
 for t in 64 128 256 512 1024; do [ -f "public/img/tileset_$t.png" ] || bad "public/img/tileset_$t.png missing"; done
 [ -f public/favicon.ico ] || bad "public/favicon.ico missing"

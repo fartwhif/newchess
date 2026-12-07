@@ -322,6 +322,110 @@ form {
   border-radius: 4px;
 }
 
+/* ---------------------------------------------------- the start builder */
+
+/* The builder is a full-width card inside `.formGrid`: the board needs 8
+   squares of room and a half-column cannot give it, so it spans the grid
+   rather than squeezing into one cell. `--tile` is redefined INSIDE the
+   board (34px) so the page's 70px tiles stay the board's own and the
+   builder's squares are sized by the same custom property. */
+#startBuilderPane {
+  grid-column: 1 / -1;
+  margin: 0 0 14px;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.startBuilderHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.startBuilderTitle {
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: #5b5347;
+}
+
+.startBuilderVerbs {
+  display: flex;
+  gap: 6px;
+}
+
+.startBuilderRow {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+/* The board: 8x8 of the page's own square classes at builder scale. The
+   tileset sheet is resolution-independent (one sprite per piece class at
+   600% 200%), so a size smaller than the real board costs nothing. */
+.startBoard {
+  --tile: 34px;
+  display: grid;
+  grid-template-columns: repeat(8, var(--tile));
+  grid-auto-rows: var(--tile);
+  border: 2px solid #6b5d4a;
+  background: var(--dark);
+}
+
+.sqb {
+  position: relative;
+  width: var(--tile);
+  height: var(--tile);
+  cursor: pointer;
+}
+
+/* The palette: six pieces plus an eraser in one wrapping column beside the
+   board. The tool buttons are sprite squares like the board's own, so the
+   palette IS a row of pieces rather than six icons to learn. */
+.startToolsCol {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.startTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: calc(4 * 34px + 3 * 6px);
+}
+
+.tool {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background-color: #f4efe8;
+  cursor: pointer;
+}
+
+.tool-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.tool-blank {
+  font-size: 1rem;
+  line-height: 1;
+  color: #5b5347;
+  background-image: none;
+}
+
+#startFlip {
+  align-self: flex-start;
+}
+
 /* ---------------------------------------------------------------- live now */
 
 /* The door's browse affordance: the tables somebody is listing, read once per door

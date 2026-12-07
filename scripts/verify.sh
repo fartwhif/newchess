@@ -613,6 +613,8 @@ ok "the New table card's suggested name ships in the page and in the bundle that
 # ever shows.
 grep -q 'id="btnStartHelp"' public/index.html || bad "the page has no #btnStartHelp, so nothing opens the start-position tip"
 grep -q 'id="startHelp"' public/index.html || bad "the page has no #startHelp tip box"
+grep -q 'id="inpStart"' public/index.html || bad "the page has no #inpStart box: the start position field lost its input and every table would be created from the standard start with nothing said"
+grep -q 'inpStart' "public/$BUNDLE" || bad "the shipped bundle never names #inpStart: the door's create path reads an id the page no longer carries"
 grep -q 'btnStartHelp' "public/$BUNDLE" || bad "the shipped bundle never names #btnStartHelp: the question mark in index.html is dead markup"
 grep -q 'tipOpen' "public/$BUNDLE" || bad "the shipped bundle never toggles tipOpen: the question mark pins nothing"
 grep -qE '^\.tipWrap:hover \.tipBox,$' public/css/style.css || bad "style.css has no \".tipWrap:hover .tipBox\" rule: hovering the question mark shows nothing"

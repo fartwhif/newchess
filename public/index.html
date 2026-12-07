@@ -202,6 +202,16 @@
 									to the same thing and the server simply treats it as standard.</p>
 								</div>
 							</span>
+						<!-- The box itself. It is the LAST child on purpose: `.inp` is
+						     display:block, so label text, the question mark and the tip
+						     all sit on the first line and the input takes the full
+						     width under them, exactly as it did before the tip existed.
+						     `door.ts` reads this id by name - a tip edit that dropped
+						     the input would leave the door quietly creating every
+						     table from the standard start, which is why verify §1
+						     pins the id and not only the button. -->
+						<input class="inp" id="inpStart" type="text" maxlength="512" autocomplete="off"
+							spellcheck="false" placeholder="standard">
 						</label>
 					<!-- The hint the server owns the rule for, spelled out on the card because the
 					     box accepts a FEN copied from anywhere and the card does not check it: the

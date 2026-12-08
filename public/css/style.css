@@ -1270,8 +1270,10 @@ body.watching #sidePanel {
 
 /* The focus ring: `data-focus` is the cursor's paint, and the pad's mode gets
    a stronger ring because a controller user is further from the ring's
-   source. The board squares get an inset ring so a square reads as focused
-   against the piece it holds. */
+   source. A square's ring is OUTLINE, not the inset shadow the selection and
+   the last-move marks use: after a move the browser keeps focus on the last
+   touched square, and a ring that looked like the selection's told the player
+   the piece was still picked up when it was not. One look per meaning. */
 [data-focus] {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
@@ -1283,8 +1285,12 @@ body[data-input="pad"] [data-focus] {
 }
 
 .sq[data-focus] {
-  outline: none;
-  box-shadow: inset 0 0 0 4px var(--accent), inset 0 0 0 7px rgba(255, 255, 255, 0.75);
+  outline: 3px solid #1c5aa8;
+  outline-offset: -3px;
+}
+
+body[data-input="pad"] .sq[data-focus] {
+  outline-width: 4px;
 }
 
 /* The controls overlay and the scanner: full-screen cards over the page, the

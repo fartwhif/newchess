@@ -13,6 +13,7 @@
 // is refused `bad_promotion`, so the picker must answer before the command leaves.
 
 import { PromotionPicker } from "./promotion.js";
+import { type FocusCursor } from "./a11y.js";
 import { boardOf, checkedKingSquare, hintsShownFor, litOf, targetsOf, type Client, type Projection } from "./types.js";
 import { BoardView } from "./display.js";
 
@@ -22,15 +23,21 @@ export class BoardController {
   private readonly view: BoardView;
   private readonly picker: PromotionPicker;
   private readonly client: Client;
+  /** The focus cursor, so a move can put the ring back where the player left
+   *  it: the browser keeps focus on the last touched square, and after a move
+   *  that square is the piece's NEW square - a ring there reads as "still
+   *  picked up". Clearing it is the move's own cleanup, not the paint's. */
+  private readonly focus: FocusCursor | null;
   /** The *flip* button's own state: the effective orientation is this XOR
    *  the seat's colour, recomputed on every render, so a flip and a colour
    *  change compose instead of fighting. */
   private manualFlip = false;
 
-  constructor(client: Client, view: BoardView, picker: PromotionPicker) {
+  constructor(client: Client, view: BoardView, picker: PromotionPicker, focus: FocusCursor | null = null) {
     this.client = client;
     this.view = view;
     this.picker = picker;
+    this.focus = focus;
     for (let file = 0; file < 8; file++) {
       for (let rank = 1; rank <= 8; rank++) {
         const name = `${"abcdefgh".slice(file, file + 1)}${rank}`;
@@ -86,6 +93,15 @@ export class BoardController {
    * square, not a reason to make the seat lame.
    */
   render(p: Projection): void {
+    // A selection only means "this piece is picked up" while this seat may still
+    // move it. The turn hands over, the opponent moves, the position folds - and a
+    // selection that outlives its turn paints a ring on a square that can no longer
+    // move, which reads as "selected" and does nothing when pressed. So every render
+    // re-checks it against the server's own target list, and a square that is no
+    // longer a `from` is dropped here, before the paint.
+    if (this.selected !== null && !this.mayMoveFrom(p, this.selected)) {
+      this.selected = null;
+    }
     const last = p.lastMove && typeof p.lastMove === "object" ? { from: p.lastMove.from, to: p.lastMove.to } : null;
     this.view.render(boardOf(p), targetsOf(p), {
       selected: this.selectedIsPublic(),
@@ -145,6 +161,12 @@ export class BoardController {
 
     const from = this.selected;
     this.selected = null;
+    // The move is on its way: the ring comes off the board with it. The browser
+    // keeps focus on the square that was just clicked (the piece's old square,
+    // now empty), and a ring there reads as a piece still picked up - so the
+    // cursor's own paint is cleared here, and `syncFrom` re-picks it up the
+    // moment the player tabs or arrows back onto the board.
+    this.focus?.clear();
     if (aimed.length > 1) {
       // Several moves with the same from and to is, by the rules, only ever a
       // promotion (four pieces), so the picker answers and then the command goes.

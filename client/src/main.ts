@@ -165,7 +165,7 @@ class Page implements Client {
     this.share = new SharePanel(this);
     this.history = new HistoryPanel(this);
     this.delay = new WatchDelay("delaySelect");
-    this.boardCtl = new BoardController(this, this.board, this.picker);
+    this.boardCtl = new BoardController(this, this.board, this.picker, this.focus);
     this.movebar = new MoveBar(this.boardCtl, () => this.belief, this.focus, (message, kind) => this.note(message, kind));
     this.door = new Door(this.doorHooks);
     this.tables = new TablesView();

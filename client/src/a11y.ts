@@ -137,6 +137,14 @@ export class FocusCursor {
     }
   }
 
+  /** The ring comes off whatever it is on, without moving the browser's focus:
+   *  a move's own cleanup, so the square that was just played does not keep a
+   *  ring that reads as "still picked up". `syncFrom` re-picks it up the moment
+   *  the player tabs or arrows back onto a control. */
+  clear(): void {
+    this.paint(null);
+  }
+
   /** Every registered target that can currently be focused. */
   private visible(): FocusTarget[] {
     return this.targets

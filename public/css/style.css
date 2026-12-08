@@ -1273,24 +1273,35 @@ body.watching #sidePanel {
    source. A square's ring is OUTLINE, not the inset shadow the selection and
    the last-move marks use: after a move the browser keeps focus on the last
    touched square, and a ring that looked like the selection's told the player
-   the piece was still picked up when it was not. One look per meaning. */
+   the piece was still picked up when it was not. One look per meaning.
+
+   The ring is three bands - dark, bright, dark - so it reads on a light
+   square, a dark square and over a piece alike: a single colour was the one
+   that vanished into the board. The bright band is gold and the outer band is
+   white, the two hues no mark on this board uses (green is the selection and
+   the targets, yellow the last move, red the check, brown the squares), so the
+   ring can never be mistaken for one of them at a glance. */
 [data-focus] {
-  outline: 3px solid var(--accent);
+  outline: 4px solid #3a2a00;
   outline-offset: 2px;
+  box-shadow: 0 0 0 6px #ffd54a, 0 0 0 9px #ffffff, 0 0 0 12px rgba(58, 42, 0, 0.6);
 }
 
 body[data-input="pad"] [data-focus] {
-  outline-width: 4px;
+  outline-width: 5px;
   outline-offset: 3px;
+  box-shadow: 0 0 0 8px #ffd54a, 0 0 0 12px #ffffff, 0 0 0 16px rgba(58, 42, 0, 0.6);
 }
 
 .sq[data-focus] {
-  outline: 3px solid #1c5aa8;
-  outline-offset: -3px;
+  outline: 4px solid #3a2a00;
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 5px #ffd54a, inset 0 0 0 8px #ffffff, inset 0 0 0 11px rgba(58, 42, 0, 0.6);
 }
 
 body[data-input="pad"] .sq[data-focus] {
-  outline-width: 4px;
+  outline-width: 5px;
+  box-shadow: inset 0 0 0 6px #ffd54a, inset 0 0 0 10px #ffffff, inset 0 0 0 14px rgba(58, 42, 0, 0.6);
 }
 
 /* The controls overlay and the scanner: full-screen cards over the page, the

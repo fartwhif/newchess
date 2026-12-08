@@ -26,6 +26,8 @@
 import { createTable, enterCode, isApiError, resolveCode } from "./cmd.js";
 import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
+import { wireHelpTips } from "./help.js";
+import { openScanner } from "./scanner.js";
 import { LISTED_LINE, LiveStrip } from "./live.js";
 import { suggestName } from "./names.js";
 import { StartBuilder } from "./startbuilder.js";
@@ -82,8 +84,9 @@ function doorMessage(code: string, message: string): string {
 export class Door {
   private readonly previewBox: HTMLElement;
   private busy = false;
-  /** The door's live list, read once per door opening and again on *refresh*. */
-  private readonly live: LiveStrip;
+  /** The door's live list, read once per door opening and again on *refresh*.
+   *  Public so the page's interface layer can hook its repaints for focus. */
+  readonly live: LiveStrip;
   private nameTyped = false;
   /** The exact name this file last wrote there; "" before the first suggestion. */
   private suggestedTableName = "";
@@ -154,21 +157,41 @@ export class Door {
     // never has a second copy of the truth. No field: nothing else in this
     // file touches it after construction.
     new StartBuilder("startBuilderPane");
-    // The question mark by the start-position label. Hover opens the tip on its
-    // own (the CSS wrap rule keeps it open while the mouse crosses into it);
-    // the press is the touch and keyboard path: it pins the same box with
-    // `.tipOpen` and records the state on the button. `preventDefault` because
-    // the button sits INSIDE the field's label - without it the press would
-    // also activate the input underneath the button.
-    const startHelp = byId("btnStartHelp");
-    if (startHelp) {
-      startHelp.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        const tip = byId("startHelp");
-        const open = tip !== null && tip.classList.toggle("tipOpen");
-        startHelp.setAttribute("aria-expanded", open ? "true" : "false");
-      });
-    }
+    // The door's `?` tips - the start position's and the new code box's - are
+    // wired generically by `wireHelpTips`: hover opens each tip (the CSS wrap
+    // rule), the press is the touch and keyboard path, pinning the same box
+    // with `.tipOpen`. `preventDefault` because a tip's button sits INSIDE the
+    // field's label - without it the press would also activate the input
+    // underneath the button.
+    wireHelpTips(document);
+    // The door's three big verbs. Each is a plain button: the first opens the
+    // new-table card, the second focuses the code box the verbs sit above, and
+    // the third re-reads the live strip and walks the focus ring to its first
+    // row.
+    on("btnPlayFriend", () => {
+      this.show("new");
+      focusField("inpMyName");
+    });
+    on("btnJoinCode", () => {
+      focusField("inpCode");
+    });
+    on("btnWatchLive", () => {
+      // The strip on the door is a headline; the directory is where the browse
+      // happens, and the verb's job is to take you there - a navigation the
+      // browser does, like every other row on the strip. The focus-first-row
+      // hook goes with the old "focus the strip" behaviour; the tables page
+      // reads the directory itself when it opens.
+      location.assign("/tables");
+    });
+    // The code box's two tools: paste from the clipboard (with the focus-and-
+    // say-so fallback a denied clipboard read leaves), and the QR scanner, which
+    // fills the same box through the same grouped form a paste lands in.
+    on("btnPasteCode", () => {
+      void this.pasteCode();
+    });
+    on("btnScanCode", () => {
+      openScanner((code) => this.setCode(code));
+    });
   }
 
   /** Which face of the door is up: the code box, or the new-table form. */
@@ -177,15 +200,14 @@ export class Door {
     show("newPane", which === "new");
     clear(this.previewBox);
     show("doorPreview", false);
-    // A tip pinned open by a press is closed whenever the face switches: its
-    // pane is hidden with it, and coming back should show the card as shipped.
-    const tip = byId("startHelp");
-    if (tip) {
+    // Every tip pinned open by a press is closed whenever the face switches:
+    // its pane is hidden with it, and coming back should show the card as
+    // shipped.
+    for (const tip of Array.from(document.querySelectorAll(".tipOpen"))) {
       tip.classList.remove("tipOpen");
     }
-    const tipBtn = byId("btnStartHelp");
-    if (tipBtn) {
-      tipBtn.setAttribute("aria-expanded", "false");
+    for (const btn of Array.from(document.querySelectorAll('button.helpTip[aria-expanded="true"]'))) {
+      btn.setAttribute("aria-expanded", "false");
     }
     const input = byId("inpCode");
     if (which === "door" && input instanceof HTMLInputElement) {
@@ -193,6 +215,12 @@ export class Door {
     }
     if (which === "new") {
       this.suggestTableName(false);
+      // The card opens as shipped: the more-options disclosure collapsed, so a
+      // visitor meets the seven knobs a table is made of, not twelve.
+      const more = byId("createMore");
+      if (more instanceof HTMLDetailsElement) {
+        more.open = false;
+      }
       return;
     }
     // The list is read here, and nowhere else, because this is the one moment the
@@ -230,6 +258,32 @@ export class Door {
     if (input instanceof HTMLInputElement) {
       input.value = groupCode(code);
     }
+  }
+
+  /** *Paste*: the clipboard's text into the code box, grouped the way a typed
+   * one is. A denied clipboard read (an insecure page, a withheld permission)
+   * is not a failure to handle: the box takes the focus and the status line
+   * says what to press, because the paste is one keystroke from the cursor. */
+  private async pasteCode(): Promise<void> {
+    const input = byId("inpCode");
+    if (!(input instanceof HTMLInputElement)) {
+      return;
+    }
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        const text = await navigator.clipboard.readText();
+        if (text.trim() !== "") {
+          input.value = groupCode(text.trim());
+          input.focus();
+          setDoorStatus("", "info");
+          return;
+        }
+      }
+    } catch {
+      // Denied or unavailable: fall through to the focus-and-say-so path.
+    }
+    input.focus();
+    setDoorStatus("press Ctrl+V to paste", "info");
   }
 
   /**

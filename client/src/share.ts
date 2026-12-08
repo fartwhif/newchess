@@ -31,6 +31,14 @@ import { codesOf, listedOf, tableOf } from "./types.js";
 import { byId, clear, make, setText, show } from "./display.js";
 import { LISTED_LINE } from "./live.js";
 import { encodeQr, qrFits, qrSvg } from "./qr.js";
+import { appPaneUp } from "./keys.js";
+
+function on(id: string, fn: () => void): void {
+  const el = byId(id);
+  if (el) {
+    el.addEventListener("click", fn);
+  }
+}
 
 /** What a code's link looks like, and where the credential sits in it. */
 function linkFor(kind: string, code: string, watchCode: string | null): string {
@@ -66,6 +74,9 @@ export class SharePanel {
    * and then flip forward again when the ack landed.
    */
   private listPending: boolean | null = null;
+  /** The util row's toggle, same shape as the history panel's: a dismissed
+   *  panel stays dismissed until the next press. */
+  private userClosed = false;
 
   constructor(client: Client) {
     const body = byId("shareBody");
@@ -83,6 +94,13 @@ export class SharePanel {
         void this.setListed(box.checked === true);
       });
     }
+    on("btnShare", () => {
+      this.userClosed = !this.userClosed;
+      const p = this.client.projection();
+      if (p) {
+        this.render(p);
+      }
+    });
   }
 
   /**
@@ -177,7 +195,7 @@ export class SharePanel {
       show("sharePanel", false);
       return;
     }
-    show("sharePanel", true);
+    show("sharePanel", codes.length > 0 && !this.userClosed && appPaneUp());
     this.rows = codes.map((entry) => ({
       entry,
       revealed: this.revealedKinds.has(entry.kind) || this.rows.some((r) => r.entry.kind === entry.kind && r.revealed),

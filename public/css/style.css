@@ -1104,6 +1104,277 @@ body.watching #sidePanel {
   border-left: 4px solid #6b8fb5;
 }
 
+/* --------------------------------------------------- the simple interface */
+
+/* The door's three big verbs: one grid of cards, each an icon, a label and a
+   one-line hint. A visitor meets the three things a door can do before the
+   code box, which is what the code box is FOR. */
+.verbRow {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.verbCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 12px;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.verbCard:hover {
+  background: #f3ecdf;
+  border-color: var(--accent);
+}
+
+.verbIcon {
+  font-size: 1.35rem;
+  line-height: 1.2;
+  color: var(--accent);
+}
+
+.verbText {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.verbLabel {
+  font-weight: 600;
+  font-size: 0.98rem;
+}
+
+.verbHint {
+  color: #5b5347;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+@media (max-width: 640px) {
+  .verbRow {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The code box's two tools, beside the box the same way `nameRow` puts them
+   beside the table name: a field and the controls that create its content are
+   ONE control. */
+.codeTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 12px;
+}
+
+/* The move bar: the typed-move input under the board. One row - the box, the
+   send, the close - with the suggestion list under it. */
+#moveBar {
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.moveBarRow {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.moveBarRow > .inp,
+#inpMove {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 10px;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 1.05rem;
+  text-transform: none;
+  letter-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+}
+
+#moveHints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.moveHint {
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--ink);
+  background: #f4efe8;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.moveHint:hover {
+  background: #e9e2d6;
+}
+
+/* The focus pad: the d-pad drawn as buttons, because a board driven from a
+   couch needs the ring to be visible and a touch user needs to walk it without
+   a keyboard. */
+.focusPad {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+
+.focusBtn {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 1rem;
+}
+
+/* The basic action row and the util row: `.btnRow` already wraps; the util row
+   is the page's own affordances and keeps its five buttons together. */
+#basicActions .btn,
+.utilRow .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The disclosures: native `<details>`, styled so the summary reads as a verb
+   and the contents as one block. The summary is gamepad- and keyboard-
+   focusable natively, which is why the more-options card is a `<details>` and
+   not a JS toggle. */
+#createMore,
+#moreActions {
+  grid-column: 1 / -1;
+  margin: 4px 0 12px;
+}
+
+#moreActions {
+  margin: 0 0 10px;
+}
+
+#createMore > summary,
+#moreActions > summary {
+  cursor: pointer;
+  padding: 6px 2px;
+  font-size: 0.85rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: #5b5347;
+}
+
+#createMore > summary:hover,
+#moreActions > summary:hover {
+  color: var(--ink);
+}
+
+/* The contents of a disclosure. `.moreItems` is also what the focus cursor
+   checks when a target sits inside a closed disclosure. */
+.moreItems {
+  padding: 8px 0 2px;
+}
+
+/* The focus ring: `data-focus` is the cursor's paint, and the pad's mode gets
+   a stronger ring because a controller user is further from the ring's
+   source. The board squares get an inset ring so a square reads as focused
+   against the piece it holds. */
+[data-focus] {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+body[data-input="pad"] [data-focus] {
+  outline-width: 4px;
+  outline-offset: 3px;
+}
+
+.sq[data-focus] {
+  outline: none;
+  box-shadow: inset 0 0 0 4px var(--accent), inset 0 0 0 7px rgba(255, 255, 255, 0.75);
+}
+
+/* The controls overlay and the scanner: full-screen cards over the page, the
+   same shape the promotion picker uses (absolute over a relative anchor), and
+   `.hidden` still wins because it is `!important`. */
+#helpPane,
+#scanPane {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 24px 12px;
+  overflow-y: auto;
+  background: rgba(20, 30, 40, 0.55);
+}
+
+.helpCard,
+.scanCard {
+  width: min(46rem, 100%);
+  padding: 18px 22px 22px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.helpHead,
+.scanHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.helpHead h2,
+.scanHead h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.helpCard h3 {
+  margin: 16px 0 6px;
+  font-size: 0.85rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #5b5347;
+}
+
+.helpCard p,
+.helpCard li {
+  line-height: 1.5;
+}
+
+.helpList {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+#scanVideo {
+  display: block;
+  width: min(320px, 100%);
+  margin: 0 auto 10px;
+  border: 2px solid #6b5d4a;
+  border-radius: 6px;
+  background: #000;
+}
+
+#scanStatus {
+  text-align: center;
+}
+
 /* Small screens and phones: one column, board first. */
 @media (max-width: 980px) {
   main {

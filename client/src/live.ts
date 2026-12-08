@@ -145,7 +145,7 @@ function tableRow(t: LiveTable): HTMLElement {
     make(
       "span",
       "liveCount",
-      t.watchers > 0 ? `${t.watchers} watching` : "nobody watching",
+      t.watchers > 0 ? `${t.watchers} watching` : "nobody watching yet",
     ),
   );
   row.appendChild(head);
@@ -178,8 +178,11 @@ export class LiveStrip {
   private readonly list: HTMLElement;
   /** A read is in flight, so a *refresh* press beside a running read is not two reads. */
   private busy = false;
+  /** Called after every repaint: the focus cursor re-registers its rows here,
+   *  because the rows are built after the page's one-time registration ran. */
+  onRows: (() => void) | null = null;
 
-  constructor() {
+  constructor(options?: { onRows?: () => void }) {
     // The panel requires the markup it draws into, which is the discipline
     // `SharePanel` (`#shareBody`) and `Door` (`#doorPreview`) already follow: the
     // page advertises the affordance, so a strip with nowhere to paint is a broken
@@ -190,6 +193,7 @@ export class LiveStrip {
       throw new Error("the page has no #livePane with a #liveList for the live strip");
     }
     this.list = list;
+    this.onRows = options?.onRows ?? null;
     const btn = byId("btnLiveRefresh");
     if (btn) {
       btn.addEventListener("click", () => {
@@ -236,6 +240,9 @@ export class LiveStrip {
   private paint(text: string): void {
     clear(this.list);
     this.list.appendChild(make("p", "note", text));
+    if (this.onRows !== null) {
+      this.onRows();
+    }
   }
 
   /**
@@ -275,6 +282,9 @@ export class LiveStrip {
     const more = make("a", "liveRow liveRowMore", `see all ${rows.length} listed table${rows.length === 1 ? "" : "s"} - sort, filter and open any of them`);
     more.href = "/tables";
     this.list.appendChild(more);
+    if (this.onRows !== null) {
+      this.onRows();
+    }
   }
 }
 
@@ -299,6 +309,8 @@ export class TablesView {
   private busy = false;
   /** The last answer, kept so a control press re-presents rather than re-fetches. */
   private rows: LiveTable[] = [];
+  /** Called after every repaint, like the strip's. */
+  onRows: (() => void) | null = null;
 
   constructor() {
     const list = byId("tablesList");
@@ -402,6 +414,9 @@ export class TablesView {
     }
     for (const row of rows) {
       this.list.appendChild(tableRow(row));
+    }
+    if (this.onRows !== null) {
+      this.onRows();
     }
   }
 }

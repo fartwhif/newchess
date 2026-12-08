@@ -40,6 +40,7 @@
 
 import { downloadUrl, fetchEvents, pgnDownloadUrl, viewAt } from "./cmd.js";
 import { byId, clear, make, replaceText, setText, show } from "./display.js";
+import { appPaneUp } from "./keys.js";
 import {
   boardOf,
   type Client,
@@ -390,6 +391,10 @@ export class HistoryPanel {
   private start: string | null = null;
   private slider: HTMLInputElement | null = null;
   private busy = false;
+  /** The util row's toggle: a closed panel stays closed until the next press,
+   *  because the projection re-renders this panel on every move and a bare
+   *  `watchCode !== null` would reopen it under a player who dismissed it. */
+  private userClosed = false;
 
   constructor(client: Client) {
     this.client = client;
@@ -431,6 +436,9 @@ export class HistoryPanel {
         }
       });
     }
+    on("btnHistory", () => {
+      this.toggle();
+    });
   }
 
   /** Which stream this panel scrubs, refreshed from the projection every render. */
@@ -490,8 +498,20 @@ export class HistoryPanel {
         pgnLink.href = pgnDownloadUrl(this.watchCode, exportGameNo);
       }
     }
-    show("historyPanel", this.watchCode !== null);
+    show("historyPanel", this.watchCode !== null && !this.userClosed && appPaneUp());
     this.paint();
+  }
+
+  /** The util row's toggle: flips `userClosed` and paints THIS panel, through
+   *  the same condition `renderFrom` uses - the projection re-renders the panel
+   *  on every move, and a bare `watchCode !== null` would reopen it under a
+   *  player who dismissed it. */
+  toggle(): void {
+    this.userClosed = !this.userClosed;
+    const p = this.client.projection();
+    if (p) {
+      this.renderFrom(p);
+    }
   }
 
   /** Read a range of the log. Below the head the server marks it immutable. */

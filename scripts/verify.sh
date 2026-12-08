@@ -5,11 +5,12 @@
 #
 # § map: 0 unit suite | 1 artifacts | 2 sqlite | 3 tunnel | 4 codes | 5 transport | 6 rules |
 # 7 public path | 8 races | 9 nginx | 10 dark | 11 live | 12 start position | 13 export |
-# 14 takeback | 15 pace | 16 nudge. Sections 0-9 are the table platform's own; 10-16 are the
-# seven features, in the order their plan ships them (F3 §12, F7 §16, F5 §14, F6 §15, F1 §10,
-# F4 §13, F2 §11) - the numbering follows §0-9 so a new gate appends, the shipping order does
-# not, and README's § map says the same. Each section is one gate, and a section that cannot be
-# run in this environment prints SKIP and says why - never a silent pass.
+# 14 takeback | 15 pace | 16 nudge | 17 interface. Sections 0-9 are the table platform's own;
+# 10-16 are the seven features, in the order their plan ships them (F3 §12, F7 §16, F5 §14,
+# F6 §15, F1 §10, F4 §13, F2 §11); 17 is the simple-interface round. The numbering follows
+# §0-9 so a new gate appends, the shipping order does not, and README's § map says the same.
+# Each section is one gate, and a section that cannot be run in this environment prints SKIP
+# and says why - never a silent pass.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -2736,6 +2737,29 @@ NDEAD=$(post /api/hello "{\"tableId\":\"$NID\",\"streams\":[1]}" | jqr .code)
 ok "the nudge row is in the public log read too, which is the difference between a row and a frame"
 echo SECT_PASS_16
 
+# --------------------------------------------------------------------------- 17 interface
+# The simple-interface round. Two-sided gates, the same discipline as §1: a control in the
+# page whose handler the bundle lost is a dead button, and a handler whose markup the page
+# lost is the same failure from the other side - and the image copies `public/` and never
+# compiles `client/`, so what the SHIPPED bundle does is what the browser gets. The
+# assertions are host-side greps against `public/index.html`, `public/css/style.css`, the
+# shipped bundle and `client/src/*`, plus one live read that asks the CONTAINER whether the
+# image baked the new bundle (the class of failure §1's byte gate catches only if
+# `bundle-sha256.txt` was updated).
+
+# 1. Every new pane and control ships in the page AND the bundle names it.
+IFACE_PAIRS="createMore scanPane moveBar helpPane focusBar inpMove btnMoveSend btnMoveClose
+  moveHints btnFocLeft btnFocUp btnFocDown btnFocRight btnFocOk
+  btnPlayFriend btnJoinCode btnWatchLive btnPasteCode btnScanCode
+  btnFlipBoard btnTypeMove btnHistory btnShare btnHelp btnHelpDoor btnHelpTables btnHelpClose
+  btnScanClose btnScanPaste tipClock tipFormat tipSides tipHintsDots tipDeadline tipListed
+  tipWatchDelay tipBotStyle tipCodes btnStartHelp"
+for tok in $IFACE_PAIRS; do
+  grep -qF "id=\"$tok\"" public/index.html || bad "the page has no #$tok: the simple-interface control is missing"
+  grep -qF "$tok" "public/$BUNDLE" || bad "the shipped bundle never names $tok: #$tok in index.html is dead markup"
+done
+ok "every new pane and control ships in the page and in the bundle that wires it"
+
 # 1b. The uniformity round: every screen speaks in the same voice - a label that
 #     says what its control is, a sentence that says what a button DOES, a hint
 #     that says what happens. The gates are the strings the page and the bundle
@@ -2763,5 +2787,62 @@ for pair in \
   grep -qF "$pair" public/index.html || bad "index.html lost the label/verb \"$pair\""
 done
 ok "the uniformity round ships: the label shapes in the css, the verbs in the page, the ids in the bundle"
+
+# 2. The per-move deadline input: the door reads this id (`door.ts`), the page used to not
+#    carry it, and the fix is markup - so both directions are asserted, and the input's own
+#    bounds ride with it.
+grep -qF 'id="inpMoveDeadline"' public/index.html || bad "the page has no #inpMoveDeadline: the create card cannot express a per-move deadline"
+grep -qF 'inpMoveDeadline' "public/$BUNDLE" || bad "the shipped bundle never names inpMoveDeadline: the deadline input is dead markup"
+grep -q 'type="number" min="1" max="1440"' public/index.html || bad "the deadline input lost its min/max bounds"
+ok "the per-move deadline input ships in the page and in the bundle that reads it"
+
+# 3. The keyboard layer: the bundle carries the dispatch table's names and the ring's paint.
+grep -qF 'ArrowLeft' "public/$BUNDLE" || bad "the shipped bundle carries no ArrowLeft: the focus ring has no keyboard"
+grep -qF 'keydown' "public/$BUNDLE" || bad "the shipped bundle carries no keydown listener"
+grep -qF 'move-bar' "public/$BUNDLE" || bad "the shipped bundle carries no move-bar dispatch name: the typed-move bar has no shortcut"
+grep -qE '^\[data-focus\] \{$' public/css/style.css || bad "style.css has no [data-focus] rule: the focus ring paints nothing"
+grep -qF 'body[data-input="pad"]' public/css/style.css || bad "style.css has no pad-mode focus rule"
+ok "the keyboard layer and the focus ring ship in the bundle and the css that paints them"
+
+# 4. The gamepad layer.
+grep -qF 'getGamepads' "public/$BUNDLE" || bad "the shipped bundle never calls getGamepads: the gamepad layer did not make the build"
+grep -qF 'standard' "public/$BUNDLE" || bad "the shipped bundle never names the standard mapping: the gamepad layer guesses at pads"
+ok "the gamepad layer ships in the bundle"
+
+# 5. The action menu: the disclosure and the moved buttons.
+grep -qF 'id="moreActions"' public/index.html || bad "the page has no #moreActions disclosure"
+grep -qF 'moreActions' "public/$BUNDLE" || bad "the shipped bundle never names moreActions"
+for tok in btnResign btnDraw btnTakeback btnReady btnExtend btnShorten btnEndSeries btnRematch btnClaimWin btnNudge btnLeave listRow inpListTable listStatus; do
+  grep -qF "id=\"$tok\"" public/index.html || bad "the page has no #$tok: an action moved out of the flat row and lost"
+done
+ok "the basic row, the more disclosure and the moved LISTED row all ship"
+
+# 6. The tip family: every `?` button and box is markup, the bundle carries the generic
+#    walk, and the sheet keeps the hover and pin rules §1 pins (asserted here too, because
+#    the family grew from one tip to a dozen and the walk is what wires them all).
+grep -qF 'button.helpTip' "public/$BUNDLE" || bad "the shipped bundle never names the tip walk: every `?` on the page is dead markup"
+grep -qE '^\.tipWrap:hover \.tipBox,$' public/css/style.css || bad "style.css lost the tip hover rule"
+grep -qE '^\.tipBox\.tipOpen \{$' public/css/style.css || bad "style.css lost the tip pin rule"
+ok "the tip family ships: the walk in the bundle, the hover and pin rules in the css"
+
+# 7. The structure check already runs in §1; §17 adds no asker of its own, so this only
+#    records that it ran - a free assertion, kept so the section is self-contained.
+node client/scripts/check-structure.mjs >/dev/null 2>&1 \
+  || bad "check-structure.mjs fails on this tree: a new id, class or token lost its pair"
+ok "check-structure pairs every new id, class and token"
+
+# 8. The live half: the container is asked. `GET /` answers 200, the served page names
+#    exactly the shipped bundle, and the image's own copy of it carries the gamepad code -
+#    the proof the IMAGE baked the new bundle, not only that the host's copy hashes right.
+IFACE_STATUS=$(docker exec newchess curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || echo 000)
+[ "$IFACE_STATUS" = 200 ] || skip "the container is not answering (GET / = $IFACE_STATUS); the live bake proof is off for this run"
+SERVED=$(docker exec newchess curl -s http://127.0.0.1/ 2>/dev/null)
+printf '%s' "$SERVED" | grep -qF "$BUNDLE" || bad "the served page does not name $BUNDLE: the container serves a stale page"
+printf '%s' "$SERVED" | grep -qF 'doorPane' || bad "the served page is not the simple-interface page"
+BAKED=$(docker exec newchess sh -c "grep -c getGamepads /app/public/$BUNDLE" 2>/dev/null || echo 0)
+[ "$BAKED" -ge 1 ] || bad "the image's own /app/public/$BUNDLE carries no getGamepads: the image baked a stale bundle"
+ok "the container serves the page and the image baked the bundle that carries the gamepad layer"
+
+echo SECT_PASS_17
 
 echo ALL PASS

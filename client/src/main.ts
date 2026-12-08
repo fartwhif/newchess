@@ -29,16 +29,22 @@
 // `view?seq=` for a watcher - because `status` is a sentence the server composes,
 // and `legalTargets` is the one thing an event payload does not carry.
 
+import { FocusCursor, registerFormControls, registerSquare } from "./a11y.js";
 import { BoardController } from "./board.js";
 import { Bot } from "./bot.js";
 import { enterCode, fetchGames, hello, isApiError, newCmdId, sendCmd, streamUrl, viewAt, wsUrl } from "./cmd.js";
 import { decodeAnyCode, explainCode, isWatchCode, normCode } from "./codes.js";
 import { BoardView, byId, replaceText, setText, show } from "./display.js";
 import { Door, fillVariants, setDoorStatus, type DoorResult } from "./door.js";
+import { startGamepad } from "./gamepad.js";
+import { initHelp } from "./help.js";
+import { wireKeys } from "./keys.js";
+import { MoveBar } from "./movebar.js";
 import { TablesView } from "./live.js";
 import { HistoryPanel, foldEventInto } from "./history.js";
 import { PromotionPicker } from "./promotion.js";
 import { SharePanel } from "./share.js";
+import { wireScanner } from "./scanner.js";
 import { openStream, type StreamHandle } from "./sse.js";
 import { SidePanel } from "./view.js";
 import { WatchDelay } from "./watch.js";
@@ -122,6 +128,11 @@ class Page implements Client {
   private readonly door: Door;
   /** The tables page: the directory's proper destination, shown on `/tables`. */
   private readonly tables: TablesView;
+  /** The interface layer: one focus cursor over the page's real elements, the
+   *  typed-move bar over the board, and the one keydown listener. Built in
+   *  the constructor (after the panels exist) and wired in `boot`. */
+  private readonly focus: FocusCursor;
+  private readonly movebar: MoveBar;
 
   private belief: Projection | null = null;
   private info: SessionInfo | null = null;
@@ -148,12 +159,14 @@ class Page implements Client {
 
   constructor() {
     this.board = new BoardView("board", "boardLabels");
-    this.picker = new PromotionPicker("promotionPicker", "pickSquares");
+    this.focus = new FocusCursor();
+    this.picker = new PromotionPicker("promotionPicker", "pickSquares", this.focus);
     this.panel = new SidePanel(this);
     this.share = new SharePanel(this);
     this.history = new HistoryPanel(this);
     this.delay = new WatchDelay("delaySelect");
     this.boardCtl = new BoardController(this, this.board, this.picker);
+    this.movebar = new MoveBar(this.boardCtl, () => this.belief, this.focus, (message, kind) => this.note(message, kind));
     this.door = new Door(this.doorHooks);
     this.tables = new TablesView();
   }
@@ -311,9 +324,13 @@ class Page implements Client {
     }
     const gameNo = tableOf(p).gameNo;
     this.history.setSource(watch, gameNo);
+    // The history panel's condition includes "the app pane is up" (its toggle
+    // paints through `renderFrom`, and a door render would otherwise close it),
+    // so this one call repaints it on every render with the same rule.
     this.history.renderFrom(p);
     this.paintShell(p, watch);
     this.trackStreams(gameNo);
+    this.movebar.refresh();
   }
 
   /**
@@ -340,7 +357,16 @@ class Page implements Client {
     show("btnAuto", running || canAuto);
     const btn = byId("btnAuto");
     if (btn) {
-      replaceText(btn, running ? "stop auto" : "seat the auto player");
+      // The button carries a glyph span plus a text node; only the node is
+      // replaced, so the 🤖 prefix survives the repaint (`replaceText` would
+      // write the whole element and lose the icon).
+      const words = running ? "stop auto player" : "auto player";
+      const last = btn.lastChild;
+      if (last !== null && last.nodeType === Node.TEXT_NODE) {
+        last.textContent = words;
+      } else {
+        btn.appendChild(document.createTextNode(` ${words}`));
+      }
     }
     const note = byId("botNote");
     if (note) {
@@ -776,6 +802,7 @@ class Page implements Client {
     // `adoptSession` stores the token and the code it just read out of the
     // projection; nothing here needs to store them a second time.
     show("doorPane", false);
+    show("newPane", false);
     show("appPane", true);
     show("tablesPane", false);
     this.adoptSession(session, result.code);
@@ -841,6 +868,7 @@ class Page implements Client {
     }
     this.booted = true;
     void this.fillGames();
+    this.wireInterface();
     window.addEventListener("beforeunload", (ev: BeforeUnloadEvent) => {
       // In-memory only, on purpose: the nag is about *this* tab's unsaved code. A
       // browser that persisted the flag would keep nagging about a code the user
@@ -881,6 +909,77 @@ class Page implements Client {
   }
 
   /**
+   * The interface layer, wired once the panels exist: the focus ring over the
+   * page's real elements, the one keydown listener, the gamepad over the same
+   * dispatch table, the scanner's buttons, and the door/app/tables controls
+   * registered in one walk each.
+   */
+  private wireInterface(): void {
+    initHelp(this.focus);
+    wireScanner();
+
+    for (const id of ["focusBar", "btnFocLeft", "btnFocUp", "btnFocDown", "btnFocRight", "btnFocOk"]) {
+      void byId(id);
+    }
+    // Any real keyboard, mouse or pad activity is "the keyboard is driving"
+    // again: the pad mode is a statement about the LAST input, not a lock.
+    for (const ev of ["pointerdown", "mousedown", "wheel"] as const) {
+      window.addEventListener(ev, () => this.focus.notifyActivity(), { passive: true });
+    }
+    wireKeys({
+      focus: this.focus,
+      activateSquare: (name) => this.boardCtl.activateSquare(name),
+      clearSelection: () => this.boardCtl.clearSelection(),
+      moveBar: this.movebar,
+    });
+    startGamepad(this.focus, (message, kind) => this.note(message, kind));
+    this.door.live.onRows = () => registerFormControls(this.focus, byId("liveList"));
+    this.tables.onRows = () => registerFormControls(this.focus, byId("tablesList"));
+    on("btnFlipBoard", () => {
+      this.boardCtl.toggleFlip();
+    });
+    on("btnTypeMove", () => {
+      this.movebar.open();
+    });
+    for (const [id, dir] of [
+      ["btnFocLeft", -1],
+      ["btnFocUp", -1],
+      ["btnFocDown", 1],
+      ["btnFocRight", 1],
+    ] as [string, -1 | 1][]) {
+      const btn = byId(id);
+      if (btn) {
+        btn.addEventListener("click", () => this.focus.move(dir));
+      }
+    }
+    const okBtn = byId("btnFocOk");
+    if (okBtn) {
+      okBtn.addEventListener("click", () => this.focus.press());
+    }
+    this.registerAll();
+  }
+
+  /** One walk per pane: every focusable control under it, in DOM order. The
+   *  live/tables rows and the share rows register through their repaint hooks,
+   *  because they are built after this runs. */
+  private registerAll(): void {
+    registerFormControls(this.focus, byId("doorPane"));
+    registerFormControls(this.focus, byId("newPane"));
+    registerFormControls(this.focus, byId("tablesPane"));
+    registerFormControls(this.focus, byId("appPane"));
+    registerFormControls(this.focus, byId("historyPanel"));
+    registerFormControls(this.focus, byId("sharePanel"));
+    registerFormControls(this.focus, byId("helpPane"));
+    registerFormControls(this.focus, byId("scanPane"));
+    // The 64 squares: divs with a click path, registered once with the label
+    // being the square's own name.
+    for (const el of this.board.squareElements()) {
+      const name = el.getAttribute("aria-label") ?? el.id;
+      registerSquare(this.focus, el, name, () => this.boardCtl.activateSquare(name));
+    }
+  }
+
+  /**
    * The tables page: the directory's destination. No code, no token, nothing
    * stored - the pane reads `/api/live` itself and paints the rows, so the only
    * thing this method does is put the pane up and tell the view to read.
@@ -897,6 +996,7 @@ class Page implements Client {
     const canon = normCode(raw);
     if (isWatchCode(canon)) {
       show("doorPane", false);
+      show("newPane", false);
       show("appPane", true);
       show("tablesPane", false);
       this.info = { token: "", tableId: "", role: "watcher", seat: null, code: null, watchCode: canon };
@@ -950,6 +1050,7 @@ class Page implements Client {
    */
   private async bootStored(stored: Stored): Promise<void> {
     show("doorPane", false);
+    show("newPane", false);
     show("appPane", true);
     show("tablesPane", false);
     this.resumeCopied = true;

@@ -31,8 +31,11 @@ export const WATCH_DELAYS: DelayChoice[] = [
   { seconds: 60, label: "1 minute behind" },
 ];
 
-/** The buttons every table screen offers, whatever else is true of it. */
-const ALWAYS = ["btnAbout", "btnFullscreen", "btnAuto"];
+/** The buttons every table screen offers, whatever else is true of it. The
+ *  auto button is NOT among them: `paintShell` owns its visibility (it runs
+ *  after `paintTools` on every render), so the basic row's one condition lives
+ *  in exactly one place. */
+const ALWAYS = ["btnHelp", "btnAbout", "btnFullscreen"];
 
 const SERIES_LABELS: Record<string, string> = {
   single: "one game",

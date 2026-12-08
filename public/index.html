@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.07c04a75.js"></script>
+	<script defer src="/main.b6d733d8.js"></script>
 </head>
 
 <body>
@@ -17,37 +17,76 @@
 		     built at run time, so a missing affordance is a missing line in this
 		     file rather than a race with a script. -->
 
-		<!-- The front door: one box, one verb, and a preview before anything is
-		     spent. Its faces are the two things a visitor can do. -->
+		<!-- The front door: three verbs, one box, and a preview before anything is
+		     spent. Its faces are the things a visitor can do. -->
 		<div id="doorPane">
-				<h1 class="doorTitle">New Chess</h1>
-				<p class="doorHint">Paste a code, or make a table. Nothing here needs an account.</p>
-				<form id="doorForm">
-					<label class="field" for="inpCode">code or link
-						<input class="inp" id="inpCode" type="text" autocomplete="off" spellcheck="false"
-							placeholder="0000-000  0000-0001-F  0000-0000-0001-Q">
-					</label>
-					<div class="btnRow">
-						<button class="btn primary" id="btnResolve" type="submit">Look it up</button>
-						<button class="btn" id="btnNewTable" type="button">New table</button>
-					</div>
-				</form>
-				<div id="doorPreview" class="hidden"></div>
-				<!-- The live list: the one way onto a table with no code, and the reason a listed
-				     table's watch link stops being a link you had to be given. No timer: this
-				     client asks once per door opening, and `refresh` is how you ask again, because
-				     a watcher count the server never pushes is only ever true at the instant the
-				     read answered. -->
-				<div id="livePane">
-					<div class="liveHead">
-						<h3>live now</h3>
-						<button class="btn small" id="btnLiveRefresh" type="button">refresh</button>
-					</div>
-					<div id="liveList"></div>
-					<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
-				<label class="field fieldControlled" for="inpCode">table code or link
-				</div>
+			<h1 class="doorTitle">New Chess <button class="helpTip" id="btnHelpDoor" type="button"
+					title="controls &amp; help" aria-label="controls and help">?</button></h1>
+			<p class="doorHint">Two seats, one board, and a code that is the identity.</p>
+			<div class="verbRow">
+				<button class="verbCard" id="btnPlayFriend" type="button">
+					<span class="verbIcon" aria-hidden="true">▶</span>
+					<span class="verbText"><span class="verbLabel">Play a friend</span><span class="verbHint">set up a table and share a code</span></span>
+				</button>
+				<button class="verbCard" id="btnJoinCode" type="button">
+					<span class="verbIcon" aria-hidden="true">⌗</span>
+					<span class="verbText"><span class="verbLabel">Join by code</span><span class="verbHint">paste the code somebody gave you</span></span>
+				</button>
+				<button class="verbCard" id="btnWatchLive" type="button">
+					<span class="verbIcon" aria-hidden="true">👁</span>
+					<span class="verbText"><span class="verbLabel">Watch live</span><span class="verbHint">browse every table somebody is listing</span></span>
+				</button>
 			</div>
+			<form id="doorForm">
+				<label class="field fieldControlled" for="inpCode">table code or link
+					<span class="tipWrap">
+						<button class="helpTip" id="tipCodes" type="button" aria-describedby="tipCodesBox" aria-expanded="false">?</button>
+						<div class="tipBox" id="tipCodesBox" role="note">
+							<p>Every code is 4–13 characters of the same alphabet, and the
+							<strong>length says what it is</strong>: a 7-character code is a
+							<strong>watch link</strong> (anybody can open it, it is not a
+							secret), a 9 is an <strong>invite</strong> (whoever opens it
+							first takes a seat), a 13 is a <strong>resume code</strong> (it
+							takes the seat it belongs to - the thing to keep), and the
+							organizer's code is also 13 and is what lists a table.</p>
+							<p>Paste a whole link and the code is read out of it; paste a
+							bare code and it is verified as typed. A wrong length or a
+							stray character is answered from the string alone, before any
+							request is spent.</p>
+						</div>
+					</span>
+					<input class="inp" id="inpCode" type="text" autocomplete="off" spellcheck="false"
+						placeholder="0000-000  0000-0001-F  0000-0000-0001-Q">
+				</label>
+				<div class="codeTools">
+					<button class="btn small" id="btnPasteCode" type="button" title="paste from the clipboard">
+						<span class="toolIcon" aria-hidden="true">📋</span>paste
+					</button>
+					<button class="btn small" id="btnScanCode" type="button" title="scan a QR code with the camera">
+						<span class="toolIcon" aria-hidden="true">📷</span>scan
+					</button>
+				</div>
+				<div class="btnRow">
+					<button class="btn primary" id="btnResolve" type="submit">Look it up</button>
+					<button class="btn" id="btnNewTable" type="button">New table</button>
+				</div>
+			</form>
+			<p class="note">no account, nothing to install - a code is the whole identity. Press ? for controls.</p>
+			<div id="doorPreview" class="hidden"></div>
+			<!-- The live list: the one way onto a table with no code, and the reason a listed
+			     table's watch link stops being a link you had to be given. No timer: this
+			     client asks once per door opening, and `refresh` is how you ask again, because
+			     a watcher count the server never pushes is only ever true at the instant the
+			     read answered. -->
+			<div id="livePane">
+				<div class="liveHead">
+					<h3>tables you can watch right now</h3>
+					<button class="btn small" id="btnLiveRefresh" type="button">refresh</button>
+				</div>
+				<div id="liveList"></div>
+				<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
+			</div>
+		</div>
 
 		<!-- The tables page: the directory's proper destination, and the reason the
 		     strip above is only a strip. Same one read (`/api/live` at the cap),
@@ -57,7 +96,8 @@
 		     is how you ask the server again. The pane is markup like every other
 		     screen; `#tablesList` is the only node the view writes. -->
 		<div id="tablesPane" class="hidden">
-			<h1 class="doorTitle">Tables</h1>
+			<h1 class="doorTitle">Tables <button class="helpTip" id="btnHelpTables" type="button"
+					title="controls &amp; help" aria-label="controls and help">?</button></h1>
 			<p class="doorHint">Every table somebody listed, and what you would be walking into.</p>
 			<div class="liveControls">
 				<label class="field" for="inpTableSearch">find
@@ -92,131 +132,162 @@
 			<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
 		</div>
 
+		<!-- The new-table card, defaults-first: the seven knobs a table is made of,
+		     and a `more options` disclosure for the three that are not (variant, the
+		     per-move deadline, the position tools). Every knob that is not the most
+		     basic chess carries a `?` tip, because the card is where a visitor meets
+		     every concept on the page at once. -->
 		<div id="newPane" class="hidden">
-				<h1 class="doorTitle">New table</h1>
-				<p class="doorHint">Two seats, a series, and a clock you can leave off.</p>
-				<form id="createForm">
-					<div class="formGrid">
-						<label class="field" for="inpVariant">game
-							<select class="inp" id="inpVariant">
-								<option value="chess:standard">Chess - standard</option>
-								<!-- The fallback for a door that never reached `/api/version`: `fillVariants`
-								     clears and rebuilds this box from the server's own registry, so this line
-								     is what a visitor sees when that read failed, and it has to name the same
-								     variant the registry names. -->
-								<option value="chess:dark">chess - Dark</option>
-							</select>
-						</label>
-						<label class="field" for="inpMyName">your name
-							<!-- Prefilled, because this is the box a new table is refused for leaving
-							     empty and the identity of a seat has no better default than the word for
-							     what it is. The table-name box below gets a *suggested* name from the
-							     generator; this one is a person's label, so it ships fixed and is typed
-							     over. Clearing it is still refused - see NO_PLAYER_NAME in
-							     `client/src/door.ts`, which says the same thing the server says. -->
-							<input class="inp" id="inpMyName" type="text" maxlength="48" autocomplete="nickname" value="player">
-						</label>
-						<label class="field" for="inpFormat">series
-							<select class="inp" id="inpFormat">
-								<option value="single">single game</option>
-								<option value="bestOf">best of N</option>
-								<option value="playN">play N games</option>
-							</select>
-						</label>
-						<label class="field hidden" for="inpSeriesLen" id="seriesLenRow">games
-							<input class="inp" id="inpSeriesLen" type="number" min="1" max="31" value="3">
-						</label>
-						<label class="field" for="inpSides">colours
-							<select class="inp" id="inpSides">
-								<option value="alternate">alternate</option>
-								<option value="random">drawn at random</option>
-								<option value="fixed">fixed</option>
-							</select>
-						</label>
-						<div class="field">
-							<label for="inpTableName">table name</label>
-							<span class="nameRow">
-								<input class="inp" id="inpTableName" type="text" maxlength="48" placeholder="Table">
-								<button class="btn" id="btnShuffleName" type="button" title="another suggested name">shuffle</button>
-							</span>
-						</div>
-						<div class="field">
-							<!-- The per-seat handicap. Two boxes because the knob is per seat, and
-							     both checked because "no handicap" is what every table shipped with
-							     before this existed. Unchecking one hides THAT seat's legal-target dots
-							     and nothing else: the server still answers that seat with its full
-							     target list, because a move is accepted only if the pair clicked is IN
-							     the list, so an emptied list would take away the seat's ability to move
-							     rather than its map. `client/src/door.ts` sends the boxes as
-							     `hints: [you, the other seat]`. -->
-							<label for="inpHintMe">legal move dots
-								<span class="hintRow">
-									<label class="hintBox" for="inpHintMe"><input id="inpHintMe" type="checkbox" checked> you</label>
-									<label class="hintBox" for="inpHintOther"><input id="inpHintOther" type="checkbox" checked> the other seat</label>
-								</span>
-							</label>
-						</div>
-						<label class="field" for="inpClock">
-							<input id="inpClock" type="checkbox"> use a clock
-						</label>
-						<label class="field hidden" for="inpClockMinutes" id="clockRows">minutes each
-							<input class="inp" id="inpClockMinutes" type="number" min="1" max="600" value="10">
-						</label>
-						<label class="field" for="inpStart">start position
+			<h1 class="doorTitle">New table</h1>
+			<p class="doorHint">Two seats, a series, and a clock you can leave off.</p>
+			<form id="createForm">
+				<div class="formGrid">
+					<label class="field" for="inpMyName">your name
+						<!-- Prefilled, because this is the box a new table is refused for leaving
+						     empty and the identity of a seat has no better default than the word for
+						     what it is. The table-name box below gets a *suggested* name from the
+						     generator; this one is a person's label, so it ships fixed and is typed
+						     over. Clearing it is still refused - see NO_PLAYER_NAME in
+						     `client/src/door.ts`, which says the same thing the server says. -->
+						<input class="inp" id="inpMyName" type="text" maxlength="48" autocomplete="nickname" value="player">
+					</label>
+					<div class="field">
+						<label for="inpTableName">table name</label>
+						<span class="nameRow">
+							<input class="inp" id="inpTableName" type="text" maxlength="48" placeholder="Table">
+							<button class="btn" id="btnShuffleName" type="button" title="another suggested name">
+								<span class="toolIcon" aria-hidden="true">🎲</span>shuffle
+							</button>
+						</span>
+					</div>
+					<label class="field fieldControlled" for="inpFormat">series
+						<span class="tipWrap">
+							<button class="helpTip" id="tipFormat" type="button" aria-describedby="tipFormatBox" aria-expanded="false">?</button>
+							<div class="tipBox" id="tipFormatBox" role="note">
+								<p>A <strong>series</strong> is one game or a match of several.
+								A table is one series; between its games both players press
+								Ready. One game is the default and the most common table.</p>
+							</div>
+						</span>
+						<select class="inp" id="inpFormat">
+							<option value="single">single game</option>
+							<option value="bestOf">best of N</option>
+							<option value="playN">play N games</option>
+						</select>
+					</label>
+					<label class="field fieldControlled hidden" for="inpSeriesLen" id="seriesLenRow">games
+						<input class="inp" id="inpSeriesLen" type="number" min="1" max="31" value="3">
+					</label>
+					<label class="field fieldControlled" for="inpSides">colours
+						<span class="tipWrap">
+							<button class="helpTip" id="tipSides" type="button" aria-describedby="tipSidesBox" aria-expanded="false">?</button>
+							<div class="tipBox" id="tipSidesBox" role="note">
+								<p>Colours: who plays white. <strong>alternate</strong> swaps
+								each game of the series; <strong>fixed</strong> keeps the draw
+								from the first game; <strong>random</strong> draws the colour at
+								the table's start.</p>
+							</div>
+						</span>
+						<select class="inp" id="inpSides">
+							<option value="alternate">alternate - swaps each game</option>
+							<option value="random">random - drawn once at the start</option>
+							<option value="fixed">fixed - the first draw keeps</option>
+						</select>
+					</label>
+					<label class="field fieldCheck" for="inpClock">
+						<input id="inpClock" type="checkbox"> use a clock
+						<span class="tipWrap">
+							<button class="helpTip" id="tipClock" type="button" aria-describedby="tipClockBox" aria-expanded="false">?</button>
+							<div class="tipBox" id="tipClockBox" role="note">
+								<p>A <strong>clock</strong> is a bank of minutes each. `10`
+								means every side gets 10 minutes for the whole game. Tick a
+								game off when your time runs out. Leave it off and nobody
+								counts.</p>
+							</div>
+						</span>
+					</label>
+					<label class="field fieldControlled hidden" for="inpClockMinutes" id="clockRows">minutes each
+						<input class="inp" id="inpClockMinutes" type="number" min="1" max="600" value="10">
+					</label>
+					<div class="field">
+						<!-- The per-seat handicap. Two boxes because the knob is per seat, and
+						     both checked because "no handicap" is what every table shipped with
+						     before this existed. Unchecking one hides THAT seat's legal-target dots
+						     and nothing else: the server still answers that seat with its full
+						     target list, because a move is accepted only if the pair clicked is IN
+						     the list, so an emptied list would take away the seat's ability to move
+						     rather than its map. `client/src/door.ts` sends the boxes as
+						     `hints: [you, the other seat]`. -->
+						<span class="fieldLabel">legal-move dots
 							<span class="tipWrap">
-								<button class="helpTip" id="btnStartHelp" type="button" aria-describedby="startHelp"
-									aria-expanded="false">?</button>
-								<!-- The tip the question mark opens, kept as markup like every
-								     other screen instead of being built at run time. It is a
-								     CHILD of the wrap, not a sibling of the button: the wrap is
-								     what hover is measured against (style.css), so the tip stays
-								     open while the mouse crosses from the button into it - a
-								     reader can copy a FEN out of it at their own pace. Hidden
-								     by its own base rule, `.tipBox{display:none}`, NOT by
-								     `.hidden`: the !important there would beat the hover and
-								     click rules that open it. `standard` is the position a chess
-								     game begins from; pasting a FEN says "start from THIS
-								     position" - the server checks it (its validator owns the
-								     rule) and stores the position every game of the series
-								     opens from. The card text is the ELI5 version;
-								     `client/src/door.ts` wires the button, and the shipped-bundle
-								     gate in `scripts/verify.sh` §1 insists the bundle carries
-								     this id, because markup whose handler is missing is a dead
-								     button. -->
-								<div class="tipBox" id="startHelp" role="note">
-									<p><strong>standard</strong> is the position a chess game begins
-									from: 16 white and 16 black pieces set up the usual way. Leave
-									the box empty and every game of this table starts there.</p>
-									<p>Paste a position - a <strong>FEN</strong>, one line of text
-									that writes a board out - and the table starts from THAT
-									instead. A puzzle, a position a friend described, a famous
-									endgame: paste it in and both players sit down on it.</p>
-									<p>The usual start, spelled as a FEN:</p>
-									<code class="tipFen">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</code>
-									<p>Read it row by row from black's back rank:
-									<code>rnbqkbnr</code> is black's pieces (lowercase = black,
-									capitals = white), each <code>8</code> is a row of eight empty
-									squares, then white's pieces. After the board: <code>w</code> =
-									white moves first (the usual), <code>KQkq</code> = both sides may
-									still castle, <code>-</code> = no en passant to remember,
-									<code>0 1</code> = move bookkeeping. Paste anything that amounts
-									to the same thing and the server simply treats it as standard.</p>
+								<button class="helpTip" id="tipHintsDots" type="button" aria-describedby="tipHintsDotsBox" aria-expanded="false">?</button>
+								<div class="tipBox" id="tipHintsDotsBox" role="note">
+									<p><strong>Legal-move dots</strong>: little dots that show
+									where a piece can go. A chess aid, not a rule - uncheck for
+									a harder game. Each seat can have its own.</p>
 								</div>
 							</span>
-							<!-- The builder's door: the tip explains WHAT a start position is,
-							     this opens the place to make one by clicking instead of
-							     typing. A SIBLING of the wrap, not a child of it: the wrap
-							     is what the tip's hover is measured against, and a button
-							     inside it would open the tip when hovered. Same GROUP as
-							     the tip - both sit on the label's first line, one row,
-							     because a field and the controls that explain and edit it
-							     are ONE control (the `nameRow` precedent). Iconography
-							     like the tip's: a spanner glyph, the page's own word for
-							     "open the tool", with the words as the accessible name. -->
-							<button class="btn small startOpen" id="btnStartBuilder" type="button" aria-controls="startBuilderPane"
-								aria-expanded="false" title="place the pieces on a board">
-								<span class="toolIcon" aria-hidden="true">🔧</span>board
-							</button>
+						</span>
+						<span class="hintRow">
+							<label class="hintBox" for="inpHintMe"><input id="inpHintMe" type="checkbox" checked> you</label>
+							<label class="hintBox" for="inpHintOther"><input id="inpHintOther" type="checkbox" checked> the other seat</label>
+						</span>
+					</div>
+					<label class="field fieldControlled" for="inpStart">start position
+						<span class="tipWrap">
+							<button class="helpTip" id="btnStartHelp" type="button" aria-describedby="startHelp"
+								aria-expanded="false">?</button>
+							<!-- The tip the question mark opens, kept as markup like every
+							     other screen instead of being built at run time. It is a
+							     CHILD of the wrap, not a sibling of the button: the wrap is
+							     what hover is measured against (style.css), so the tip stays
+							     open while the mouse crosses from the button into it - a
+							     reader can copy a FEN out of it at their own pace. Hidden
+							     by its own base rule, `.tipBox{display:none}`, NOT by
+							     `.hidden`: the !important there would beat the hover and
+							     click rules that open it. `standard` is the position a chess
+							     game begins from; pasting a FEN says "start from THIS
+							     position" - the server checks it (its validator owns the
+							     rule) and stores the position every game of the series
+							     opens from. The card text is the ELI5 version;
+							     `client/src/help.ts` wires the button, and the
+							     shipped-bundle gate in `scripts/verify.sh` §1 insists the
+							     bundle carries this id, because markup whose handler is
+							     missing is a dead button. -->
+							<div class="tipBox" id="startHelp" role="note">
+								<p><strong>standard</strong> is the position a chess game begins
+								from: 16 white and 16 black pieces set up the usual way. Leave
+								the box empty and every game of this table starts there.</p>
+								<p>Paste a position - a <strong>FEN</strong>, one line of text
+								that writes a board out - and the table starts from THAT
+								instead. A puzzle, a position a friend described, a famous
+								endgame: paste it in and both players sit down on it.</p>
+								<p>The usual start, spelled as a FEN:</p>
+								<code class="tipFen">rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1</code>
+								<p>Read it row by row from black's back rank:
+								<code>rnbqkbnr</code> is black's pieces (lowercase = black,
+								capitals = white), each <code>8</code> is a row of eight empty
+								squares, then white's pieces. After the board: <code>w</code> =
+								white moves first (the usual), <code>KQkq</code> = both sides may
+								still castle, <code>-</code> = no en passant to remember,
+								<code>0 1</code> = move bookkeeping. Paste anything that amounts
+								to the same thing and the server simply treats it as standard.</p>
+							</div>
+						</span>
+						<!-- The builder's door: the tip explains WHAT a start position is,
+						     this opens the place to make one by clicking instead of
+						     typing. A SIBLING of the wrap, not a child of it: the wrap
+						     is what the tip's hover is measured against, and a button
+						     inside it would open the tip when hovered. Same GROUP as
+						     the tip - both sit on the label's first line, one row,
+						     because a field and the controls that explain and edit it
+						     are ONE control (the `nameRow` precedent). Iconography
+						     like the tip's: a spanner glyph, the page's own word for
+						     "open the tool", with the words as the accessible name. -->
+						<button class="btn small startOpen" id="btnStartBuilder" type="button" aria-controls="startBuilderPane"
+							aria-expanded="false" title="place the pieces on a board">
+							<span class="toolIcon" aria-hidden="true">🔧</span>board
+						</button>
 						<!-- The box itself. It is the LAST child on purpose: `.inp` is
 						     display:block, so label text, the question mark and the tip
 						     all sit on the first line and the input takes the full
@@ -260,16 +331,45 @@
 					     FEN can spell and chess cannot be. The question mark by the label opens the
 					     full explanation (`#startHelp`); this line is the one-sentence version. -->
 					<p class="note">paste a FEN - the server checks it before anybody sits down</p>
-					<!-- The pace rule the server awards on its own, spelled on the card because a deadline
-					     can end a game while nobody is at the board and the box beside it is minutes, not a
-					     sentence. -->
-					<p class="note">a move left longer than the deadline loses the game - nothing else expires</p>
-					<div class="btnRow">
-						<button class="btn primary" id="btnCreate" type="submit">Create table</button>
-						<button class="btn" id="btnDoorBack" type="button">back</button>
-					</div>
-				</form>
-			</div>
+					<!-- The more-options disclosure. A native `<details>`: zero JS, its
+					     summary is gamepad- and keyboard-focusable natively, and a
+					     collapsed card shows the seven knobs a table is made of
+					     instead of twelve equal-weight ones. -->
+					<details id="createMore">
+						<summary>more options - game type, move deadline, position tools</summary>
+						<div class="moreItems">
+							<label class="field fieldControlled" for="inpVariant">game type
+								<select class="inp" id="inpVariant">
+									<option value="chess:standard">Chess - standard</option>
+									<!-- The fallback for a door that never reached `/api/version`: `fillVariants`
+									     clears and rebuilds this box from the server's own registry, so this line
+									     is what a visitor sees when that read failed, and it has to name the same
+									     variant the registry names. -->
+									<option value="chess:dark">chess - Dark</option>
+								</select>
+							</label>
+							<label class="field fieldControlled" for="inpMoveDeadline">move deadline (minutes)
+								<span class="tipWrap">
+									<button class="helpTip" id="tipDeadline" type="button" aria-describedby="tipDeadlineBox" aria-expanded="false">?</button>
+									<div class="tipBox" id="tipDeadlineBox" role="note">
+										<p>A <strong>per-move deadline</strong>: each move
+										must be made within N minutes or that game is lost by
+										timeout. The spare part of a move does NOT carry to the
+										next one. Leave it blank and only the bank counts.</p>
+									</div>
+								</span>
+								<input class="inp" id="inpMoveDeadline" type="number" min="1" max="1440" placeholder="none">
+							</label>
+							<p class="note">a move left longer than the deadline loses the game - nothing else expires</p>
+						</div>
+					</details>
+				</div>
+				<div class="btnRow">
+					<button class="btn primary" id="btnCreate" type="submit">Create table</button>
+					<button class="btn" id="btnDoorBack" type="button">back</button>
+				</div>
+			</form>
+		</div>
 
 		<!-- One status line for both faces of the door: a refusal about the code box
 		     and a refusal about the new-table form are the same kind of news, and
@@ -287,8 +387,31 @@
 						<div id="pickSquares"></div>
 					</div>
 				</div>
+				<!-- The move bar: the tool that creates move input instead of only
+				     accepting it. The match is against the server's OWN legal-target
+				     list (`e2e4`, `e7e8q` - coordinate SAN, the promotion letter riding
+				     the last square), so this bar adds no second chess brain. -->
+				<div id="moveBar" class="hidden">
+					<div class="moveBarRow">
+						<input id="inpMove" type="text" autocomplete="off" spellcheck="false" maxlength="8"
+							placeholder="e2e4" aria-label="a move, like e2e4">
+						<button class="btn small" id="btnMoveSend" type="button" title="make the move">
+							<span class="toolIcon" aria-hidden="true">⏎</span>send
+						</button>
+						<button class="btn small" id="btnMoveClose" type="button" title="close">✕</button>
+					</div>
+					<div id="moveHints"></div>
+				</div>
 				<div id="watchControls" class="hidden">
 					<label class="field fieldControlled" for="delaySelect">my view
+						<span class="tipWrap">
+							<button class="helpTip" id="tipWatchDelay" type="button" aria-describedby="tipWatchDelayBox" aria-expanded="false">?</button>
+							<div class="tipBox" id="tipWatchDelayBox" role="note">
+								<p>Your view can lag 30 or 60 seconds behind - a spectator rule
+								so you cannot read a move your opponent hasn't made yet. Only
+								affects your tab.</p>
+							</div>
+						</span>
 						<select class="inp" id="delaySelect">
 							<option value="0">live</option>
 							<option value="30">30 seconds behind</option>
@@ -318,6 +441,13 @@
 						     shape. Each label is `<id> - ` plus the style's own blurb, spelled the same way the
 						     status line spells it (`STYLE_BLURB` in `client/src/personality.ts`), because a
 						     dropdown that paraphrases is a second opinion about the same bot. -->
+						<span class="tipWrap">
+							<button class="helpTip" id="tipBotStyle" type="button" aria-describedby="tipBotStyleBox" aria-expanded="false">?</button>
+							<div class="tipBox" id="tipBotStyleBox" role="note">
+								<p>The auto player is a simple built-in opponent. It picks from
+								the server's legal moves; the style is only its taste.</p>
+							</div>
+						</span>
 						<select class="inp" id="inpBotStyle">
 							<option value="blind" selected>blind - a random legal move</option>
 							<option value="greedy">greedy - takes when it profits</option>
@@ -325,10 +455,9 @@
 							<option value="flashy">flashy - promotions, then captures, whatever it costs</option>
 						</select>
 					</label>
-					<button class="btn" id="btnAuto" type="button">seat the auto player</button>
 					<p id="botNote"></p>
 				</div>
-		</div>
+			</div>
 
 			<section id="sidePanel">
 				<h2 id="headline"></h2>
@@ -348,27 +477,71 @@
 					<button class="btn primary" id="btnTakeBack" type="button" title="sit down again with the code this tab holds">take back</button>
 				</div>
 				<p id="resultRow" class="hidden"></p>
-				<div class="btnRow">
-					<button class="btn small" id="btnResign" type="button">resign</button>
-					<button class="btn small" id="btnDraw" type="button">offer draw</button>
-					<button class="btn small" id="btnTakeback" type="button">takeback</button>
-					<button class="btn small" id="btnExtend" type="button">extend</button>
-					<button class="btn small" id="btnShorten" type="button">shorten</button>
-					<button class="btn small" id="btnReady" type="button">ready</button>
-					<button class="btn small" id="btnRematch" type="button">rematch</button>
-					<button class="btn small" id="btnEndSeries" type="button">end series</button>
-					<!-- The two answers to an empty other chair. `claim the win` is the one the
-					     server already gates - the other seat has been absent longer than
-					     `abandonAfterMs`, and the command re-checks that number when it lands - so it
-					     is a 7-day rule with no waiting room. The nudge is the in-between answer: it
-					     asks the person to come back now, and it is a log row rather than a push, so a
-					     seat that returns in an hour reads that it was asked and so does anybody
-					     holding the watch link. -->
-					<button class="btn small" id="btnClaimWin" type="button">claim the win</button>
-					<button class="btn small" id="btnNudge" type="button">nudge</button>
-					<button class="btn small" id="btnLeave" type="button">leave</button>
-					<button class="btn small" id="btnAbout" type="button">about</button>
-					<button class="btn small" id="btnFullscreen" type="button">fullscreen</button>
+				<!-- The focus pad: the gamepad's d-pad, drawn as buttons, because a
+				     board driven from a couch needs the ring to be visible and a
+				     touch user needs to be able to walk it without a keyboard. -->
+				<div id="focusBar" class="focusPad" aria-label="focus navigation">
+					<button class="btn small focusBtn" id="btnFocLeft" type="button" aria-label="move focus left">◀</button>
+					<button class="btn small focusBtn" id="btnFocUp" type="button" aria-label="move focus up">▲</button>
+					<button class="btn small focusBtn" id="btnFocDown" type="button" aria-label="move focus down">▼</button>
+					<button class="btn small focusBtn" id="btnFocRight" type="button" aria-label="move focus right">▶</button>
+					<button class="btn small focusBtn" id="btnFocOk" type="button" aria-label="press">⏎</button>
+				</div>
+				<!-- The basic action row: the buttons a game is played with. Every
+				     condition in `paintTools` is a fact the projection already
+				     states, so nothing here re-derives a rule. -->
+				<div class="btnRow" id="basicActions">
+					<button class="btn small" id="btnFlipBoard" type="button" title="flip the board (F)">
+						<span class="toolIcon" aria-hidden="true">↕</span>flip board
+					</button>
+					<button class="btn small" id="btnTypeMove" type="button" title="type a move (T)">
+						<span class="toolIcon" aria-hidden="true">⌨</span>type a move
+					</button>
+					<button class="btn small" id="btnReady" type="button" title="say you are ready for the next game (R)">ready</button>
+					<button class="btn small" id="btnResign" type="button" title="give up this game (G)">resign</button>
+					<button class="btn small" id="btnDraw" type="button" title="offer your opponent a draw (D)">offer draw</button>
+					<button class="btn small" id="btnTakeback" type="button" title="offer to take the last moves back">take back</button>
+					<button class="btn small" id="btnNudge" type="button" title="ask the seat that stepped away to come back">nudge</button>
+					<button class="btn small" id="btnLeave" type="button" title="leave the table (L)">leave</button>
+					<button class="btn small" id="btnAuto" type="button" title="let the built-in opponent take the empty seat">
+						<span class="toolIcon" aria-hidden="true">🤖</span>auto player
+					</button>
+				</div>
+				<!-- The advanced actions, behind a disclosure: the same ids `paintTools`
+				     toggles under the same conditions, moved rather than rebuilt. The
+				     LISTED row rides here out of the share panel - `share.ts` reads it
+				     by id, so a markup move between panels needs no JS change. -->
+				<details id="moreActions">
+					<summary>⋯ more</summary>
+					<div class="moreItems">
+						<div class="btnRow">
+							<button class="btn small" id="btnExtend" type="button" title="offer both seats more time this game">extend</button>
+							<button class="btn small" id="btnShorten" type="button" title="offer both seats less time this game">shorten</button>
+							<button class="btn small" id="btnEndSeries" type="button" title="stop the series here">end the series</button>
+							<button class="btn small" id="btnRematch" type="button" title="play the series again">rematch</button>
+							<button class="btn small" id="btnClaimWin" type="button" title="the other seat has been gone long enough - take the win">claim the win</button>
+						</div>
+						<label class="field fieldCheck hidden" for="inpListTable" id="listRow">
+							<input id="inpListTable" type="checkbox"> list this table
+							<span class="tipWrap">
+								<button class="helpTip" id="tipListed" type="button" aria-describedby="tipListedBox" aria-expanded="false">?</button>
+								<div class="tipBox" id="tipListedBox" role="note">
+									<p>A <strong>listed</strong> table shows up in the live-now
+									list and /tables - anybody can find and watch it without a
+									code.</p>
+								</div>
+							</span>
+						</label>
+						<p id="listStatus" class="hidden"></p>
+					</div>
+				</details>
+				<!-- The util row: the page's own affordances, always there. -->
+				<div class="btnRow utilRow">
+					<button class="btn small" id="btnHelp" type="button" title="controls &amp; help" aria-label="controls and help">? help</button>
+					<button class="btn small" id="btnAbout" type="button" title="about this server" aria-label="about">ℹ about</button>
+					<button class="btn small" id="btnFullscreen" type="button" title="fullscreen" aria-label="fullscreen">⛶ fullscreen</button>
+					<button class="btn small" id="btnHistory" type="button" title="replay &amp; history" aria-label="replay and history">🕰 replay</button>
+					<button class="btn small" id="btnShare" type="button" title="share this table" aria-label="share this table">🔗 share</button>
 				</div>
 				<!-- The other half of the nudge: the seat that was asked reads this, drawn from the row's
 				     age rather than from an "unread" flag, because this tab stores no state that an
@@ -423,14 +596,6 @@
 			<section id="sharePanel" class="hidden">
 				<h3>Share this table</h3>
 				<div id="shareBody"></div>
-				<!-- The organizer's one piece of admin. The box appears only when the server's own
-				     code list contains this table's organizer code - the seat that code names is
-				     the only seat that may list - and its state is the projection's `listed`, never
-				     a remembered click: a refused command rolls the box back to what the log says. -->
-				<label class="field hidden" for="inpListTable" id="listRow">
-					<input id="inpListTable" type="checkbox"> list this table
-				</label>
-				<p id="listStatus" class="hidden"></p>
 				<p id="shareStatus"></p>
 			</section>
 
@@ -438,10 +603,72 @@
 			     one lives off-screen so the copy never looks like a flash. -->
 			<textarea id="copyBuffer" aria-hidden="true"></textarea>
 		</div>
+
+		<!-- The controls overlay: the bindings and the one-line glossary of every
+		     non-basic concept, as static markup. `client/src/help.ts` only opens
+		     and closes it; Esc, the `?` toggle and the Close button all agree. -->
+		<div id="helpPane" class="hidden">
+			<div class="helpCard">
+				<div class="helpHead">
+					<h2>Controls &amp; help</h2>
+					<button class="btn small" id="btnHelpClose" type="button">close</button>
+				</div>
+				<h3>Playing</h3>
+				<p>Click or tap a piece, then a marked square. Or press <b>T</b> and type a move
+					(<code>e2e4</code>, <code>e7e8Q</code> for a promotion) - the suggestions come
+					from the server's own legal-move list. Or drive it with a gamepad: <b>A</b>
+					presses, <b>B</b> backs out, <b>X</b> flips the board, <b>Y</b> opens the move
+					bar, the d-pad walks the focus ring.</p>
+				<h3>Getting around</h3>
+				<p>Tab and the arrow keys move the focus ring; Enter (or ⏎ on the pad) activates
+					what it is on; <b>Esc</b> backs out of whatever is open. <b>F</b> flips the
+					board, <b>H</b> opens replay, <b>S</b> opens share, <b>?</b> opens this pane.</p>
+				<h3>The concepts</h3>
+				<ul class="helpList">
+					<li><b>codes</b> - a watch link (7 characters) opens the board for anybody; an
+						invite (9) seats whoever opens it first; a resume code (13) takes the seat
+						it belongs to; the organizer's code lists a table.</li>
+					<li><b>FEN / start position</b> - one line of text that writes a board out;
+						leave the box on <code>standard</code> and chess starts the usual way. The
+						🔧 button builds one by clicking.</li>
+					<li><b>pace</b> - a clock is a bank of minutes each; a move deadline is a
+						budget every single move must fit inside.</li>
 					<li><b>pace offers</b> - extend and shorten ask both seats for more or less
 						time, mid-game; the minutes you pick ride in the offer itself.</li>
+					<li><b>legal-move dots</b> - little dots that show where a piece can go. A
+						chess aid, not a rule; each seat can have its own.</li>
+					<li><b>dark</b> - you see only what your pieces can see; a piece that walks
+						into the dark is gone from your board until it shows itself.</li>
+					<li><b>listed</b> - the table shows up in the live-now list and /tables, so
+						anybody can find and watch it without a code.</li>
+					<li><b>watch delay</b> - your view lags 30 or 60 seconds behind so a spectator
+						cannot read a move their opponent hasn't made yet.</li>
+					<li><b>auto player</b> - the built-in opponent; it picks from the server's
+						legal moves and the style is only its taste.</li>
 					<li><b>nudge</b> - asks the seat that stepped away to come back; once a seat
 						has been gone long enough, the other seat can claim the win.</li>
+				</ul>
+				<p class="note">More: <a href="./about.html">about this server</a> - the protocol,
+					the table spec and every feature live in the repository.</p>
+			</div>
+		</div>
+
+		<!-- The QR camera scanner: the door's code box gets a tool that creates the
+		     input. `client/src/scanner.ts` polls `BarcodeDetector` over the video
+		     frame; a browser without it says so and the paste path takes over. -->
+		<div id="scanPane" class="hidden">
+			<div class="scanCard">
+				<div class="scanHead">
+					<h2>Scan a code</h2>
+					<button class="btn small" id="btnScanClose" type="button">close</button>
+				</div>
+				<video id="scanVideo" playsinline muted></video>
+				<p id="scanStatus" class="note">starting the camera…</p>
+				<button class="btn small" id="btnScanPaste" type="button">
+					<span class="toolIcon" aria-hidden="true">📋</span>paste instead
+				</button>
+			</div>
+		</div>
 	</main>
 </body>
 

@@ -479,13 +479,17 @@
 				<p id="resultRow" class="hidden"></p>
 				<!-- The focus pad: the gamepad's d-pad, drawn as buttons, because a
 				     board driven from a couch needs the ring to be visible and a
-				     touch user needs to be able to walk it without a keyboard. -->
+				     touch user needs to be able to walk it without a keyboard.
+				     The caption says so on screen, not only in the markup, and
+				     every button carries the words a hover or a screen reader
+				     needs - the page's own rule that nothing is a bare glyph. -->
+				<p class="note padCaption">move the ring with the arrows, press what it is on with ⏎ (same as the arrow keys and a gamepad's d-pad)</p>
 				<div id="focusBar" class="focusPad" aria-label="focus navigation">
-					<button class="btn small focusBtn" id="btnFocLeft" type="button" aria-label="move focus left">◀</button>
-					<button class="btn small focusBtn" id="btnFocUp" type="button" aria-label="move focus up">▲</button>
-					<button class="btn small focusBtn" id="btnFocDown" type="button" aria-label="move focus down">▼</button>
-					<button class="btn small focusBtn" id="btnFocRight" type="button" aria-label="move focus right">▶</button>
-					<button class="btn small focusBtn" id="btnFocOk" type="button" aria-label="press">⏎</button>
+					<button class="btn small focusBtn" id="btnFocLeft" type="button" aria-label="move focus left" title="move the ring back one control">◀</button>
+					<button class="btn small focusBtn" id="btnFocUp" type="button" aria-label="move focus up" title="move the ring back one control">▲</button>
+					<button class="btn small focusBtn" id="btnFocDown" type="button" aria-label="move focus down" title="move the ring forward one control">▼</button>
+					<button class="btn small focusBtn" id="btnFocRight" type="button" aria-label="move focus right" title="move the ring forward one control">▶</button>
+					<button class="btn small focusBtn" id="btnFocOk" type="button" aria-label="press" title="press the control the ring is on">⏎</button>
 				</div>
 				<!-- The basic action row: the buttons a game is played with. Every
 				     condition in `paintTools` is a fact the projection already

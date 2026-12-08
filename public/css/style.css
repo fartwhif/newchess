@@ -1189,6 +1189,13 @@ body.watching #sidePanel {
   align-items: stretch;
 }
 
+/* The focus pad's caption: the one line that says what the arrows are for,
+   so the pad is never a row of bare glyphs. `.note` already carries the
+   page's quiet voice; this only spaces it against the pad. */
+.padCaption {
+  margin: 6px 0 2px;
+}
+
 .moveBarRow > .inp,
 #inpMove {
   flex: 1 1 auto;

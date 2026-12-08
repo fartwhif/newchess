@@ -125,7 +125,7 @@ export class SidePanel {
     setText("headline", t.headline);
     setText("statusLine", typeof p.status === "string" ? p.status : "");
     setText("tableMeta", describeFormat(t.format, t.seriesLen, t.sides, t.clocks, t.gameNo, t.intermission, t.start));
-    setText("plyLine", `${Number(p.ply ?? 0)} moves played${p.fullmove ? ` - move ${p.fullmove}` : ""}`);
+    setText("plyLine", `${Number(p.ply ?? 0)} moves played${p.fullmove ? ` - now in move ${p.fullmove}` : ""}`);
     setText("connectionLine", this.client.scrubbing() ? "replay" : "");
 
     this.paintSeats(p, t.seatNames, t.seatPresent, t.steppedAway, t.absentSince, t.abandonAfterMs, t.seatReady);
@@ -168,7 +168,7 @@ export class SidePanel {
       const name = names[seat];
       const color = colorOfSeat(p, seat);
       const label = make("span", "seatName");
-      label.textContent = name ?? (seat === free ? "(open)" : "(waiting)");
+      label.textContent = name ?? (seat === free ? "(open seat)" : "(waiting)");
       row.appendChild(label);
       if (color) {
         row.appendChild(make("span", `pip pip-${color}`, color === "white" ? "white" : "black"));
@@ -236,6 +236,7 @@ export class SidePanel {
     }
     clear(el);
     const gameProposals = Array.isArray(p.proposals) ? p.proposals : [];
+    const t = tableOf(p);
     if (offer) {
       const mine = offer.mine === true;
       const label = offerLabel(offer.kind, offer.arg);
@@ -243,12 +244,12 @@ export class SidePanel {
         make(
           "span",
           "offerText",
-          mine ? `you offer ${label} - waiting for your opponent` : `your opponent offers ${label}`,
+          mine ? `you offered ${label} - waiting for your opponent` : `${t.seatNames[offer.bySeat] ?? "your opponent"} offered ${label}`,
         ),
       );
       if (!mine) {
         for (const [text, accept] of [
-          ["Answer", true],
+          ["Accept", true],
           ["Decline", false],
         ] as [string, boolean][]) {
           const btn = make("button", "btn small", text);
@@ -267,9 +268,11 @@ export class SidePanel {
     // from a different field of the projection.
     const incoming = gameProposals.find((x) => !x.mine);
     if (incoming) {
-      el.appendChild(make("span", "offerText", `your opponent offers ${offerLabel(incoming.kind, incoming.arg)}`));
+      el.appendChild(
+        make("span", "offerText", `${t.seatNames[incoming.bySeat] ?? "your opponent"} offered ${offerLabel(incoming.kind, incoming.arg)}`),
+      );
       for (const [text, accept] of [
-        ["Answer", true],
+        ["Accept", true],
         ["Decline", false],
       ] as [string, boolean][]) {
         const btn = make("button", "btn small", text);
@@ -284,7 +287,7 @@ export class SidePanel {
     }
     const mine = gameProposals.find((x) => x.mine);
     if (mine) {
-      el.appendChild(make("span", "offerText", `you offer ${offerLabel(mine.kind, mine.arg)} - waiting for your opponent`));
+      el.appendChild(make("span", "offerText", `you offered ${offerLabel(mine.kind, mine.arg)} - waiting for your opponent`));
       show("offerRow", true);
       return;
     }
@@ -315,12 +318,12 @@ export class SidePanel {
       make(
         "span",
         "offerText",
-        `game ${t.gameNo} is done - press Ready when you want the next one (both seats have to press it)`,
+        `game ${t.gameNo} is done - press ready when you want the next one (both players have to press it)`,
       ),
     );
     for (const seat of [0, 1] as Seat[]) {
       if (t.seatNames[seat] !== null) {
-        el.appendChild(make("span", "badge", `${t.seatNames[seat] ?? "?"} ${ready[seat] ? "is ready" : "not ready"}`));
+        el.appendChild(make("span", "badge", `${t.seatNames[seat] ?? "?"} ${ready[seat] ? "is ready" : "not ready yet"}`));
       }
     }
     show("intermissionRow", true);
@@ -567,22 +570,38 @@ function formatLeft(ms: number): string {
 
 
 /**
- * An offer's own words. A draw is the one kind the page names in prose; every other kind
- * names an amount, and an answerer who cannot see the amount is consenting to something
- * they have to guess at, so the count rides in the sentence (`you offer takeback (2 plies)
- * - waiting for your opponent`). The number comes from the offer's `arg`, never from a
- * default this file assumes: an offer of 4 plies has to say 4 plies back.
+ * An offer's own words, spelled the way the sentence that carries it reads: a draw is
+ * "a draw", a takeback names how many moves go back, a pace offer names the minutes it
+ * adds or takes. An answerer who cannot see the amount is consenting to something they
+ * have to guess at, so the count rides in the sentence (`your opponent offered to take
+ * back 2 moves`). The number comes from the offer's `arg`, never from a default this
+ * file assumes: an offer of 4 plies has to say 4 plies back.
  */
 function offerLabel(kind: string, arg?: Record<string, unknown>): string {
   if (kind === "draw") {
     return "a draw";
   }
+  if (kind === "takeback") {
+    const plies = Number(arg?.plies ?? 0);
+    return plies > 0 ? `to take back ${plies} ${plies === 1 ? "move" : "moves"}` : "to take back the last moves";
+  }
+  if (kind === "extend" || kind === "shorten") {
+    const ms = Number(arg?.ms ?? 0);
+    const minutes = Math.round(ms / 60_000);
+    return minutes > 0 ? `${kind} the clocks by ${minutes} ${minutes === 1 ? "minute" : "minutes"}` : kind;
+  }
+  if (kind === "endSeries") {
+    return "to end the series here";
+  }
+  if (kind === "rematch") {
+    return "a rematch";
+  }
+  // Anything the table-level vocabulary does not name yet: the raw kind and the
+  // amount it carries, which beats an unlabeled sentence.
   const plies = Number(arg?.plies ?? 0);
   if (plies > 0) {
     return `${kind} (${plies} ${plies === 1 ? "ply" : "plies"})`;
   }
-  // `extend` and `shorten` name minutes, because that is the unit the box asks for and
-  // the unit a player thinks in; the wire carries ms and the sentence does not.
   const ms = Number(arg?.ms ?? 0);
   return ms > 0 ? `${kind} (${Math.round(ms / 60_000)} min)` : kind;
 }
@@ -607,7 +626,7 @@ function describeFormat(
   // chess table starts at. The server states it (`table.start`), so this is a read and
   // not a judgement - and a series that replays one pasted position three times is one
   // fact about the table, not three facts about the games.
-  const position = typeof start === "string" && start !== "" ? " - from a position you pasted" : "";
+  const position = typeof start === "string" && start !== "" ? " - from a pasted position" : "";
   return `${series} - ${sides} sides - ${clock}${position} - ${game}`;
 }
 

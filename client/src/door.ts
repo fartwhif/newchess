@@ -287,15 +287,15 @@ export class Door {
     if (preview.kind === "watch") {
       lines.push(preview.headline);
       lines.push(`${open[0]} vs ${open[1]} - ${describeSeries(preview)}`);
-      lines.push("a watch link shows the board live and asks for nothing");
+      lines.push("a watch link opens the board live and asks for nothing - no name, no seat, nothing spent");
     } else if (preview.kind === "invite" || preview.kind === "join") {
       const seat = preview.seat === 0 ? "A" : preview.seat === 1 ? "B" : "one";
       lines.push(`${preview.seatNames[0] ?? "A player"} invited you to seat ${seat}`);
-      lines.push(`${describeSeries(preview)} - kept ${preview.expiresInDays} more days after the last move`);
-      lines.push("sitting down mints its own resume code, which is the thing to keep");
+      lines.push(`${describeSeries(preview)} - the table is kept ${preview.expiresInDays} more days after the last move`);
+      lines.push("sitting down gives you your own resume code - that is the one to keep");
     } else {
       lines.push(preview.headline);
-      lines.push(`${describeSeries(preview)} - kept ${preview.expiresInDays} more days after the last move`);
+      lines.push(`${describeSeries(preview)} - the table is kept ${preview.expiresInDays} more days after the last move`);
       lines.push("this is a resume code: it takes the seat it belongs to");
     }
     // A handicap is news, so it gets its own line rather than riding inside the
@@ -348,7 +348,7 @@ export class Door {
       label.appendChild(name);
       actions.appendChild(label);
     }
-    const go = make("button", "btn primary", preview.myRole === "watcher" ? "Watch" : "Sit down");
+    const go = make("button", "btn primary", preview.myRole === "watcher" ? "Watch the game" : "Sit down and play");
     go.type = "button";
     go.addEventListener("click", () => {
       const nameInput = byId("inpName");

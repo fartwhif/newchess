@@ -604,11 +604,7 @@ export class HistoryPanel {
       this.start = start;
       this.imported = events;
       this.events = events;
-      this.head = events.length > 0 ? events[events.length - 1].seq : 0;
-      this.index = this.head;
-      this.applyImported();
-      this.paint();
-      this.client.note(`replaying ${file.name} - ${events.length} moves, from this file alone`, "info");
+      this.client.note(`replaying ${file.name} - ${events.length} moves, read from this file alone`, "info");
     } catch {
       this.client.note("that file could not be read", "error");
     }
@@ -642,7 +638,7 @@ export class HistoryPanel {
           }
         : null,
       check: last ? (last.payload.check === null ? null : last.payload.check === true) : null,
-      status: `replaying a saved game - ${upto.length} of ${this.events.length} events`,
+      status: `replaying a saved game - showing ${upto.length} of ${this.events.length} moves`,
     });
   }
 
@@ -654,7 +650,7 @@ export class HistoryPanel {
       slider.value = `${Math.max(1, this.index || this.head)}`;
       slider.disabled = this.head <= 1;
     }
-    setText("seqLine", this.head > 0 ? `event ${this.index || this.head} of ${this.head}` : "no events yet");
+    setText("seqLine", this.head > 0 ? `move ${this.index || this.head} of ${this.head}` : "no moves yet");
     show("btnLive", this.client.scrubbing() || this.imported !== null);
     show("btnReplay", this.head > 1);
     const replayBtn = byId("btnReplay");
@@ -680,7 +676,7 @@ export class HistoryPanel {
     clear(el);
     const plies = this.events.filter((e) => e.type === "game.move" || e.type === "game.undone");
     if (!plies.some((e) => e.type === "game.move")) {
-      el.appendChild(make("p", "note", "no moves yet"));
+      el.appendChild(make("p", "note", "no moves yet - play one and it appears here"));
       return;
     }
     // A file read while its game was still hiding information names the squares every
@@ -748,7 +744,7 @@ export class HistoryPanel {
     row.appendChild(make("span", "moveNo", ""));
     const taken = Number(ev.payload.taken ?? 0);
     row.appendChild(
-      make("span", "undoCell", taken > 0 ? `undo - ${taken} ${taken === 1 ? "ply" : "plies"} taken back` : "undo"),
+      make("span", "undoCell", taken > 0 ? `takeback - ${taken} ${taken === 1 ? "move" : "moves"} taken back` : "takeback"),
     );
     return row;
   }

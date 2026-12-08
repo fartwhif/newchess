@@ -58,16 +58,16 @@ export const LISTED_LINE = "on the live list - anybody can find it";
  * failure this client displays. A 429's "read that list less often" says more than a
  * generic shrug, and a server with no such route answers 404 in those same words.
  */
-const READ_FAIL_LINE = "the live list could not be read - refresh to ask again";
+const READ_FAIL_LINE = "the list of live tables could not be read - press refresh to ask again";
 
 /** An `ok: true` answer with no rows array: page and server disagree about the route. */
-const NO_ROWS_LINE = "the live list answered with nothing to read";
+const NO_ROWS_LINE = "the list of live tables answered with nothing to read";
 
 /** The empty list is an invitation, not a report: *make one* is a button on the same card. */
-const EMPTY_LINE = "nobody is listing a table. make one";
+const EMPTY_LINE = "nobody has a table listed right now. make one from the front door";
 
 /** What opening a row costs, which is the question a listing should answer. */
-const ROW_TITLE = "a watch link shows the board live and asks for nothing";
+const ROW_TITLE = "opens the board live - it asks for nothing, no code needed";
 
 /** How many rows the door's strip shows: a headline, not a catalogue. */
 const FEATURED = 5;
@@ -153,7 +153,7 @@ function tableRow(t: LiveTable): HTMLElement {
   const phase =
     t.status === "live"
       ? t.gameNo > 0
-        ? `game ${t.gameNo}`
+        ? `game ${t.gameNo} in play`
         : "in play"
       : t.status === "intermission"
         ? "between games"
@@ -264,7 +264,7 @@ export class LiveStrip {
       // part, and `nobody` rather than `0` because a bare zero reads like the read
       // went wrong rather than like an empty room.
       link.appendChild(
-        make("span", "liveCount", row.watchers > 0 ? ` - ${row.watchers} watching` : " - nobody watching"),
+        make("span", "liveCount", row.watchers > 0 ? ` - ${row.watchers} watching` : " - nobody watching yet"),
       );
       this.list.appendChild(link);
     }
@@ -272,7 +272,7 @@ export class LiveStrip {
     // when it had trimmed something would leave a directory of four tables with
     // no way to reach the sort, the filter and the facts - which is the whole
     // reason the page exists.
-    const more = make("a", "liveRow liveRowMore", `see all ${rows.length} listed table${rows.length === 1 ? "" : "s"}`);
+    const more = make("a", "liveRow liveRowMore", `see all ${rows.length} listed table${rows.length === 1 ? "" : "s"} - sort, filter and open any of them`);
     more.href = "/tables";
     this.list.appendChild(more);
   }
@@ -394,10 +394,10 @@ export class TablesView {
     clear(this.list);
     this.count.textContent =
       rows.length === this.rows.length
-        ? `${rows.length} listed table${rows.length === 1 ? "" : "s"}`
-        : `${rows.length} of ${this.rows.length} listed tables`;
+        ? `${rows.length} listed table${rows.length === 1 ? "" : "s"} - click any row to watch it`
+        : `showing ${rows.length} of ${this.rows.length} listed tables`;
     if (rows.length === 0) {
-      this.paint(this.rows.length === 0 ? EMPTY_LINE : "nothing matches - widen the filter or clear the search");
+      this.paint(this.rows.length === 0 ? EMPTY_LINE : "nothing matches - widen the filter or clear the search box");
       return;
     }
     for (const row of rows) {

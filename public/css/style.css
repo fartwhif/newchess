@@ -94,6 +94,43 @@ form {
   text-transform: uppercase;
 }
 
+/* The label above a control that follows it (a select, a number box, a text
+   input): prose case, because a control's label is a name, not a section
+   heading. A checkbox label keeps the uppercase `.field` shape and gets the
+   box to its left instead (`fieldCheck`). */
+.field.fieldControlled {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 0.9rem;
+}
+
+/* A checkbox field: the box and its words on one line, the tip's question
+   mark beside them - one control, not a heading with a box under it. */
+.field.fieldCheck {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.field.fieldCheck > input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* A group label: the `.field` heading shape for a control GROUP that has no
+   single input of its own to be a `<label for>` of (the legal-move-dots
+   pair). */
+.fieldLabel {
+  display: block;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  font-size: 0.85rem;
+}
+
+
 .inp {
   display: block;
   width: 100%;
@@ -141,7 +178,7 @@ form {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 16px;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 .hintBox {
@@ -161,6 +198,9 @@ form {
 }
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 9px 14px;
   margin: 0 6px 0 0;
   font: inherit;
@@ -197,6 +237,11 @@ form {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
+}
+
+.btnRow .btn,
+.previewActions .btn {
+  margin: 0;
 }
 
 #doorStatus,
@@ -260,11 +305,13 @@ form {
    the tip's wrap, never children of it: the wrap is what the tip's hover is
    measured against, and a button inside it would open the tip when hovered. */
 .field > .tipWrap,
-.field > .startOpen {
+.field > .startOpen,
+.fieldLabel > .tipWrap {
   vertical-align: middle;
 }
 
-.field > .startOpen {
+.field > .startOpen,
+.fieldLabel > .tipWrap {
   margin-left: 6px;
 }
 
@@ -296,6 +343,10 @@ form {
   border: 1px solid var(--line);
   border-radius: 999px;
   cursor: help;
+}
+
+.field.fieldCheck > .tipWrap {
+  margin-left: 0;
 }
 
 .helpTip:hover {
@@ -422,6 +473,7 @@ form {
 .startToolsCol {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
 }
 
@@ -945,9 +997,7 @@ form {
 }
 
 .codeKind {
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.85rem;
   color: #5b5347;
 }
 

@@ -2736,4 +2736,32 @@ NDEAD=$(post /api/hello "{\"tableId\":\"$NID\",\"streams\":[1]}" | jqr .code)
 ok "the nudge row is in the public log read too, which is the difference between a row and a frame"
 echo SECT_PASS_16
 
+# 1b. The uniformity round: every screen speaks in the same voice - a label that
+#     says what its control is, a sentence that says what a button DOES, a hint
+#     that says what happens. The gates are the strings the page and the bundle
+#     must agree on; a label edited on one side only is dead markup like any
+#     other. (The `fieldLabel` rule is what keeps the one control group that
+#     has no single input of its own - the legal-move-dots pair - a `.field`
+#     heading instead of a `<label for>` pointing at one of its two boxes.)
+grep -qE '^\.field\.fieldControlled \{$' public/css/style.css \
+  || bad "style.css has no .field.fieldControlled rule: a control's label lost its prose-case shape"
+grep -qE '^\.field\.fieldCheck \{$' public/css/style.css \
+  || bad "style.css has no .field.fieldCheck rule: a checkbox field reads as a heading over a box"
+grep -qE '^\.fieldLabel \{$' public/css/style.css \
+  || bad "style.css has no .fieldLabel rule: the dots group lost its heading shape"
+for tok in btnFlipBoard btnTypeMove btnDraw btnTakeback btnAuto btnEndSeries btnRematch btnClaimWin btnHelp btnAbout btnFullscreen btnHistory btnShare lnkExport; do
+  grep -qF "$tok" "public/$BUNDLE" \
+    || bad "the shipped bundle never names \"$tok\": the page labels a control the bundle forgot"
+done
+for pair in \
+  'table code or link' 'tables you can watch right now' 'front door' \
+  'game type' 'move deadline (minutes)' 'more options - game type' \
+  'flip board' 'type a move' 'offer draw' 'take back' 'auto player' \
+  'end the series' 'claim the win' '? help' 'ℹ about' '⛶ fullscreen' \
+  '🕰 replay' '🔗 share' 'save log' 'replay &amp; history' \
+  'open a saved game' 'list this table' 'minutes to offer'; do
+  grep -qF "$pair" public/index.html || bad "index.html lost the label/verb \"$pair\""
+done
+ok "the uniformity round ships: the label shapes in the css, the verbs in the page, the ids in the bundle"
+
 echo ALL PASS

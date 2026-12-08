@@ -98,7 +98,7 @@ export class SharePanel {
     const seat = p.mySeat;
     const who =
       p.myRole === "watcher"
-        ? "you are watching"
+        ? "you are watching this table"
         : seat === 0 || seat === 1
           ? `you are ${t.seatNames[seat] ?? "?"} in seat ${seat === 0 ? "A" : "B"}`
           : "you are at this table with no seat";
@@ -133,7 +133,7 @@ export class SharePanel {
     }
     show("listStatus", may);
     if (may) {
-      setText("listStatus", on ? LISTED_LINE : "not on the live list - only somebody's code can find it");
+      setText("listStatus", on ? LISTED_LINE : "not on the list yet - only somebody's code can find it");
     }
   }
 
@@ -170,7 +170,7 @@ export class SharePanel {
       this.body.appendChild(make("p", "note", "no code is yours to share from this page."));
       if (p.myRole === "watcher") {
         this.body.appendChild(
-          make("p", "note", "you are watching through the link in this tab's address - nothing here to copy."),
+          make("p", "note", "you are watching through the link in this tab's address bar - nothing here to copy."),
         );
       }
       this.rows = [];
@@ -194,12 +194,12 @@ export class SharePanel {
     const kind = entry.kind;
     const headline =
       kind === "watch"
-        ? "Watch link - anybody can open it, it is not a secret"
+        ? "watch link - anybody can open it, no code needed, not a secret"
         : kind === "invite"
-          ? "Invite link - whoever opens it first takes the other seat"
+          ? "invite link - whoever opens it first takes the other seat"
           : kind === "resume"
-            ? "Your resume code - it gets you back in, and it is your seat"
-            : `Your ${kind} code`;
+            ? "your resume code - it gets you back into this seat, and it is your seat"
+            : `your ${kind} code`;
     wrap.appendChild(make("div", "codeKind", headline));
 
     const line = make("div", "codeLine");
@@ -209,7 +209,10 @@ export class SharePanel {
 
     const reveal = make("button", "btn small");
     reveal.type = "button";
-    reveal.textContent = row.revealed ? "hide" : "reveal";
+    reveal.textContent = row.revealed ? "hide" : "show";
+    reveal.title = row.revealed
+      ? "mask the code again (a code on screen is a code readable over a shoulder)"
+      : "show the full code and the QR";
     reveal.addEventListener("click", () => {
       row.revealed = !row.revealed;
       if (row.revealed) {
@@ -221,7 +224,8 @@ export class SharePanel {
 
     const copyCode = make("button", "btn small");
     copyCode.type = "button";
-    copyCode.textContent = row.copied ? "copied" : "copy code";
+    copyCode.textContent = row.copied ? "copied!" : "copy code";
+    copyCode.title = "copy the code itself, to paste somewhere";
     copyCode.addEventListener("click", () => {
       void this.copy(entry.code).then(() => {
         row.copied = true;
@@ -238,6 +242,7 @@ export class SharePanel {
     const copyLink = make("button", "btn small");
     copyLink.type = "button";
     copyLink.textContent = "copy link";
+    copyLink.title = "copy the whole link this code lives in";
     copyLink.addEventListener("click", () => {
       void this.copy(linkFor(kind, entry.code, watchCode)).then(() => {
         if (kind === "resume") {
@@ -267,7 +272,7 @@ export class SharePanel {
           qr.innerHTML = qrSvg(sym);
         }
       } else {
-        qr.appendChild(make("span", "note", "reveal to show the QR"));
+        qr.appendChild(make("span", "note", "press show to display the QR code"));
       }
       wrap.appendChild(qr);
     }
@@ -278,7 +283,7 @@ export class SharePanel {
       rotate.textContent = "rotate";
       rotate.title =
         kind === "invite"
-          ? "issue a new invite (the old link stops working)"
+          ? "issue a new invite - the old link stops working"
           : kind === "resume"
             ? "issue a new resume code - this kills any session that stole it"
             : "issue a new watch link";

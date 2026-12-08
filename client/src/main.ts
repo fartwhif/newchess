@@ -330,7 +330,7 @@ class Page implements Client {
     const held = this.delay.pending();
     setText(
       "delayLine",
-      held > 0 ? `held back ${this.delay.getSeconds()}s - ${held} event${held === 1 ? "" : "s"} waiting` : "",
+      held > 0 ? `your view is held back ${this.delay.getSeconds()}s - ${held} event${held === 1 ? "" : "s"} waiting` : "",
     );
     const t = tableOf(p);
     const openSeat = freeSeatOf(p);
@@ -660,7 +660,7 @@ class Page implements Client {
       replaceText(
         line,
         rotated
-          ? "that code was rotated, so this tab's session is retired - a fresh link is needed"
+          ? "that code was rotated, so this tab's session is retired - ask for a fresh link"
           : left
             ? `seat ${seatName} was vacated${holdsCode ? " - press take back to sit down again" : ""}`
             : `somebody else took seat ${seatName} with the same code${holdsCode ? " - press take back to take it back" : ""}`,
@@ -1000,7 +1000,7 @@ class Page implements Client {
     }
     setDoorStatus(
       code
-        ? `${message} - your code is filled in below, press sit down to come back`
+        ? `${message} - your code is filled in below, press sit down and play to come back`
         : `${message}, and this tab no longer holds a code for that table`,
       "error",
     );

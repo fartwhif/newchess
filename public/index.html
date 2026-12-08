@@ -45,6 +45,7 @@
 					</div>
 					<div id="liveList"></div>
 					<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
+				<label class="field fieldControlled" for="inpCode">table code or link
 				</div>
 			</div>
 
@@ -83,7 +84,7 @@
 				</label>
 				<div class="field">
 					<button class="btn" id="btnTablesRefresh" type="button">refresh</button>
-					<a class="btn" href="/">the door</a>
+					<a class="btn" href="/">front door</a>
 				</div>
 			</div>
 			<p id="tablesCount" class="note"></p>
@@ -287,7 +288,7 @@
 					</div>
 				</div>
 				<div id="watchControls" class="hidden">
-					<label class="field" for="delaySelect">my view
+					<label class="field fieldControlled" for="delaySelect">my view
 						<select class="inp" id="delaySelect">
 							<option value="0">live</option>
 							<option value="30">30 seconds behind</option>
@@ -297,13 +298,13 @@
 					<p id="delayLine"></p>
 				</div>
 			<div id="autoRow" class="hidden">
-					<label class="field" for="inpBotName">auto player's name
+					<label class="field fieldControlled" for="inpBotName">auto player's name
 						<input class="inp" id="inpBotName" type="text" maxlength="48" value="Auto">
 					</label>
-					<label class="field" for="inpSeed">seed (same seed, same game)
+					<label class="field fieldControlled" for="inpSeed">seed (same seed, same game)
 						<input class="inp" id="inpSeed" type="text" maxlength="24">
 					</label>
-					<label class="field" for="inpBotStyle">auto player plays
+					<label class="field fieldControlled" for="inpBotStyle">auto player plays
 						<!-- The bot's personality, and why the default is named `blind`:
 						     uniform-over-legal-targets is the only behaviour this build shipped with
 						     until now, so the option the box preselects has to say so. Every option is
@@ -344,7 +345,7 @@
 				<div id="intermissionRow" class="hidden"></div>
 				<div id="takeBackRow" class="hidden">
 					<p id="takeBackLine"></p>
-					<button class="btn primary" id="btnTakeBack" type="button">Take back</button>
+					<button class="btn primary" id="btnTakeBack" type="button" title="sit down again with the code this tab holds">take back</button>
 				</div>
 				<p id="resultRow" class="hidden"></p>
 				<div class="btnRow">
@@ -383,7 +384,7 @@
 				     second clock. The box below is the amount an `extend` or `shorten` offers, and it rides
 				     in the offer's `arg` so the answerer reads the amount in the sentence. -->
 				<p id="moveDue" class="hidden"></p>
-				<label class="field hidden" for="inpPaceMinutes" id="paceRow">minutes to offer
+				<label class="field fieldControlled hidden" for="inpPaceMinutes" id="paceRow">minutes to offer
 					<input class="inp" id="inpPaceMinutes" type="number" min="1" max="1440" value="5">
 				</label>
 				<!-- A spectator of a game that hides information is not missing anything: they are
@@ -394,20 +395,20 @@
 			</section>
 
 			<section id="historyPanel" class="hidden">
-				<h3>Replay and rewind</h3>
+				<h3>replay &amp; history</h3>
 				<input id="seqSlider" type="range" min="1" max="1" value="1">
 				<p id="seqLine"></p>
 				<div class="btnRow">
-					<button class="btn small" id="btnBack" type="button">&lt;</button>
+					<button class="btn small" id="btnBack" type="button" title="one move back" aria-label="one move back">&lt;</button>
 					<button class="btn small" id="btnReplay" type="button">replay</button>
-					<button class="btn small" id="btnForward" type="button">&gt;</button>
-					<button class="btn small hidden" id="btnLive" type="button">live</button>
-					<a class="btn small" id="lnkExport" href="#">export</a>
+					<button class="btn small" id="btnForward" type="button" title="one move forward" aria-label="one move forward">&gt;</button>
+					<button class="btn small hidden" id="btnLive" type="button" title="go back to the latest move">live</button>
+					<a class="btn small" id="lnkExport" href="#" title="download the game log as JSON">save log</a>
 					<!-- Two renderings of the same rows: `export` is the log's own JSON, which is
 					     what *open a saved game* reads back, and `pgn` is the same rows rendered as
 					     a game file. Both are links to a download, because a save should be a link
 					     and not a clipboard dance, and both name the game the panel is showing. -->
-					<a class="btn small" id="lnkPgn" href="#">pgn</a>
+					<a class="btn small" id="lnkPgn" href="#" title="download the game as a PGN file">pgn</a>
 				</div>
 				<!-- The honest thing to say beside a second rendering is which one is the truth:
 				     a takeback leaves the undone plies out of this file, and the JSON beside it
@@ -437,6 +438,10 @@
 			     one lives off-screen so the copy never looks like a flash. -->
 			<textarea id="copyBuffer" aria-hidden="true"></textarea>
 		</div>
+					<li><b>pace offers</b> - extend and shorten ask both seats for more or less
+						time, mid-game; the minutes you pick ride in the offer itself.</li>
+					<li><b>nudge</b> - asks the seat that stepped away to come back; once a seat
+						has been gone long enough, the other seat can claim the win.</li>
 	</main>
 </body>
 

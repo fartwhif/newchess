@@ -1018,14 +1018,18 @@ export class TableActor {
         st.table.expiresAt = nowMs() + TABLE_TTL_MS;
       }
 
-      const session = await this.openSession(st, role, seat, sub, reveal, input.lastSeq);
+      const session = await this.openSession(st, role, seat, sub, reveal, input.lastSeq, row.kind === "organizer");
       // The organizer authority ARRIVES ON A CODE, and this is the only place a code
       // is ever spent, so this is where the record of which sessions carried one gets
       // made. It has to be a record and not a seat test: seat 0's resume code and the
       // organizer code admit the same role at the same seat, and `setListed` must tell
       // them apart after the fact - which it cannot do from the sessions row, because
       // that table names a role and a seat and nothing about the kind of door the
-      // bearer walked through.
+      // bearer walked through. The record names the token this entry ISSUED; the
+      // session that LIVES is a `hello` away (the client's socket opens the moment it
+      // sits down), so `openSession` carries the same authority onto that fresh token
+      // too - an authority recorded only against the enter token dies the instant the
+      // UI takes over, and the organizer's own checkbox is refused by its own table.
       if (role === "player" && row.kind === "organizer") {
         recordOrganizerToken(st, hmacLookup(session.token));
         await store.setTablePending(this.tableId, st.env);
@@ -1043,7 +1047,26 @@ export class TableActor {
     return this.enqueue("hello", async () => {
       const session = await this.sessionFor(token);
       const st = await this.load();
-      return await this.openSession(st, asRole(session.role), asSeat(session.seat), sub, null);
+      // The authority rides the TOKEN, and every hello mints a fresh one - so a
+      // session resumed on a recorded token carries its authority onto the proof it
+      // is issued now. Without this the socket handshake that follows every entry
+      // retires the recorded token and the organizer's own checkbox is refused by
+      // its own table; the chain only ever extends from a token already recorded.
+      const carried =
+        asRole(session.role) === "player" && isOrganizerSession(st.env, session.tokenHash);
+      const out = await this.openSession(
+        st,
+        asRole(session.role),
+        asSeat(session.seat),
+        sub,
+        null,
+        undefined,
+        carried,
+      );
+      if (carried) {
+        await store.setTablePending(this.tableId, st.env);
+      }
+      return out;
     });
   }
   /**
@@ -1107,6 +1130,7 @@ export class TableActor {
     sub: Subscriber | undefined,
     reveal: string | null,
     tableLastSeq?: number,
+    carriesOrganizer = false,
   ): Promise<Session> {
     // Stamp the subscriber with the identity this session turned out to have,
     // then register it, both before anything is read. The transport cannot know
@@ -1127,7 +1151,7 @@ export class TableActor {
     // and the takeover notice below must not reach it: an arriving transport is
     // the one TAKING the seat, and telling it "your seat was taken" by its own
     // arrival also deletes it out of `subs`, which is what live fan-out reads.
-    const session = await this.issueSession(st, role, seat, null, sub);
+    const session = await this.issueSession(st, role, seat, null, sub, carriesOrganizer);
     session.code = reveal;
     session.groupedCode = reveal ? groupCode(reveal) : null;
     const tableStreamId = store.tableStream(this.tableId);
@@ -1164,6 +1188,7 @@ export class TableActor {
     seat: SeatOrNone,
     revealKind: CodeKind | null,
     self?: Subscriber,
+    carriesOrganizer = false,
   ): Promise<Session> {
     const token = randomBytes(32).toString("base64url");
     const generation = seat === null ? 1 : st.seats[seat].generation;
@@ -1181,6 +1206,14 @@ export class TableActor {
       generation,
       idleExpiresAt: nowMs() + SESSION_IDLE_MS,
     });
+    // An organizer entry's authority is recorded against the token it is ISSUED
+    // with, not only the one that spent the code: the client's socket `hello`s right
+    // after sitting down and mints a fresh token, and an authority that names only
+    // the enter token dies with it. `openSession` passes the flag on every entry it
+    // issues for an organizer spend, so the token that lives is the token listed.
+    if (role === "player" && carriesOrganizer) {
+      recordOrganizerToken(st, hmacLookup(token));
+    }
     const out: Session = {
       token,
       role,

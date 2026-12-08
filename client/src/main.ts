@@ -918,9 +918,6 @@ class Page implements Client {
     initHelp(this.focus);
     wireScanner();
 
-    for (const id of ["focusBar", "btnFocLeft", "btnFocUp", "btnFocDown", "btnFocRight", "btnFocOk"]) {
-      void byId(id);
-    }
     // Any real keyboard, mouse or pad activity is "the keyboard is driving"
     // again: the pad mode is a statement about the LAST input, not a lock.
     for (const ev of ["pointerdown", "mousedown", "wheel"] as const) {
@@ -941,21 +938,7 @@ class Page implements Client {
     on("btnTypeMove", () => {
       this.movebar.open();
     });
-    for (const [id, dir] of [
-      ["btnFocLeft", -1],
-      ["btnFocUp", -1],
-      ["btnFocDown", 1],
-      ["btnFocRight", 1],
-    ] as [string, -1 | 1][]) {
-      const btn = byId(id);
-      if (btn) {
-        btn.addEventListener("click", () => this.focus.move(dir));
-      }
-    }
-    const okBtn = byId("btnFocOk");
-    if (okBtn) {
-      okBtn.addEventListener("click", () => this.focus.press());
-    }
+
     this.registerAll();
   }
 

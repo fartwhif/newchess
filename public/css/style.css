@@ -130,7 +130,6 @@ form {
   font-size: 0.85rem;
 }
 
-
 .inp {
   display: block;
   width: 100%;
@@ -1189,13 +1188,6 @@ body.watching #sidePanel {
   align-items: stretch;
 }
 
-/* The focus pad's caption: the one line that says what the arrows are for,
-   so the pad is never a row of bare glyphs. `.note` already carries the
-   page's quiet voice; this only spaces it against the pad. */
-.padCaption {
-  margin: 6px 0 2px;
-}
-
 .moveBarRow > .inp,
 #inpMove {
   flex: 1 1 auto;
@@ -1230,22 +1222,6 @@ body.watching #sidePanel {
 
 .moveHint:hover {
   background: #e9e2d6;
-}
-
-/* The focus pad: the d-pad drawn as buttons, because a board driven from a
-   couch needs the ring to be visible and a touch user needs to walk it without
-   a keyboard. */
-.focusPad {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-  margin: 4px 0 10px;
-}
-
-.focusBtn {
-  margin: 0;
-  padding: 8px 0;
-  font-size: 1rem;
 }
 
 /* The basic action row and the util row: `.btnRow` already wraps; the util row

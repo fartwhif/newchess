@@ -455,7 +455,7 @@ says why - never a silent pass.
   the nudge - the seat that was asked reads that it was asked, out of the log, in a
   tab that was shut when the nudge landed.
 - **17 interface.** The simple-interface round's two-sided gates: every new pane and
-  control (`createMore`, `scanPane`, `moveBar`, `helpPane`, `focusBar`, the door's
+  control (`createMore`, `scanPane`, `moveBar`, `helpPane`, the door's
   three verbs, the flip/type-move/history/share/util buttons, the deadline input)
   ships in the page AND in the bundle; the keyboard layer's dispatch names, the
   gamepad's `getGamepads`/`standard` and the `[data-focus]` ring are in the shipped

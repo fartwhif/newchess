@@ -44,6 +44,15 @@ class Square {
     const el = document.createElement("div");
     el.id = name;
     el.className = `sq ${isDarkSquare(name) ? "sq-dark" : "sq-light"} sprite blank`;
+    // A square is a focus target: `tabIndex = 0` and the button role so Tab
+    // reaches it and the focus ring can stand on it, and the aria-label is the
+    // square's own name (`e4`) - what a ring over a board has to read as. The
+    // attribute spellings matter for the structure check: a square is markup
+    // the client BUILDS, so its id has to be a `built` id (`.id = "x"`) and
+    // its role and label have to be readable from this file's source.
+    el.tabIndex = 0;
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", name);
     const dot = document.createElement("span");
     dot.className = "dot";
     el.appendChild(dot);
@@ -239,6 +248,12 @@ export class BoardView {
   /** The click target for a square, so `board.ts` wires each one up once. */
   elementOf(name: string): HTMLElement | null {
     return this.squares.get(name)?.el ?? null;
+  }
+
+  /** Every square element, for the focus registration (`board.ts` wires all
+   *  64 as targets once, at construction). */
+  squareElements(): HTMLElement[] {
+    return SQUARES.map((name) => this.squares.get(name)?.el).filter((el): el is HTMLElement => el !== undefined);
   }
 }
 

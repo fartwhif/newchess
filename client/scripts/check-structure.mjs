@@ -114,7 +114,7 @@ const styledIds = new Set();
  *  "new")` switches a panel MODE, so reading it as an id ask would report two phantom
  *  controls. Assertion 3 audits the method case from the other side, so nothing slips.
  *  The list is checked against the source there rather than trusted here. */
-const ASKERS = ["byId", "mustGet", "getElementById", "setText", "show", "on", "focusField"];
+const ASKERS = ["byId", "mustGet", "getElementById", "setText", "show", "on", "focusField", "visibleButton"];
 
 /** Ids the source asks the page for, mapped to the call that asked. */
 const asked = new Map();
@@ -206,11 +206,26 @@ const submitFormOf = (id) => {
 const unreached = [];
 const viaForm = [];
 const layoutOnly = [];
+const tipFamily = [];
 for (const id of markupIds) {
   if (asked.has(id) || built.has(id) || bundle.includes(`"${id}"`)) continue;
   const form = submitFormOf(id);
   if (form && (asked.has(form) || bundle.includes(`"${form}"`))) {
     viaForm.push(`${id}<${form}`);
+    continue;
+  }
+  // The `?` tip family: a tip's button AND its box are reached by one generic
+  // walk (`help.ts` wires every `button.helpTip` under the document and the CSS
+  // wrap rule opens the box), so neither id is ever named individually in the
+  // bundle. The family is proven two-sided: the shipped bundle carries the walk
+  // (`button.helpTip`), the sheet carries the hover and pin rules (assertions
+  // 4/6 read those), and every tip id on the page sits in a `.tipWrap` with a
+  // `.helpTip` child - a tip id outside that shape falls through to this
+  // assertion's failure list like any other id.
+  const wrapped = new RegExp(`class="tipWrap"[^>]*>[\\s\\S]*?id="${id}"[\\s\\S]*?</span>`).test(html)
+    || new RegExp(`id="${id}"[\\s\\S]{0,400}?class="tipBox"`).test(html);
+  if (wrapped && bundle.includes("button.helpTip")) {
+    tipFamily.push(id);
     continue;
   }
   if (styledIds.has(id) && !asked.has(id)) {
@@ -220,11 +235,12 @@ for (const id of markupIds) {
   unreached.push(id);
 }
 ok(
-  "every id in the page is named by the shipped bundle, is a form's submit button, or is layout the css owns",
+  "every id in the page is named by the shipped bundle, is a form's submit button, is layout the css owns, or is a `?` tip the generic walk reaches",
   unreached.length === 0,
   [
     `ids nothing reaches: ${unreached.join(", ") || "none"}`,
     `reached through their form: ${viaForm.join(", ") || "none"}`,
+    `reached by the tip walk: ${tipFamily.join(", ") || "none"}`,
     `layout hooks the sheet paints: ${layoutOnly.join(", ") || "none"}`,
   ].join("\n"),
 );

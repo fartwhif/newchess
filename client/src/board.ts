@@ -22,6 +22,10 @@ export class BoardController {
   private readonly view: BoardView;
   private readonly picker: PromotionPicker;
   private readonly client: Client;
+  /** The *flip* button's own state: the effective orientation is this XOR
+   *  the seat's colour, recomputed on every render, so a flip and a colour
+   *  change compose instead of fighting. */
+  private manualFlip = false;
 
   constructor(client: Client, view: BoardView, picker: PromotionPicker) {
     this.client = client;
@@ -37,6 +41,30 @@ export class BoardController {
           });
         }
       }
+    }
+  }
+
+  /** The square the ring stands on, as the paint reads it. The selection is
+   *  still `private` - a move is only ever decided by the click path - but
+   *  `BoardView` paints `sq-selected` from this, so a square the keyboard or
+   *  the d-pad selected reads as selected like a clicked one. */
+  selectedIsPublic(): string | null {
+    return this.selected;
+  }
+
+  /** The board's public click path: the focus ring and the keyboard press a
+   *  square through this, and the 64 click listeners call the same method. */
+  activateSquare(name: string): void {
+    void this.click(name);
+  }
+
+  /** The *flip* button: flips the player's own orientation, for players and
+   *  watchers alike. */
+  toggleFlip(): void {
+    this.manualFlip = !this.manualFlip;
+    const p = this.client.projection();
+    if (p) {
+      this.render(p);
     }
   }
 
@@ -60,11 +88,11 @@ export class BoardController {
   render(p: Projection): void {
     const last = p.lastMove && typeof p.lastMove === "object" ? { from: p.lastMove.from, to: p.lastMove.to } : null;
     this.view.render(boardOf(p), targetsOf(p), {
-      selected: this.selected,
+      selected: this.selectedIsPublic(),
       lastMove: last,
       checkSquare: checkedKingSquare(p),
     }, hintsShownFor(p), litOf(p));
-    this.view.setFlipped(p.myColor === "black");
+    this.view.setFlipped(this.manualFlip !== (p.myColor === "black"));
   }
 
   /** A scrub, a takeover, a refusal to move on somebody else's turn: drop it. */
@@ -86,7 +114,10 @@ export class BoardController {
       return;
     }
     if (this.picker.isOpen()) {
-      return;
+      // A click while the picker is up is a change of mind: the picker closes
+      // with no piece chosen, and the click answers the board underneath it.
+      // Without this the click is swallowed and the player presses twice.
+      this.picker.close();
     }
     const aimed = targetsOf(p).filter((t) => t.from === this.selected && t.to === name);
     if (this.selected !== null && aimed.length === 0) {
@@ -128,7 +159,8 @@ export class BoardController {
       return;
     }
 
-    if (p.myRole !== "player" || p.mySeat === null) {
+    const watching = p.myRole !== "player" || p.mySeat === null;
+    if (watching) {
       // A watcher is shown the side-to-move's dots on purpose, but may not move;
       // the honest answer is that it is watching, not a fake server refusal.
       this.render(p);
@@ -138,6 +170,66 @@ export class BoardController {
 
     this.render(p);
     await this.send(from, name, null);
+  }
+
+  /**
+   * The typed-move path: resolve `san` against the server's own target list
+   * exactly the way `click()` resolves a second click - same list, same
+   * promotion rule (a from+to with several targets IS a promotion, and the
+   * letter the typed form carries names the piece), same watcher refusal. No
+   * second chess brain: the list is the server's.
+   */
+  async playTyped(san: string): Promise<boolean> {
+    const p = this.client.projection();
+    if (!p) {
+      return false;
+    }
+    if (this.client.scrubbing()) {
+      this.client.note("this is a replay - press Live to play on the real board", "info");
+      return false;
+    }
+    const needle = san.trim().toLowerCase();
+    if (needle === "") {
+      return false;
+    }
+    const targets = targetsOf(p).filter((t) => t.san.toLowerCase() === needle);
+    if (targets.length === 0) {
+      return false;
+    }
+    const target = targets[0];
+    const from = target.from;
+    const to = target.to;
+    if (p.myRole !== "player" || p.mySeat === null) {
+      this.render(p);
+      this.client.note("you are watching: only the two seated players can move pieces", "info");
+      return false;
+    }
+    // A promotion: the typed letter names the piece when it is there; when it
+    // is not, the picker answers before the command goes, exactly as a click
+    // onto a promotion square does.
+    if (target.promotes) {
+      const letter = needle.length > 4 ? needle.charAt(4) : "";
+      const promoteTo = (["q", "r", "b", "n"] as const).includes(letter as "q" | "r" | "b" | "n")
+        ? letter
+        : null;
+      if (promoteTo !== null) {
+        this.render(p);
+        await this.send(from, to, promoteTo);
+        return true;
+      }
+      this.render(p);
+      this.picker.open(p.turn ?? p.myColor ?? "white", (to2) => {
+        if (to2 === null) {
+          this.client.note("promotion cancelled", "info");
+        } else {
+          void this.send(from, to, to2);
+        }
+      });
+      return true;
+    }
+    this.render(p);
+    await this.send(from, to, null);
+    return true;
   }
 
   private async send(from: string, to: string, promoteTo: string | null): Promise<void> {

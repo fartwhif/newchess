@@ -37,6 +37,16 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
 - The seat that is away can be **nudged**: one command, one `presence.nudged` row,
   and the row is the whole feature - it is why a seat that comes back in an hour
   still reads that it was asked, in a tab that was shut when the nudge landed.
+- **The simple interface.** The advanced features stay, but the doors prioritise the
+  common use with all defaults: three big verbs on the door (play a friend, join by
+  code, watch live), a `more options` disclosure on the new-table card, an in-game
+  action row with the advanced buttons behind a `⋯ more` disclosure, and a `?` hint
+  on every non-basic concept. Every raw input has a tool that creates it - paste and
+  QR scan on the code box, a typed-move bar whose suggestions come from the server's
+  own legal-target list - and the whole page is drivable from a keyboard (focus ring,
+  arrows, Enter, Esc, letter shortcuts) or a gamepad (standard mapping: A presses, B
+  backs out, X flips, Y types a move, d-pad walks the ring), both over ONE dispatch
+  table (`client/src/keys.ts`).
 - **`?format=pgn`** renders one finished game's rows as a text file a stranger can
   open. It is a rendering of the log, never a second source of truth, and the file
   says so (#16).
@@ -444,6 +454,14 @@ says why - never a silent pass.
   nudged and how long a new one waits, and re-entering on the resume code replays
   the nudge - the seat that was asked reads that it was asked, out of the log, in a
   tab that was shut when the nudge landed.
+- **17 interface.** The simple-interface round's two-sided gates: every new pane and
+  control (`createMore`, `scanPane`, `moveBar`, `helpPane`, `focusBar`, the door's
+  three verbs, the flip/type-move/history/share/util buttons, the deadline input)
+  ships in the page AND in the bundle; the keyboard layer's dispatch names, the
+  gamepad's `getGamepads`/`standard` and the `[data-focus]` ring are in the shipped
+  bytes; and the container itself is asked - `GET /` 200, the served page names
+  exactly the shipped bundle, and the image's own `/app/public` copy carries the
+  gamepad code.
 
 ## Rebuilding the client bundle
 

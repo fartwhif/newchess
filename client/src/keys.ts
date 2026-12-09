@@ -55,15 +55,16 @@ export function dispatchKey(name: string): void {
   }
   switch (name) {
     case "focus-left":
-      d.focus.move(-1);
+      d.focus.moveDir("left");
       return;
     case "focus-right":
-      d.focus.move(1);
+      d.focus.moveDir("right");
       return;
     case "focus-up":
+      d.focus.moveDir("up");
+      return;
     case "focus-down":
-      // The page walks its focus in DOM order, so up/down are the same walk.
-      d.focus.move(name === "focus-down" ? 1 : -1);
+      d.focus.moveDir("down");
       return;
     case "press": {
       const cur = d.focus.current();

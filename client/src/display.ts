@@ -257,6 +257,68 @@ export class BoardView {
   }
 }
 
+/**
+ * The board's visual geometry, for the focus cursor's directional walk.
+ *
+ * The board is eight `.sq-row` (visual rows, top to bottom) of eight `.sq`
+ * (visual columns, left to right), and there is no CSS `order` anywhere on the
+ * board, so DOCUMENT order IS visual order: a square's place in document order
+ * within `#board` is `row * 8 + col`. A flip re-lays the same 64 elements into
+ * a different document order (`orderFor`), which is exactly what makes "up"
+ * mean the right thing on both orientations - the walk reads the live DOM, not
+ * a cached rank/file, so it follows the board the player is looking at.
+ *
+ * These two helpers answer "where is this square on the grid" and "what square
+ * is one step away in this direction", wrapping at the edge to the opposite
+ * edge of the SAME plane: up/down keep the column, left/right keep the row.
+ * `boardSquareOf` returns null for any element that is not one of the 64, so
+ * the caller can fall back to the linear walk for the rest of the page.
+ */
+export function boardSquareOf(el: HTMLElement): { row: number; col: number } | null {
+  const board = document.getElementById("board");
+  if (board === null || !board.contains(el) || !el.classList.contains("sq")) {
+    return null;
+  }
+  const squares = board.querySelectorAll<HTMLElement>(".sq");
+  for (let i = 0; i < squares.length; i++) {
+    if (squares[i] === el) {
+      return { row: Math.floor(i / 8), col: i % 8 };
+    }
+  }
+  return null;
+}
+
+/**
+ * The element one visual step from `from` in `dir`, wrapping at the edge to the
+ * opposite edge of the same plane. `dir` is the visual direction on screen:
+ * "up" is row - 1 (toward the top of the board as painted), "down" row + 1,
+ * "left" col - 1, "right" col + 1. Returns null when `from` is not a board
+ * square, so the caller knows to fall back.
+ */
+export function boardNeighbour(from: HTMLElement, dir: "up" | "down" | "left" | "right"): HTMLElement | null {
+  const pos = boardSquareOf(from);
+  if (pos === null) {
+    return null;
+  }
+  let row = pos.row;
+  let col = pos.col;
+  if (dir === "up") {
+    row = (row + 7) % 8;
+  } else if (dir === "down") {
+    row = (row + 1) % 8;
+  } else if (dir === "left") {
+    col = (col + 7) % 8;
+  } else {
+    col = (col + 1) % 8;
+  }
+  const board = document.getElementById("board");
+  if (board === null) {
+    return null;
+  }
+  const squares = board.querySelectorAll<HTMLElement>(".sq");
+  return squares[row * 8 + col] ?? null;
+}
+
 /** A missing element is a broken page, not a condition to code around. */
 function mustGet(id: string): HTMLElement {
   const el = document.getElementById(id);

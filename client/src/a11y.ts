@@ -22,7 +22,7 @@
 // Imports: `display.ts` only (`byId`). Everything else in the tree reaches the
 // cursor through it, never through each other.
 
-import { byId } from "./display.js";
+import { byId, boardSquareOf, boardNeighbour } from "./display.js";
 
 // ------------------------------------------------------------ action vocabulary
 
@@ -173,6 +173,53 @@ export class FocusCursor {
     this.paint(next);
     next.el.focus({ preventScroll: true });
     next.el.scrollIntoView({ block: "nearest" });
+  }
+
+  /**
+   * One VISUAL step on the board: `dir` is up/down/left/right as the board is
+   * painted, not a position in the focus list. When the ring stands on a board
+   * square this walks the grid - up is row - 1, down row + 1, left col - 1,
+   * right col + 1 - and wraps at the edge to the opposite edge of the SAME
+   * plane (up/down keep the column, left/right keep the row), so a direction
+   * that would leave the board lands on the far side of it instead of stopping
+   * or jumping to another plane. When the ring is anywhere else on the page
+   * (a form control, a button) there is no grid to walk, so this falls back to
+   * the linear `move` and the direction reads as "next/previous target".
+   *
+   * The grid is read from the live DOM (`boardNeighbour`), so a flip - which
+   * re-lays the same 64 squares into a different document order - is honoured
+   * for free: "up" always means toward the top of the board the player sees.
+   */
+  moveDir(dir: "up" | "down" | "left" | "right"): void {
+    if (this.cur === null) {
+      // Nothing to step FROM: take the first square so a direction press from
+      // a cold start lands on the board rather than doing nothing.
+      const first = this.visible().find((t) => boardSquareOf(t.el) !== null);
+      if (first === undefined) {
+        this.move(dir === "down" || dir === "right" ? 1 : -1);
+        return;
+      }
+      this.paint(first);
+      first.el.focus({ preventScroll: true });
+      first.el.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const neighbour = boardNeighbour(this.cur.el, dir);
+    if (neighbour === null) {
+      // Not on the board: the linear walk is the honest answer off the grid.
+      this.move(dir === "down" || dir === "right" ? 1 : -1);
+      return;
+    }
+    const target = this.targets.find((t) => t.el === neighbour);
+    if (target === undefined) {
+      // The neighbour exists but is not a registered target (should not happen
+      // for a board square); fall back rather than paint an unregistered node.
+      this.move(dir === "down" || dir === "right" ? 1 : -1);
+      return;
+    }
+    this.paint(target);
+    target.el.focus({ preventScroll: true });
+    target.el.scrollIntoView({ block: "nearest" });
   }
 
   press(): void {

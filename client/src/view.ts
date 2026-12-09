@@ -32,9 +32,9 @@ export const WATCH_DELAYS: DelayChoice[] = [
 ];
 
 /** The buttons every table screen offers, whatever else is true of it. The
- *  auto button is NOT among them: `paintShell` owns its visibility (it runs
- *  after `paintTools` on every render), so the basic row's one condition lives
- *  in exactly one place. */
+ *  auto button is NOT among them and NOT in this row any more: it lives inside
+ *  the auto player's own card (`#autoRow`), and `paintShell` toggles that whole
+ *  card - settings and button together - on every render. */
 const ALWAYS = ["btnHelp", "btnAbout", "btnFullscreen"];
 
 const SERIES_LABELS: Record<string, string> = {
@@ -409,7 +409,6 @@ export class SidePanel {
     show("btnEndSeries", seated && playing && !finished);
     show("btnRematch", seated && finished);
     show("btnLeave", seated && !finished);
-    show("btnAuto", seated === false || !playing);
     // The pace offers exist while a game is in play AND the table has a pace to change: a
     // table with no bank and no deadline has nothing for `extend` to add to, and the server
     // says so (`that table has no clock to extend`). The minutes box appears with the

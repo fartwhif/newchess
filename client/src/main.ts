@@ -212,6 +212,10 @@ class Page implements Client {
   constructor() {
     this.board = new BoardView("board", "boardLabels");
     this.focus = new FocusCursor();
+    // The board leaves its last move on the cursor as the cold-start resume
+    // point: a direction press from a cold cursor walks on from the square
+    // just played instead of the top-left corner.
+    this.board.setFocus(this.focus);
     this.picker = new PromotionPicker("promotionPicker", "pickSquares", this.focus);
     this.panel = new SidePanel(this);
     this.share = new SharePanel(this);
@@ -405,8 +409,12 @@ class Page implements Client {
     const openSeat = freeSeatOf(p);
     const running = this.bot !== null;
     const canAuto = openSeat !== null && t.seriesResult === null && watchCode !== null;
+    // The whole card - name, seed, style, note and the button that runs it -
+    // shows and hides as ONE unit: the button lives inside `autoRow` now, so it
+    // can never be visible while its settings are hidden. It shows while a bot
+    // is running (to stop it), while an open seat could take one, or while the
+    // seat is merely open (the settings are still worth reading).
     show("autoRow", running || canAuto || openSeat !== null);
-    show("btnAuto", running || canAuto);
     const btn = byId("btnAuto");
     if (btn) {
       // The button carries a glyph span plus a text node; only the node is
@@ -786,6 +794,11 @@ class Page implements Client {
    * open another socket". It is the same session, with newer proof.
    */
   private adoptSession(session: SessionPayload, heldCode: string | null, fromOwnSocket = false): void {
+    // A new session is a new board: the resume point must not carry over from
+    // the game this tab left. `render()` below re-remembers the new board's
+    // own last move, so a fresh table with no moves yet starts cold (the
+    // top-left corner), exactly as it did before.
+    this.focus.forgetSquare();
     const watch = codesOf(session.projection).find((c) => c.kind === "watch")?.code ?? null;
     const seat = session.seat;
     const mine = session.role === "player" && seat !== null

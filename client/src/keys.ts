@@ -19,7 +19,7 @@
 //      closes the move bar;
 //   5. the letter shortcuts fire only outside a text input.
 
-import { FocusCursor, setMode, toggleMoreActions } from "./a11y.js";
+import { FocusCursor, setMode } from "./a11y.js";
 import { byId } from "./display.js";
 import { toggleHelp } from "./help.js";
 import type { MoveBar } from "./movebar.js";
@@ -148,9 +148,6 @@ export function dispatchKey(name: string): void {
       }
       return;
     }
-    case "more":
-      toggleMoreActions();
-      return;
     default:
       return;
   }

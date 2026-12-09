@@ -40,7 +40,7 @@ an append-only event log. A one-off game is a series of length 1, so "game" and
 - **The simple interface.** The advanced features stay, but the doors prioritise the
   common use with all defaults: three big verbs on the door (play a friend, join by
   code, watch live), a `more options` disclosure on the new-table card, an in-game
-  action row with the advanced buttons behind a `⋯ more` disclosure, and a `?` hint
+  action row that shows the advanced buttons always (no disclosure to open), and a `?` hint
   on every non-basic concept. Every raw input has a tool that creates it - paste and
   QR scan on the code box, a typed-move bar whose suggestions come from the server's
   own legal-target list - and the whole page is drivable from a keyboard (focus ring,

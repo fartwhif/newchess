@@ -1233,22 +1233,17 @@ body.watching #sidePanel {
   gap: 4px;
 }
 
-/* The disclosures: native `<details>`, styled so the summary reads as a verb
+/* The disclosure: a native `<details>`, styled so the summary reads as a verb
    and the contents as one block. The summary is gamepad- and keyboard-
    focusable natively, which is why the more-options card is a `<details>` and
-   not a JS toggle. */
-#createMore,
-#moreActions {
+   not a JS toggle. (The in-game `moreActions` disclosure was removed: its
+   buttons are always in view now, so only the door's `createMore` remains.) */
+#createMore {
   grid-column: 1 / -1;
   margin: 4px 0 12px;
 }
 
-#moreActions {
-  margin: 0 0 10px;
-}
-
-#createMore > summary,
-#moreActions > summary {
+#createMore > summary {
   cursor: pointer;
   padding: 6px 2px;
   font-size: 0.85rem;
@@ -1257,8 +1252,7 @@ body.watching #sidePanel {
   color: #5b5347;
 }
 
-#createMore > summary:hover,
-#moreActions > summary:hover {
+#createMore > summary:hover {
   color: var(--ink);
 }
 
@@ -1275,14 +1269,22 @@ body.watching #sidePanel {
    touched square, and a ring that looked like the selection's told the player
    the piece was still picked up when it was not. One look per meaning.
 
-   The ring is three bands - dark, bright, dark - so it reads on a light
-   square, a dark square and over a piece alike: a single colour was the one
-   that vanished into the board. The bright band is gold and the outer band is
-   white, the two hues no mark on this board uses (green is the selection and
-   the targets, yellow the last move, red the check, brown the squares), so the
-   ring can never be mistaken for one of them at a glance. */
+   A SQUARE's ring is three bands - dark, bright, dark - so it reads on a
+   light square, a dark square and over a piece alike: a single colour was
+   the one that vanished into the board. The bright band is gold and the
+   outer band is white, the two hues no mark on this board uses (green is
+   the selection and the targets, yellow the last move, red the check, brown
+   the squares), so the ring can never be mistaken for one of them at a
+   glance.
 
-/* The page paints its own focus ring - the `data-focus` bands above, and the
+   EVERYWHERE ELSE - the door's controls, the side panel, the move bar - the
+   ring is ONE band instead of three: a focused control on the cream page
+   does not need to fight the board for attention, and a single outline is
+   the simpler look the page asked for. The band is the old ring's own dark
+   brown, the colour its outermost band already was, so it reads on the
+   cream page the way the three bands did - just once. */
+
+/* The page paints its own focus ring - the `data-focus` rules below, and the
    board's `.sq[data-focus]` for a square - so the browser's OWN focus outline
    is a SECOND ring on the same control: one element, two outlines. The fix is
    to suppress the native ring and keep the page's: every form control the focus
@@ -1290,7 +1292,15 @@ body.watching #sidePanel {
    a[href], [tabindex]) gets `outline: none` on focus, so the only ring it
    paints is the page's `data-focus` ring - one outline per focused element,
    the look and feel intact. The board's `.sq[data-focus]` ring is the page's,
-   not the UA's, and is untouched. */
+   not the UA's, and is untouched.
+
+   The suppression's selectors OUTRANK the bare `[data-focus]` attribute rule
+   (`input:focus` is 0,1,1 and `[tabindex]:focus` is 0,2.0, against 0,1,0),
+   so a control's ring used to ride the `[data-focus]` box-shadow bands
+   instead of its outline. The one-band ring below repeats itself under
+   `:focus` at equal-or-higher specificity and sits later in the file: a
+   focused control shows the page's single band - never the native one, and
+   never nothing. */
 input:focus,
 select:focus,
 textarea:focus,
@@ -1300,16 +1310,16 @@ a[href]:focus,
   outline: none;
 }
 
-[data-focus] {
-  outline: 4px solid #3a2a00;
+[data-focus],
+[data-focus]:focus {
+  outline: 3px solid #3a2a00;
   outline-offset: 2px;
-  box-shadow: 0 0 0 6px #ffd54a, 0 0 0 9px #ffffff, 0 0 0 12px rgba(58, 42, 0, 0.6);
 }
 
-body[data-input="pad"] [data-focus] {
-  outline-width: 5px;
+body[data-input="pad"] [data-focus],
+body[data-input="pad"] [data-focus]:focus {
+  outline-width: 4px;
   outline-offset: 3px;
-  box-shadow: 0 0 0 8px #ffd54a, 0 0 0 12px #ffffff, 0 0 0 16px rgba(58, 42, 0, 0.6);
 }
 
 /* A square's ring must COMPOSE with the square's own marks, not replace them.

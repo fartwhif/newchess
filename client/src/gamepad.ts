@@ -11,8 +11,8 @@
 // No vibration: nice-to-have, not load-bearing, and a rumble motor is the one
 // feature a pad's absence would hide.
 
-import { FocusCursor, setMode, toggleMoreActions } from "./a11y.js";
-import { appPaneUp, dispatchKey } from "./keys.js";
+import { FocusCursor, setMode } from "./a11y.js";
+import { dispatchKey } from "./keys.js";
 import { toggleHelp } from "./help.js";
 import { byId } from "./display.js";
 
@@ -110,11 +110,10 @@ function poll(): void {
   }
   if (edge(BTN_START)) {
     any = true;
-    if (appPaneUp()) {
-      toggleMoreActions();
-    } else {
-      toggleHelp(document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    }
+    // START opens help everywhere: the `more` disclosure it used to open in a
+    // game is gone (the advanced buttons are always in view), so there is no
+    // second meaning left for it in a game.
+    toggleHelp(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   }
   if (edge(BTN_SELECT)) {
     press("help");

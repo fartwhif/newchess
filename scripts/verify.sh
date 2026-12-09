@@ -2802,7 +2802,7 @@ ok "the per-move deadline input ships in the page and in the bundle that reads i
 grep -qF 'ArrowLeft' "public/$BUNDLE" || bad "the shipped bundle carries no ArrowLeft: the focus ring has no keyboard"
 grep -qF 'keydown' "public/$BUNDLE" || bad "the shipped bundle carries no keydown listener"
 grep -qF 'move-bar' "public/$BUNDLE" || bad "the shipped bundle carries no move-bar dispatch name: the typed-move bar has no shortcut"
-grep -qE '^\[data-focus\] \{$' public/css/style.css || bad "style.css has no [data-focus] rule: the focus ring paints nothing"
+grep -qE '^\[data-focus\],$' public/css/style.css || bad "style.css has no [data-focus] rule: the focus ring paints nothing"
 grep -qF 'body[data-input="pad"]' public/css/style.css || bad "style.css has no pad-mode focus rule"
 ok "the keyboard layer and the focus ring ship in the bundle and the css that paints them"
 
@@ -2811,13 +2811,14 @@ grep -qF 'getGamepads' "public/$BUNDLE" || bad "the shipped bundle never calls g
 grep -qF 'standard' "public/$BUNDLE" || bad "the shipped bundle never names the standard mapping: the gamepad layer guesses at pads"
 ok "the gamepad layer ships in the bundle"
 
-# 5. The action menu: the disclosure and the moved buttons.
-grep -qF 'id="moreActions"' public/index.html || bad "the page has no #moreActions disclosure"
-grep -qF 'moreActions' "public/$BUNDLE" || bad "the shipped bundle never names moreActions"
+# 5. The action menu: the flat rows and the moved buttons (the `more` disclosure
+#    is gone - the advanced buttons are always in view, so there is nothing to
+#    toggle and no `moreActions` id left to assert).
 for tok in btnResign btnDraw btnTakeback btnReady btnExtend btnShorten btnEndSeries btnRematch btnClaimWin btnNudge btnLeave listRow inpListTable listStatus; do
   grep -qF "id=\"$tok\"" public/index.html || bad "the page has no #$tok: an action moved out of the flat row and lost"
 done
-ok "the basic row, the more disclosure and the moved LISTED row all ship"
+grep -qF 'id="moreActions"' public/index.html && bad "the page still has the #moreActions disclosure: the advanced buttons are meant to be always in view"
+ok "the basic row, the advanced row and the moved LISTED row all ship"
 
 # 6. The tip family: every `?` button and box is markup, the bundle carries the generic
 #    walk, and the sheet keeps the hover and pin rules §1 pins (asserted here too, because

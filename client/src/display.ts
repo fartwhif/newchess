@@ -13,6 +13,8 @@
 // square carries exactly one piece class, so `paint` writes `className` once
 // instead of removing six classes and hoping it caught them all.
 
+import { type FocusCursor } from "./a11y.js";
+
 /** Square names in file-major order (`a1..a8, b1..h8`): the server's order. */
 export const SQUARES: string[] = [];
 for (let file = 0; file < 8; file++) {
@@ -121,6 +123,11 @@ export class BoardView {
   private readonly rows: HTMLElement[] = [];
   private readonly squares = new Map<string, Square>();
   private flipped = false;
+  /** The focus cursor, so every painted board can leave its own last move as
+   *  the cursor's resume point: a direction press from a cold cursor walks on
+   *  from the square just played - whoever played it - instead of the top-left
+   *  corner. Set once at construction; `null` only if the page has no cursor. */
+  private focus: FocusCursor | null = null;
 
   constructor(boardId: string, labelsId: string) {
     this.board = mustGet(boardId);
@@ -141,6 +148,12 @@ export class BoardView {
       this.squares.set(name, new Square(name));
     }
     this.layout();
+  }
+
+  /** The focus cursor this board leaves its last move on, for the cursor's
+   *  cold-start resume. Called once at wiring; `null` keeps the board inert. */
+  setFocus(focus: FocusCursor | null): void {
+    this.focus = focus;
   }
 
   /**
@@ -242,6 +255,17 @@ export class BoardView {
       // Last, because `paint` rewrites the whole class list: the dim is a claim about
       // the SQUARE, not about what stands on it, so it has to survive a piece changing.
       sq.mark("sq-unlit", lit !== null && !lit.has(name));
+    }
+    // The board's own last move is the focus cursor's resume point: a direction
+    // press from a cold cursor (the ring was cleared by the move's cleanup, or
+    // this seat just joined) walks on from the square just played - whoever
+    // played it - instead of the top-left corner. No ring is painted here; the
+    // square is only remembered.
+    if (marks.lastMove !== null && this.focus !== null) {
+      const el = this.elementOf(marks.lastMove.to);
+      if (el !== null) {
+        this.focus.rememberSquare(el);
+      }
     }
   }
 

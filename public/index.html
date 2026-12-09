@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.7fdfa362.js"></script>
+	<script defer src="/main.03c94e8e.js"></script>
 </head>
 
 <body>
@@ -456,6 +456,13 @@
 						</select>
 					</label>
 					<p id="botNote"></p>
+					<!-- The button that runs the card: the auto player's verb belongs WITH its
+					     settings, not in the basic action row across the page. `paintShell`
+					     toggles this card as a whole, so the button can never be visible while
+					     its name/seed/style boxes are hidden. -->
+					<button class="btn primary" id="btnAuto" type="button" title="let the built-in opponent take the empty seat">
+						<span class="toolIcon" aria-hidden="true">🤖</span>auto player
+					</button>
 				</div>
 			</div>
 
@@ -494,38 +501,32 @@
 					<button class="btn small" id="btnTakeback" type="button" title="offer to take the last moves back">take back</button>
 					<button class="btn small" id="btnNudge" type="button" title="ask the seat that stepped away to come back">nudge</button>
 					<button class="btn small" id="btnLeave" type="button" title="leave the table (L)">leave</button>
-					<button class="btn small" id="btnAuto" type="button" title="let the built-in opponent take the empty seat">
-						<span class="toolIcon" aria-hidden="true">🤖</span>auto player
-					</button>
 				</div>
-				<!-- The advanced actions, behind a disclosure: the same ids `paintTools`
-				     toggles under the same conditions, moved rather than rebuilt. The
-				     LISTED row rides here out of the share panel - `share.ts` reads it
-				     by id, so a markup move between panels needs no JS change. -->
-				<details id="moreActions">
-					<summary>⋯ more</summary>
-					<div class="moreItems">
-						<div class="btnRow">
-							<button class="btn small" id="btnExtend" type="button" title="offer both seats more time this game">extend</button>
-							<button class="btn small" id="btnShorten" type="button" title="offer both seats less time this game">shorten</button>
-							<button class="btn small" id="btnEndSeries" type="button" title="stop the series here">end the series</button>
-							<button class="btn small" id="btnRematch" type="button" title="play the series again">rematch</button>
-							<button class="btn small" id="btnClaimWin" type="button" title="the other seat has been gone long enough - take the win">claim the win</button>
+				<!-- The advanced actions, always in view: the same ids `paintTools`
+				     toggles under the same conditions, no disclosure in between - a
+				     button that is hidden by its own condition does not need a second
+				     toggle hiding the whole row. The LISTED row rides here out of the
+				     share panel - `share.ts` reads it by id, so a markup move between
+				     panels needs no JS change. -->
+				<div class="btnRow">
+					<button class="btn small" id="btnExtend" type="button" title="offer both seats more time this game">extend</button>
+					<button class="btn small" id="btnShorten" type="button" title="offer both seats less time this game">shorten</button>
+					<button class="btn small" id="btnEndSeries" type="button" title="stop the series here">end the series</button>
+					<button class="btn small" id="btnRematch" type="button" title="play the series again">rematch</button>
+					<button class="btn small" id="btnClaimWin" type="button" title="the other seat has been gone long enough - take the win">claim the win</button>
+				</div>
+				<label class="field fieldCheck hidden" for="inpListTable" id="listRow">
+					<input id="inpListTable" type="checkbox"> list this table
+					<span class="tipWrap">
+						<button class="helpTip" id="tipListed" type="button" aria-describedby="tipListedBox" aria-expanded="false">?</button>
+						<div class="tipBox" id="tipListedBox" role="note">
+							<p>A <strong>listed</strong> table shows up in the live-now
+							list and /tables - anybody can find and watch it without a
+							code.</p>
 						</div>
-						<label class="field fieldCheck hidden" for="inpListTable" id="listRow">
-							<input id="inpListTable" type="checkbox"> list this table
-							<span class="tipWrap">
-								<button class="helpTip" id="tipListed" type="button" aria-describedby="tipListedBox" aria-expanded="false">?</button>
-								<div class="tipBox" id="tipListedBox" role="note">
-									<p>A <strong>listed</strong> table shows up in the live-now
-									list and /tables - anybody can find and watch it without a
-									code.</p>
-								</div>
-							</span>
-						</label>
-						<p id="listStatus" class="hidden"></p>
-					</div>
-				</details>
+					</span>
+				</label>
+				<p id="listStatus" class="hidden"></p>
 				<!-- The util row: the page's own affordances, always there. -->
 				<div class="btnRow utilRow">
 					<button class="btn small" id="btnHelp" type="button" title="controls &amp; help" aria-label="controls and help">? help</button>

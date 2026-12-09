@@ -115,6 +115,13 @@ export class FocusCursor {
   private cur: FocusTarget | null = null;
   private readonly overlays: Overlay[] = [];
   private readonly listeners: (() => void)[] = [];
+  /** The last board square the ring stood on, kept after the ring leaves the
+   *  board: a move's cleanup takes the ring OFF the square just played (it
+   *  would read as "still picked up"), but that square is exactly where the
+   *  player's attention is, so the next direction press from a cold cursor
+   *  resumes HERE instead of the top-left corner. `null` before the first
+   *  board visit, and reset whenever a new board is dealt. */
+  private lastSquare: FocusTarget | null = null;
 
   register(t: FocusTarget): void {
     // One target per ELEMENT: a re-registration replaces what is there (a
@@ -192,16 +199,19 @@ export class FocusCursor {
    */
   moveDir(dir: "up" | "down" | "left" | "right"): void {
     if (this.cur === null) {
-      // Nothing to step FROM: take the first square so a direction press from
-      // a cold start lands on the board rather than doing nothing.
-      const first = this.visible().find((t) => boardSquareOf(t.el) !== null);
-      if (first === undefined) {
+      // Nothing to step FROM: resume where the ring last stood on the board -
+      // the square the player just played from/to - instead of the top-left
+      // corner. `lastSquare` survives the move's own ring cleanup, so a cold
+      // cursor after a move walks on from the play, not from a1.
+      const resume =
+        this.lastSquare !== null && this.isUsable(this.lastSquare)
+          ? this.lastSquare
+          : this.visible().find((t) => boardSquareOf(t.el) !== null);
+      if (resume === undefined) {
         this.move(dir === "down" || dir === "right" ? 1 : -1);
         return;
       }
-      this.paint(first);
-      first.el.focus({ preventScroll: true });
-      first.el.scrollIntoView({ block: "nearest" });
+      this.land(resume, dir);
       return;
     }
     const neighbour = boardNeighbour(this.cur.el, dir);
@@ -217,9 +227,36 @@ export class FocusCursor {
       this.move(dir === "down" || dir === "right" ? 1 : -1);
       return;
     }
+    // One step: the neighbour IS the destination. (The cold path above lands on
+    // the resume square and steps ONCE from there via `land`; this path has
+    // already computed the one step, so it paints it directly.)
     this.paint(target);
     target.el.focus({ preventScroll: true });
     target.el.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Land on `t` (the resume square) and walk ONE visual step in `dir` from
+   *  there, wrapping at the edge of the board. */
+  private land(t: FocusTarget, dir: "up" | "down" | "left" | "right"): void {
+    const neighbour = boardNeighbour(t.el, dir);
+    const step =
+      neighbour !== null ? this.targets.find((x) => x.el === neighbour) : undefined;
+    const dest = step ?? t;
+    this.paint(dest);
+    dest.el.focus({ preventScroll: true });
+    dest.el.scrollIntoView({ block: "nearest" });
+  }
+
+  /** A remembered target is still on the page, still registered and visible. */
+  private isUsable(t: FocusTarget): boolean {
+    if (!this.targets.includes(t)) {
+      return false;
+    }
+    if (t.isHidden !== undefined && t.isHidden()) {
+      return false;
+    }
+    const wrap = t.el.closest(".moreItems");
+    return wrap === null || !wrap.classList.contains("hidden");
   }
 
   press(): void {
@@ -281,7 +318,11 @@ export class FocusCursor {
     }
   }
 
-  /** The ring itself: `data-focus` on the element, kept in DOM order. */
+  /** The ring itself: `data-focus` on the element, kept in DOM order. A board
+   *  square the ring lands on is also REMEMBERED (`lastSquare`), even when the
+   *  ring is later cleared - a move's cleanup takes the ring off the square
+   *  just played, but the memory keeps that square as the resume point for the
+   *  next cold direction press. */
   private paint(next: FocusTarget | null): void {
     if (this.cur !== null) {
       this.cur.el.removeAttribute("data-focus");
@@ -289,6 +330,9 @@ export class FocusCursor {
     this.cur = next;
     if (next !== null) {
       next.el.setAttribute("data-focus", "");
+      if (boardSquareOf(next.el) !== null) {
+        this.lastSquare = next;
+      }
     }
   }
 
@@ -300,6 +344,27 @@ export class FocusCursor {
     if (t !== undefined) {
       this.paint(t);
     }
+  }
+
+  /** Remember a board square as the resume point for the next cold direction
+   *  press, WITHOUT painting a ring on it: the move's cleanup has just taken
+   *  the ring off the square the player played to, and the ring must not come
+   *  back (a ring on the played square reads as "still picked up"), but the
+   *  square is exactly where the player's attention is - so a direction press
+   *  from a cold cursor resumes the walk there instead of the top-left corner.
+   *  The element must be a registered, visible target; anything else is
+   *  ignored rather than remembered as a stale node. */
+  rememberSquare(el: HTMLElement): void {
+    const t = this.targets.find((x) => x.el === el && (x.isHidden === undefined || !x.isHidden()));
+    if (t !== undefined) {
+      this.lastSquare = t;
+    }
+  }
+
+  /** Forget the resume point: a new board is dealt, so the old play squares
+   *  belong to a game this page is no longer showing. */
+  forgetSquare(): void {
+    this.lastSquare = null;
   }
 
   /** One `focusin` listener for the whole page; `wireKeys` calls this. */
@@ -376,12 +441,4 @@ export function registerPickerButtons(
     out.push(t);
   }
   return out;
-}
-
-/** The opener of the ⋯ disclosure, as the gamepad's START button presses it. */
-export function toggleMoreActions(): void {
-  const d = byId("moreActions");
-  if (d instanceof HTMLDetailsElement) {
-    d.open = !d.open;
-  }
 }

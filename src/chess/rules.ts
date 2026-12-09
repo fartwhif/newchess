@@ -1,4 +1,4 @@
-import { DEFAULT_BOARD, SQUARES } from "../constants";
+import { DEFAULT_BOARD, SQUARES } from "../constants.js";
 
 /**
  * The chess rules: the only place a board position is produced from another one.

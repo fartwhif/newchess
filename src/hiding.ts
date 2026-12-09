@@ -41,8 +41,8 @@
  * has already seen a thing a cache must not freeze, which is why `gameIsFinal` exists.
  */
 
-import { getModule, hiddenFieldsFor } from "./games";
-import { gameEndedAt, hasEndedGame, loadTable, readEvents, tableStream } from "./store";
+import { getModule, hiddenFieldsFor } from "./games/index.js";
+import { gameEndedAt, hasEndedGame, loadTable, readEvents, tableStream } from "./store.js";
 
 /** The one payload key the PLATFORM writes that names a whole position:
  *  `table.created.start` is the FEN the table's games open from. */

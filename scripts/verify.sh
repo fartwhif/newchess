@@ -817,16 +817,18 @@ ok "all nine M1 tables present with the feature columns and the listed index, an
 # mechanism, so the answer is normally yes by construction - which is exactly why it is worth
 # measuring: a hand-written file under `prisma/migrations/` (the record of a change, not the thing
 # that applies it), or a column added on one side only by any future commit, lands here instead of
-# landing on a request. The diff runs offline against a copy (`--from-url` needs no migration
+# landing on a request. The diff runs offline against a copy (the config datasource needs no
 # table and touches nothing live), and its verdict is not vacuous: measured rc 0 here, and rc 2
 # with the whole RedefineTables plan printed against a schema copy with `clockPMs` deleted.
 docker exec newchess sh -c '
   cp /data/game.db /tmp/shapediff.db
   [ -f /data/game.db-wal ] && cp /data/game.db-wal /tmp/shapediff.db-wal
   [ -f /data/game.db-shm ] && cp /data/game.db-shm /tmp/shapediff.db-shm
-  ./node_modules/.bin/prisma migrate diff \
-      --from-url "file:/tmp/shapediff.db" \
-      --to-schema-datamodel prisma/schema.prisma \
+  # Prisma 7 removed --from-url: the diff reads the datasource from the Prisma
+  # config file, so point DATABASE_URL at the copy for this one command.
+  DATABASE_URL="file:/tmp/shapediff.db" ./node_modules/.bin/prisma migrate diff \
+      --from-config-datasource \
+      --to-schema prisma/schema.prisma \
       --exit-code
   RC=$?
   rm -f /tmp/shapediff.db /tmp/shapediff.db-wal /tmp/shapediff.db-shm

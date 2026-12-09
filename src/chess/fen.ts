@@ -1,5 +1,5 @@
-import { initialGameState, inCheck, stateFromParts, type GameState, type Side } from "./rules";
-import { SQUARES, isSquare, type Square } from "../constants";
+import { initialGameState, inCheck, stateFromParts, type GameState, type Side } from "./rules.js";
+import { SQUARES, isSquare, type Square } from "../constants.js";
 
 /**
  * The FEN reader: the one place this server answers "what does this pasted

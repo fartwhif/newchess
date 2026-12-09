@@ -1,5 +1,5 @@
-import { chessModule } from "../chess/module";
-import { registerModule } from "./index";
+import { chessModule } from "../chess/module.js";
+import { registerModule } from "./index.js";
 
 /**
  * The composition-root registration for the one game M1 ships.

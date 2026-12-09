@@ -2,12 +2,39 @@
 // override, and redactRows' copy-on-write. This is the layer verify.sh and the
 // api suite only reach indirectly, and the one place a wrong answer would leak a
 // dark game's hidden squares to a reader who should not have them yet.
-const { createRequire } = require("node:module");
-const REPO = process.env.NEWCHESS_REPO || require("node:path").resolve(__dirname, "..", "..");
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+const REPO = process.env.NEWCHESS_REPO || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const require = createRequire(REPO + "/");
 const req = createRequire(REPO + "/");
-req("./dist/games/chess.js");   // registers the chess module into the registry
-const hiding = req("./dist/hiding.js");
-const games = req("./dist/games/index.js");
+
+// dist/db.js builds its PrismaClient at import time and reads DATABASE_URL then,
+// so the scratch database and the code keys must be in the environment BEFORE the
+// first dist import. The harness owns a throwaway file (it never touches a live
+// database); DATABASE_URL from the environment wins when a developer sets one.
+const scratch = !process.env.DATABASE_URL;
+const dbPath = process.env.DATABASE_URL || `file:${os.tmpdir()}/newchess-hiding-${process.pid}.db`;
+if (scratch) {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const f = dbPath.replace(/^file:/, "") + suffix;
+    if (fs.existsSync(f)) fs.rmSync(f);
+  }
+  const { execFileSync } = await import("node:child_process");
+  execFileSync(`${REPO}/node_modules/.bin/prisma`, ["db", "push", "--accept-data-loss"], {
+    cwd: REPO, stdio: "pipe",
+    env: { ...process.env, DATABASE_URL: dbPath, PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: "yes - throwaway hiding-contract db" },
+  });
+}
+process.env.DATABASE_URL = dbPath;
+process.env.CODE_LOOKUPS_KEY ??= "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+process.env.CODE_SEAL_KEY ??= "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+await import(path.join(REPO, "dist/games/chess.js"));   // registers the chess module into the registry
+const hiding = await import(path.join(REPO, "dist/hiding.js"));
+const games = await import(path.join(REPO, "dist/games/index.js"));
 
 let pass = 0, fail = 0;
 const ok = (m) => { pass++; console.log(`ok   ${m}`); };
@@ -59,29 +86,16 @@ const check = (c, m) => (c ? ok(m) : bad(m));
 
 // ---- the memo contract, driven against a real DB-backed table
 // (hidingFor's row questions read the store, so this needs the DB up)
-const { PrismaClient } = req("@prisma/client");
-const store = req("./dist/store.js");
-const db = req("./dist/db.js");
+const { PrismaClient } = await import(path.join(REPO, "dist/generated/prisma/client.js"));
+const { PrismaBetterSqlite3 } = await import("@prisma/adapter-better-sqlite3");
+const store = await import(path.join(REPO, "dist/store.js"));
+const db = await import(path.join(REPO, "dist/db.js"));
 
-// The harness reads and writes the store directly, so it owns a scratch database:
-// DATABASE_URL when set (a developer pointing it at one), else a throwaway file it
-// creates, pushes the schema into, and removes. It never touches a live database.
-const { execFileSync } = require("node:child_process");
-const { rmSync, existsSync } = require("node:fs");
-const scratch = !process.env.DATABASE_URL;
-const dbPath = process.env.DATABASE_URL || `file:${require("node:os").tmpdir()}/newchess-hiding-${process.pid}.db`;
-if (scratch) {
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const f = dbPath.replace(/^file:/, "") + suffix;
-    if (existsSync(f)) rmSync(f);
-  }
-  execFileSync(`${REPO}/node_modules/.bin/prisma`, ["db", "push", "--skip-generate", "--accept-data-loss"], {
-    cwd: REPO, stdio: "pipe", env: { ...process.env, DATABASE_URL: dbPath },
-  });
-}
+
 
 async function main() {
-  const prisma = new PrismaClient({ datasources: { db: { url: dbPath } } });
+  const adapter = new PrismaBetterSqlite3({ url: dbPath.replace(/^file:/, "") });
+  const prisma = new PrismaClient({ adapter });
   // a dark table with a non-standard start, mid-game
   const tableId = `DARK${String(Date.now()).slice(-6)}${process.pid % 100}`;
   const now = BigInt(Date.now());
@@ -135,7 +149,7 @@ main().then(() => {
   if (scratch) {
     for (const suffix of ["", "-wal", "-shm"]) {
       const f = dbPath.replace(/^file:/, "") + suffix;
-      if (existsSync(f)) rmSync(f);
+      if (fs.existsSync(f)) fs.rmSync(f);
     }
   }
   console.log(`\n${pass} pass, ${fail} fail`);

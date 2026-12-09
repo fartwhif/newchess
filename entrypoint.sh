@@ -34,7 +34,7 @@ chmod 600 /data/code-lookups.env /data/code-seal.env
 # tunnel behind and the push cannot interact with the tunnel's policy routing. `db push`
 # is the migration: there is no hand-written SQL and no `migrate deploy` ceremony.
 attempt=0
-until ./node_modules/.bin/prisma db push --skip-generate --accept-data-loss; do
+until ./node_modules/.bin/prisma db push --accept-data-loss; do
   attempt=$((attempt + 1))
   [ "$attempt" -ge 10 ] && echo "db push: giving up after ${attempt} attempts" && exit 1
   echo "db push failed (attempt ${attempt}/10), retrying in 5s"

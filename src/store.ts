@@ -1,7 +1,7 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type Table, type Seat, type Series, type Code, type Command, type Session } from "./generated/prisma/client.js";
 
-import { prisma } from "./db";
-import { hmacLookup, sealCode, unsealCode, type CodeKind } from "./codes";
+import { prisma } from "./db.js";
+import { hmacLookup, sealCode, unsealCode, type CodeKind } from "./codes.js";
 
 /**
  * The only thing in this process that talks to Prisma. Everything above it
@@ -46,12 +46,12 @@ function plainRows<T extends object>(rows: T[]): RawRow<T>[] {
   return rows.map(plain);
 }
 
-export type TableRow = RawRow<Prisma.TableGetPayload<undefined>>;
-export type SeatRow = RawRow<Prisma.SeatGetPayload<undefined>>;
-export type SeriesRow = RawRow<Prisma.SeriesGetPayload<undefined>>;
-export type CodeRow = RawRow<Prisma.CodeGetPayload<undefined>>;
-export type CommandRow = RawRow<Prisma.CommandGetPayload<undefined>>;
-export type SessionRow = RawRow<Prisma.SessionGetPayload<undefined>>;
+export type TableRow = RawRow<Table>;
+export type SeatRow = RawRow<Seat>;
+export type SeriesRow = RawRow<Series>;
+export type CodeRow = RawRow<Code>;
+export type CommandRow = RawRow<Command>;
+export type SessionRow = RawRow<Session>;
 
 /** An event as the caller wants it written: `seq` and `ts` are assigned here. */
 export interface NewEvent {
@@ -382,10 +382,11 @@ export async function commitCommand(opts: CommitOptions): Promise<CommitResult> 
         ack: JSON.stringify(opts.ack ?? {}),
       };
     });
-  } catch (e) {
+  } catch (err) {
     // A seq collision is the PRIMARY KEY story too (two processes that somehow
     // both hold the same counter): report it as the conflict it is.
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+    const e = err as { code?: string };
+    if (err instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
       throw new SeqConflict(opts.streamId, opts.expectedSeq, await counterSeq(opts.streamId));
     }
     throw e;

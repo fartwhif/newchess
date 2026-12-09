@@ -17,16 +17,16 @@
  * fourth argument names.
  */
 
-const test = require("node:test");
-const assert = require("node:assert/strict");
+import test from "node:test";
+import assert from "node:assert/strict";
 
-const registry = require("../dist/games/index.js");
+import * as registry from "../dist/games/index.js";
 // The composition-root leaf is what puts chess INTO the registry; requiring
 // games/index alone is an empty registry by design.
-require("../dist/games/chess.js");
-const chess = require("../dist/chess/module.js");
-const rules = require("../dist/chess/rules.js");
-const fen = require("../dist/chess/fen.js");
+import "../dist/games/chess.js";
+import * as chess from "../dist/chess/module.js";
+import * as rules from "../dist/chess/rules.js";
+import * as fen from "../dist/chess/fen.js";
 
 const m = chess.chessModule;
 

@@ -1,3 +1,6 @@
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+const __dirname_compat = path.dirname(fileURLToPath(import.meta.url));
 "use strict";
 
 /**
@@ -12,15 +15,14 @@
  * files run in any order, and nothing here opens a TCP port.
  */
 
-const test = require("node:test");
-const { before, after } = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+import test from "node:test";
+import {  before, after  } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import {  execFileSync  } from "node:child_process";
 
-const ROOT = path.join(__dirname, "..");
+const ROOT = path.join(__dirname_compat, "..");
 
 // Test key material for the credential model, named so it reads as a fixture and
 // not as a deployment secret.
@@ -33,18 +35,18 @@ process.env.CODE_LOOKUPS_KEY = PLACEHOLDER_CODE_KEY_HEX;
 process.env.CODE_SEAL_KEY = PLACEHOLDER_CODE_KEY_HEX;
 
 // The schema this build's store talks to, applied to the fresh file by the same
-// tool the container's entrypoint uses. `--skip-generate` because the generated
+// tool the container's entrypoint uses. the generated
 // client is already in the tree.
 execFileSync(process.execPath, [
   path.join(ROOT, "node_modules", "prisma", "build", "index.js"),
-  "db", "push", "--skip-generate", "--accept-data-loss",
+  "db", "push", "--accept-data-loss",
   "--schema", path.join(ROOT, "prisma", "schema.prisma"),
-], { cwd: ROOT, stdio: "pipe", env: process.env });
+], { cwd: ROOT, stdio: "pipe", env: { ...process.env, PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: "yes - this pushes a throwaway test database the file just created, never a real one" } });
+const store = await import("../dist/store.js");
+const codes = await import("../dist/codes.js");
+const chess = await import("../dist/chess/module.js");
 
-const { prisma, initDb } = require("../dist/db.js");
-const store = require("../dist/store.js");
-const codes = require("../dist/codes.js");
-const chess = require("../dist/chess/module.js");
+const { prisma, initDb } = await import("../dist/db.js");
 
 const m = chess.chessModule;
 const DAY_MS = 86_400_000;

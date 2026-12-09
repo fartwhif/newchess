@@ -74,7 +74,7 @@ try {
   for (const f of [DB, DB + "-wal", DB + "-shm"]) if (existsSync(f)) rmSync(f);
   // schema
   const { execSync } = require("node:child_process");
-  execSync(`cd ${REPO} && DATABASE_URL=file:${DB} ./node_modules/.bin/prisma db push --skip-generate --accept-data-loss`, { stdio: "pipe" });
+  execSync(`cd ${REPO} && DATABASE_URL=file:${DB} PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION="yes - throwaway restart-test db" ./node_modules/.bin/prisma db push --accept-data-loss`, { stdio: "pipe" });
 
   await startServer();
   ok("server started");

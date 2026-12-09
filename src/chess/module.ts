@@ -13,9 +13,9 @@ import {
   type GameState,
   type MoveRec,
   type Side,
-} from "./rules";
-import { positionOf, parseStart, reparse, STANDARD_START_FEN } from "./fen";
-import { SQUARES, isPieceWire, isSquare, type Square } from "../constants";
+} from "./rules.js";
+import { positionOf, parseStart, reparse, STANDARD_START_FEN } from "./fen.js";
+import { SQUARES, isPieceWire, isSquare, type Square } from "../constants.js";
 import {
   moduleError,
   type ExportContext,
@@ -27,7 +27,7 @@ import {
   type Projection,
   type Seat,
   type SeatOrNone,
-} from "../games";
+} from "../games/index.js";
 
 /**
  * The chess module: `rules.ts` (which knows colours, squares and legality)

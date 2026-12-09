@@ -1,4 +1,5 @@
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient } from "./generated/prisma/client.js";
+import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 
 /**
  * The SQLite URL this process must use, with the concurrency knob enforced
@@ -30,16 +31,25 @@ function sqliteUrl(): string {
   if (!path) {
     throw new Error(`DATABASE_URL names no file (got ${raw})`);
   }
-  const params = query.split("&").filter(Boolean).filter((p) => !p.startsWith("connection_limit="));
-  params.push("connection_limit=1");
-  return `file:${path}?${params.join("&")}`;
+  // better-sqlite3 opens the file at a bare PATH; it does not parse a query
+  // string, and a `?connection_limit=1` suffix would be read as part of the file
+  // name (Prisma 6's pool knob, meaningless now that the adapter owns one handle).
+  // Drop the query and hand back the path. The single-connection guarantee the
+  // knob used to carry is structural: better-sqlite3 serializes every statement
+  // through its one handle, so no second writer can appear mid-transaction.
+  void query;
+  return path;
 }
 
-// Prisma reads DATABASE_URL itself when no datasourceUrl is given; passing ours
-// is what makes connection_limit=1 certain, and this instance's connection is
-// the one the checks below read through (PRAGMAs are per-connection except
-// journal_mode, which is persistent per file).
-export const prisma = new PrismaClient({ datasourceUrl: sqliteUrl() });
+// Prisma 7 takes a driver adapter, not a URL: better-sqlite3 opens ONE handle to
+// the file and serializes every statement through it, which is the same single-
+// connection guarantee `connection_limit=1` gave the Prisma 6 pool - so the knob
+// is structural now, not a query parameter. The URL is still validated (and the
+// query string dropped, since better-sqlite3 takes a bare path); this instance's
+// connection is the one the checks below read through (PRAGMAs are per-connection
+// except journal_mode, which is persistent per file).
+const adapter = new PrismaBetterSqlite3({ url: sqliteUrl() });
+export const prisma = new PrismaClient({ adapter });
 
 /** Run a PRAGMA that answers a row, returning that row. */
 async function pragmaRow(sql: string): Promise<Record<string, unknown> | undefined> {

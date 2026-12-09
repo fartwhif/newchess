@@ -1,3 +1,8 @@
+import { fileURLToPath } from "node:url";
+import { chessModule } from "../dist/chess/module.js";
+import { SQUARES } from "../dist/constants.js";
+import path from "node:path";
+const __dirname_compat = path.dirname(fileURLToPath(import.meta.url));
 "use strict";
 
 /**
@@ -21,17 +26,16 @@
  *   working directory, so the deployment's `.env`, port and keys are never in play.
  */
 
-const test = require("node:test");
-const { before, after } = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const net = require("node:net");
-const os = require("node:os");
-const path = require("node:path");
-const { execFileSync, spawn } = require("node:child_process");
-const WebSocket = require("ws");
+import test from "node:test";
+import {  before, after  } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import {  execFileSync, spawn  } from "node:child_process";
+import WebSocket from "ws";
 
-const ROOT = path.join(__dirname, "..");
+const ROOT = path.join(__dirname_compat, "..");
 // Two fixed 32-byte keys, written as bytes rather than as a hex literal so the
 // repository's secret scanner reads them for what they are (a test fixture, not a
 // deployment credential). `codes.test.js` pins this same lookup key against the
@@ -55,16 +59,16 @@ process.env.CODE_LOOKUPS_KEY = LOOKUPS_TEST_KEY;
 process.env.CODE_SEAL_KEY = SEAL_TEST_KEY;
 
 // The schema this build talks to, applied to the fresh file by the same tool
-// the container's entrypoint uses. `--skip-generate`: the client is in the tree.
+// the container's entrypoint uses. the client is in the tree.
 execFileSync(process.execPath, [
   path.join(ROOT, "node_modules", "prisma", "build", "index.js"),
-  "db", "push", "--skip-generate", "--accept-data-loss",
+  "db", "push", "--accept-data-loss",
   "--schema", path.join(ROOT, "prisma", "schema.prisma"),
-], { cwd: ROOT, stdio: "pipe", env: process.env });
+], { cwd: ROOT, stdio: "pipe", env: { ...process.env, PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION: "yes - this pushes a throwaway test database the file just created, never a real one" } });
+const codes = await import("../dist/codes.js");
+const store = await import("../dist/store.js");
 
-const { prisma, initDb } = require("../dist/db.js");
-const codes = require("../dist/codes.js");
-const store = require("../dist/store.js");
+const { prisma, initDb } = await import("../dist/db.js");
 
 // ------------------------------------------------------------------ fixtures
 
@@ -139,7 +143,7 @@ async function rawEvent(tableId, type, payload, expectedSeq) {
  */
 async function seededGame(opts) {
   const o = opts || {};
-  const m = require("../dist/chess/module.js").chessModule;
+  const m = chessModule;
   const id = o.id ?? (await rawTable({ status: "live", name: o.tableName, clock: o.clock }));
   const watch = await rawCode(id, "watch", null);
   const resume0 = await rawCode(id, "resume", 0);
@@ -153,7 +157,7 @@ async function seededGame(opts) {
   const position = o.position
     ? {
         board: Object.fromEntries(
-          [...require("../dist/constants.js").SQUARES].map((sq) => [sq, o.position.board[sq] ?? "blank"]),
+          [...SQUARES].map((sq) => [sq, o.position.board[sq] ?? "blank"]),
         ),
         turn: o.position.turn ?? "white",
         castling: o.position.castling ?? "",

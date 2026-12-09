@@ -3,15 +3,17 @@ import "dotenv/config";
 import http from "node:http";
 import path from "node:path";
 
-import { initDb, prisma } from "./db";
-import { loadCodeKeys } from "./codes";
-import { createApp } from "./api";
+import { initDb, prisma } from "./db.js";
+import { loadCodeKeys } from "./codes.js";
+import { createApp } from "./api.js";
 // Registers the game modules this process can play. Must be imported before any
 // request is served: the registry itself (`games/index.ts`) holds nothing until
 // a leaf like this one runs.
-import "./games/chess";
-import { startHeartbeat } from "./actors";
+import "./games/chess.js";
+import { startHeartbeat } from "./actors.js";
 
+import { fileURLToPath } from "node:url";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, "..", "public");
 const port = Number(process.env.PORT ?? 80);
 

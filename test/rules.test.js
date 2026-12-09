@@ -21,11 +21,11 @@
  * printed, as §5 asks.
  */
 
-const test = require("node:test");
-const assert = require("node:assert/strict");
+import test from "node:test";
+import assert from "node:assert/strict";
 
-const rules = require("../dist/chess/rules.js");
-const chess = require("../dist/chess/module.js");
+import * as rules from "../dist/chess/rules.js";
+import * as chess from "../dist/chess/module.js";
 
 const FILES = "abcdefgh";
 

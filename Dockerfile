@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
-COPY package.json package-lock.json tsconfig.json ./
+COPY package.json package-lock.json tsconfig.json prisma.config.ts ./
 COPY prisma ./prisma
 RUN npm ci --no-audit --no-fund
 COPY src ./src
@@ -9,11 +9,9 @@ RUN npx prisma generate && npm run build
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
-# libssl3 is what the Prisma query engine links against (ldd on
-# node_modules/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node resolves
-# libssl.so.3 + libcrypto.so.3, and node:22-bookworm-slim ships neither). `openssl` the CLI
-# is what Prisma's engine-detection looks for; the schema's binaryTargets pin is what makes
-# it generate the 3.0.x variant at all - see Step 2 of the plan.
+# Prisma 7 is Rust-free: there is no query-engine .so to link, so libssl3 is no longer
+# what the client needs. It stays because `openssl` the CLI is still present for the
+# entrypoint's key generation, and better-sqlite3's prebuilt binding is self-contained.
 # curl: absent from the base image, and with no published host ports every check runs inside
 # this container. `ps` is NOT available here, which is why the scripts use curl and /proc.
 # iproute2 is only a RECOMMENDED dependency of wireguard-tools, so --no-install-recommends
@@ -22,10 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl openssl wireguard iproute2 \
       libssl3 \
     && rm -rf /var/lib/apt/lists/*
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json prisma.config.ts ./
 COPY prisma ./prisma
-RUN npm ci --omit=dev --no-audit --no-fund \
-    && ./node_modules/.bin/prisma generate
+RUN npm ci --omit=dev --no-audit --no-fund
 COPY --from=build /app/dist ./dist
 # The suite runs inside this image (verify.sh §0), which is the point of it: the container's
 # Node is 22.23.3 and the host's is 24.x, and a rules suite is only worth what it proves about

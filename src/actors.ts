@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import * as store from "./store";
+import * as store from "./store.js";
 import {
   isModuleError,
   resolveModule,
@@ -9,13 +9,13 @@ import {
   type MoveCmd,
   type Seat,
   type SeatOrNone,
-} from "./games";
-import { hidingFor, redactRows, type Hiding } from "./hiding";
+} from "./games/index.js";
+import { hidingFor, redactRows, type Hiding } from "./hiding.js";
 // One constant from the chess side, and the platform's entire knowledge of FEN: it
 // recognizes "this table starts where chess starts" by string comparison and stores
 // `null` for that, never parsing a FEN. See the comment on that constant in
 // `src/chess/fen.ts` for the separation this keeps.
-import { STANDARD_START_FEN } from "./chess/fen";
+import { STANDARD_START_FEN } from "./chess/fen.js";
 import {
   decodeAnyCode,
   encodeCode,
@@ -24,8 +24,8 @@ import {
   makeTableId,
   familyOfLength,
   type CodeKind,
-} from "./codes";
-import { NotFound, SeqConflict, type EventRow } from "./store";
+} from "./codes.js";
+import { NotFound, SeqConflict, type EventRow } from "./store.js";
 
 /**
  * One in-memory actor per table, and the only writer for that table's streams.

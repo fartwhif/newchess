@@ -16,11 +16,11 @@ import {
   type Preview,
   type Subscriber,
   type TableActor,
-} from "./actors";
-import { decodeAnyCode, hmacLookup } from "./codes";
-import { getModule, isModuleError, listModules, type ExportContext } from "./games";
-import { gameStream, listListed, loadTable, readEvents, tableStream } from "./store";
-import { hidingFor, REDACTION_NOTE } from "./hiding";
+} from "./actors.js";
+import { decodeAnyCode, hmacLookup } from "./codes.js";
+import { getModule, isModuleError, listModules, type ExportContext } from "./games/index.js";
+import { gameStream, listListed, loadTable, readEvents, tableStream } from "./store.js";
+import { hidingFor, REDACTION_NOTE } from "./hiding.js";
 
 /**
  * The transports: one Express app plus a WebSocket server sharing it.
@@ -1326,7 +1326,7 @@ function actorCountSafe(): number {
 
 // Late-bound so importing this module does not require actors' registry to be
 // initialized first (the test suite imports both orders).
-import * as actorsRuntime from "./actors";
+import * as actorsRuntime from "./actors.js";
 let actorCountFn: () => number = () => actorsRuntime.actorCount();
 /** Test seam: replace the health gauge's source. */
 export function setActorCounter(fn: () => number): void {

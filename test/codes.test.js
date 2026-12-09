@@ -11,8 +11,8 @@
  * that sampling would be a weaker claim than counting.
  */
 
-const test = require("node:test");
-const assert = require("node:assert/strict");
+import test from "node:test";
+import assert from "node:assert/strict";
 
 const A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -24,7 +24,7 @@ const PLACEHOLDER_SEAL_KEY_HEX = "000102030405060708090a0b0c0d0e0f10111213141516
 process.env.CODE_LOOKUPS_KEY = PLACEHOLDER_LOOKUP_KEY_HEX;
 process.env.CODE_SEAL_KEY = PLACEHOLDER_SEAL_KEY_HEX;
 
-const codes = require("../dist/codes.js");
+const codes = await import("../dist/codes.js");
 
 const KINDS = ["watch", "join", "invite", "resume", "entrant", "organizer"];
 const DATA_CHARS = { watch: 6, join: 8, invite: 8, resume: 12, entrant: 12, organizer: 12 };

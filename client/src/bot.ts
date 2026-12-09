@@ -74,6 +74,21 @@ export interface BotOptions {
   onNote(message: string, kind: "error" | "info"): void;
   /** Called whenever the state behind the status line changed. */
   onStatus(): void;
+  /**
+   * A session this bot already holds, from a previous page life: the token and the
+   * table it seats in. With it, the first handshake is a `hello` (resume) instead of
+   * an `enter` (claim), so a reload picks the seat back up instead of trying to
+   * re-claim an invite the seat has already spent. Without it the bot claims the
+   * chair with `code`, exactly as before.
+   */
+  resume?: { token: string; tableId: string };
+  /**
+   * Called once the bot holds a session worth keeping: the token and table of the
+   * seat it is in. The page persists these so a reload can hand them back as
+   * `resume` and the bot resumes rather than re-claims. Not called until the bot is
+   * actually seated, so a bot that never got a seat persists nothing.
+   */
+  onResumable?(token: string, tableId: string): void;
 }
 
 /** mulberry32: small, deterministic, and good enough to choose among 20 moves. */
@@ -122,6 +137,14 @@ export class Bot {
     this.seed = opts.seed >>> 0;
     this.style = asStyle(opts.style);
     this.next = rng(this.seed);
+    // A resume carries the seat this bot already holds from a previous page life:
+    // seed the token and table so the FIRST handshake is a `hello`, not an `enter`.
+    // The handshake reads `this.token`, so setting it here is the whole difference
+    // between resuming and re-claiming.
+    if (opts.resume) {
+      this.token = opts.resume.token;
+      this.tableId = opts.resume.tableId;
+    }
   }
 
   start(): void {
@@ -231,6 +254,11 @@ export class Bot {
       // the human knows the invite they pasted has spent itself.
       this.opts.onNote(`${this.opts.name} has taken the seat and keeps its own resume code`, "info");
     }
+    // The bot now holds a session worth keeping: hand the token and table to the
+    // page so it can persist them and hand them back as `resume` on a reload, rather
+    // than this bot having to re-claim an invite the seat has already spent. Called
+    // on every session (claim AND resume), so the stored pair is always current.
+    this.opts.onResumable?.(this.token, this.tableId);
     this.followAfter(session.projection);
     this.decide();
   }

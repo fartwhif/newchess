@@ -76,6 +76,58 @@ interface Stored {
   code: string | null;
 }
 
+/**
+ * The auto player's own seat, kept across a reload. The bot is a SEPARATE client
+ * with its own session (its own token, its own table), so it cannot ride the
+ * human's `Stored` item above - and on a reload the human's session is restored by
+ * `bootStored` while the bot would otherwise simply vanish, leaving its seat
+ * claimed but nobody driving it. This is that missing half: the token and table of the
+ * seat the bot is in, plus the config it was started with (name, seed, style), so a
+ * reload can hand them back and the bot RESUMES (a `hello`) instead of trying to
+ * re-claim an invite the seat has already spent. A separate key, because the two
+ * sessions are independent and either can end without the other.
+ */
+interface StoredBot {
+  token: string;
+  tableId: string;
+  name: string;
+  seed: number;
+  style: string;
+}
+
+const BOT_STORE_KEY = "newchess-bot";
+
+function loadStoredBot(): StoredBot | null {
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(BOT_STORE_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const s = parsed as Record<string, unknown>;
+    if (typeof s.token !== "string" || typeof s.tableId !== "string") {
+      return null;
+    }
+    return {
+      token: s.token,
+      tableId: s.tableId,
+      name: typeof s.name === "string" && s.name.trim() ? s.name : "Auto",
+      seed: typeof s.seed === "number" && Number.isInteger(s.seed) && s.seed >= 0 ? s.seed : 0,
+      style: typeof s.style === "string" ? s.style : "blind",
+    };
+  } catch {
+    return null;
+  }
+}
+
 const STORE_KEY = "newchess";
 
 function loadStored(): Stored | null {
@@ -790,6 +842,11 @@ class Page implements Client {
     if (session.role === "player" && held && !this.resumeCopied) {
       this.note("copy your resume code now - it is the only way back into this seat", "info");
     }
+    // A reload restores the human's session here; the auto player is a separate
+    // client with its own seat, so it is recreated from its own stored session -
+    // once, and only when this tab has just come back into the table (a fresh
+    // `adoptSession` from a socket frame must not stack a second bot).
+    this.maybeResumeBot();
   }
 
   private startSession(result: DoorResult): void {
@@ -826,6 +883,30 @@ class Page implements Client {
   private forget(): void {
     try {
       sessionStorage.removeItem(STORE_KEY);
+    } catch {
+      // Nothing to forget.
+    }
+  }
+
+  /**
+   * Store the auto player's seat so a reload can hand it back. Called from the
+   * bot's `onResumable`, once it holds a session. The config (name, seed, style) is
+   * what the bot was started with, so a resumed bot is the SAME bot - same seed
+   * plays the same game, same style keeps its taste - not a new one.
+   */
+  private persistBot(token: string, tableId: string, name: string, seed: number, style: string): void {
+    const item: StoredBot = { token, tableId, name, seed, style };
+    try {
+      sessionStorage.setItem(BOT_STORE_KEY, JSON.stringify(item));
+    } catch {
+      // A browser that will not store: the bot still runs this page life, it just
+      // will not survive a reload. Nothing to say twice - `persist` already warned.
+    }
+  }
+
+  private forgetBot(): void {
+    try {
+      sessionStorage.removeItem(BOT_STORE_KEY);
     } catch {
       // Nothing to forget.
     }
@@ -1124,6 +1205,9 @@ class Page implements Client {
         this.botSocket.close();
         this.botSocket = null;
       }
+      // Stopping is a decision to end the auto player, not a pause: drop its stored
+      // seat so a reload does not quietly resurrect it.
+      this.forgetBot();
       this.render();
       return;
     }
@@ -1162,13 +1246,35 @@ class Page implements Client {
     // personalities under.
     const styleSelect = byId("inpBotStyle");
     const style = styleSelect instanceof HTMLSelectElement ? styleSelect.value : "blind";
+    this.startBot({ code: invite.code, name, seed, style });
+  }
+
+  /**
+   * Seat one auto player and keep it. `resume` is set when this is a bot handed
+   * back a session it already holds (a reload): its first handshake is then a
+   * `hello`, not an `enter`, so it picks the seat up instead of re-claiming an
+   * invite the seat has spent. `code` is still passed because a fresh bot needs it;
+   * a resumed bot never reads it.
+   */
+  private startBot(opts: { code: string; name: string; seed: number; style: string; resume?: { token: string; tableId: string } }): void {
+    const p = this.belief;
     const bot = new Bot({
-      code: invite.code,
-      name,
-      seed,
-      style,
+      code: opts.code,
+      name: opts.name,
+      seed: opts.seed,
+      style: opts.style,
+      resume: opts.resume,
       onNote: (message, kind) => this.note(message, kind),
-      onStatus: () => this.paintShell(p, this.info?.watchCode ?? null),
+      onStatus: () => {
+        if (p) {
+          this.paintShell(p, this.info?.watchCode ?? null);
+        }
+      },
+      onResumable: (token, tableId) => {
+        // The bot holds a session: store it (with the config it runs under) so a
+        // reload resumes this exact bot rather than losing it.
+        this.persistBot(token, tableId, opts.name, opts.seed, opts.style);
+      },
       transport: {
         // The bot rides the same socket helper the table client uses, and the
         // helper builds the handshake per attempt - which is what makes the bot's
@@ -1190,6 +1296,35 @@ class Page implements Client {
     this.bot = bot;
     bot.start();
     this.render();
+  }
+
+  /**
+   * Recreate the auto player from a stored seat on boot. The seat is the bot's own
+   * (its token, its table), so this hands the session back as `resume` and the bot
+   * hellos into the seat it already holds. The invite code is a placeholder here: a
+   * resumed bot never reads it, because its first handshake is a `hello`.
+   */
+  private resumeBot(stored: StoredBot): void {
+    this.startBot({ code: "", name: stored.name, seed: stored.seed, style: stored.style, resume: { token: stored.token, tableId: stored.tableId } });
+  }
+
+  /**
+   * Recreate the auto player once, from its stored seat, when a tab comes back
+   * into the table. Guarded on `this.bot === null` so a later `adoptSession` (a
+   * socket frame, a takeover) never stacks a second bot on top of the one already
+   * running, and on a stored seat existing so a tab that never ran a bot resumes
+   * nothing. The stored session is consumed here: once the bot is back in its seat
+   * it re-persists its own session from `onResumable`, so the pair stays current.
+   */
+  private maybeResumeBot(): void {
+    if (this.bot !== null) {
+      return;
+    }
+    const stored = loadStoredBot();
+    if (stored === null) {
+      return;
+    }
+    this.resumeBot(stored);
   }
 }
 

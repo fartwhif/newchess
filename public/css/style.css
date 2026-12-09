@@ -1284,12 +1284,13 @@ body.watching #sidePanel {
 
 /* The page paints its own focus ring - the `data-focus` bands above, and the
    board's `.sq[data-focus]` for a square - so the browser's OWN focus outline
-   is a SECOND ring on the same control: one element, two outlines. That is the
-   double outline this removes. The native ring is suppressed on every form
-   control (the ones `registerFormControls` walks and the cursor paints), while
-   the board's ring - which is the page's, not the UA's - is untouched. A
-   control the cursor has not reached still shows nothing extra, because the
-   page's ring is the only one it ever had. */
+   is a SECOND ring on the same control: one element, two outlines. The fix is
+   to suppress the native ring and keep the page's: every form control the focus
+   cursor walks (`registerFormControls`: input, select, textarea, button,
+   a[href], [tabindex]) gets `outline: none` on focus, so the only ring it
+   paints is the page's `data-focus` ring - one outline per focused element,
+   the look and feel intact. The board's `.sq[data-focus]` ring is the page's,
+   not the UA's, and is untouched. */
 input:focus,
 select:focus,
 textarea:focus,
@@ -1297,23 +1298,6 @@ button:focus,
 a[href]:focus,
 [tabindex]:focus {
   outline: none;
-}
-
-/* Keyboard users get the page's ring back through `data-focus` (the cursor
-   follows real focus via `focusin`), but a control focused WITHOUT the cursor
-   ever seeing it - a form submitted by Enter, a programmatic `.focus()` - would
-   then have no ring at all. `:focus-visible` is exactly "focused by keyboard,
-   not by pointer", so it restores ONE outline there and nowhere else: still one
-   ring per focused element, never two. The colour is the ring's dark band, so
-   the restored outline matches the page's own ring instead of inventing a hue. */
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-button:focus-visible,
-a[href]:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid #3a2a00;
-  outline-offset: 2px;
 }
 
 [data-focus] {

@@ -551,6 +551,12 @@ export function createApp(publicDir: string): AppHandle {
   const app = express();
   const router = express.Router();
   const json = express.json({ limit: MAX_BODY_BYTES });
+  // index.html is loaded ONCE here, not lazily per request: it is a build
+  // artifact that never changes while the process runs (a redeploy swaps the
+  // whole image), and a request handler that reads the file system is a
+  // denial-of-service surface CodeQL flags (js/missing-rate-limiting). Both
+  // readers - the /tables page and the unfurl door - take this closure value.
+  const indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
 
   app.set("trust proxy", true);
   app.disable("x-powered-by");
@@ -792,9 +798,6 @@ export function createApp(publicDir: string): AppHandle {
    * `/api/live` the strip reads, at the cap.
    */
   router.get("/tables", (_req, res) => {
-    if (indexHtml === null) {
-      indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
-    }
     res.setHeader("Cache-Control", "no-cache");
     res.type("html").send(indexHtml);
   });
@@ -806,7 +809,7 @@ export function createApp(publicDir: string): AppHandle {
       const { actor } = await watchActor(req.params.code);
       const preview = await actor.preview(req.params.code);
       res.setHeader("Cache-Control", "no-cache");
-      res.type("html").send(watchPage(preview, publicDir));
+      res.type("html").send(watchPage(preview, indexHtml));
     }),
   );
 
@@ -1277,8 +1280,6 @@ export function streamKeyFor(tableId: string): string {
   return hmacLookup(tableStream(tableId).slice(2));
 }
 
-let indexHtml: string | null = null;
-
 /**
  * The unfurlable door for a watch code.
  *
@@ -1287,11 +1288,16 @@ let indexHtml: string | null = null;
  * in front of it. The title names the players, never the code: an og:title that
  * quoted the code would put the credential in the very preview the link is
  * shared for.
+ *
+ * `indexHtml` is the page `createApp` loaded once at startup: index.html is a
+ * build artifact that never changes while the process runs (a redeploy swaps the
+ * whole image), so no request path reads the file system. That is also what
+ * keeps the file-system access out of a request handler - a handler that reads
+ * the disk lazily is a denial-of-service surface (one reader per request until
+ * the page cache warms), and the static mount already serves this exact file
+ * with the OS doing the caching.
  */
-function watchPage(preview: Preview, publicDir: string): string {
-  if (indexHtml === null) {
-    indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
-  }
+function watchPage(preview: Preview, indexHtml: string): string {
   const title = esc(preview.headline);
   // The pasted start is the one table fact a chat preview would otherwise keep to
   // itself: a link that opens on a position nobody expected surprises the clicker,

@@ -21,7 +21,7 @@ run() {
 
 # --- harnesses that need no external server -------------------------------
 run "qr-encoder (committed vectors)"      node qr-encoder.mjs
-run "hiding-contract (redaction memos)"   node hiding-contract.cjs
+run "hiding-contract (redaction memos)"   node hiding-contract.mjs
 run "restart-survival (SIGKILL mid-game)" node restart-survival.mjs
 
 # --- harnesses that need a server at NEWCHESS_BASE ------------------------
@@ -37,11 +37,12 @@ if curl -sf -m 3 "$BASE/api/health" >/dev/null 2>&1; then
     run "offer-promotion" node offer-promotion.mjs
     run "keyboard"        node keyboard.mjs
     run "gamepad"         node gamepad.mjs
+    run "ui-elements"     node ui-elements.mjs
     run "dark-paint"      node dark-paint.mjs
     run "scanner"         node scanner.mjs
   else
     echo "== browser harnesses SKIPPED (playwright not resolvable)"
-    skip=$((skip+6))
+    skip=$((skip+7))
   fi
 else
   echo "== server harnesses SKIPPED (no server at $BASE)"

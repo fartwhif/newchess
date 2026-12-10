@@ -26,7 +26,6 @@
 import { createTable, enterCode, isApiError, resolveCode } from "./cmd.js";
 import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
-import { wireHelpTips } from "./help.js";
 import { openScanner } from "./scanner.js";
 import { LISTED_LINE, LiveStrip } from "./live.js";
 import { suggestName } from "./names.js";
@@ -157,13 +156,11 @@ export class Door {
     // never has a second copy of the truth. No field: nothing else in this
     // file touches it after construction.
     new StartBuilder("startBuilderPane");
-    // The door's `?` tips - the start position's and the new code box's - are
-    // wired generically by `wireHelpTips`: hover opens each tip (the CSS wrap
-    // rule), the press is the touch and keyboard path, pinning the same box
-    // with `.tipOpen`. `preventDefault` because a tip's button sits INSIDE the
-    // field's label - without it the press would also activate the input
-    // underneath the button.
-    wireHelpTips(document);
+    // The door's `?` tips are wired generically by `wireHelpTips`, which
+    // `initHelp` runs once for the whole page (the door's and the app's tips
+    // alike). Wiring them a second time here would put TWO listeners on every
+    // tip button, and one press would toggle the pin on and straight back off.
+
     // The door's three big verbs. Each is a plain button: the first opens the
     // new-table card, the second focuses the code box the verbs sit above, and
     // the third re-reads the live strip and walks the focus ring to its first

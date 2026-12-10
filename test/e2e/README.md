@@ -36,6 +36,7 @@ browser; the rest need one (see `run.sh`).
 | `offer-promotion.mjs` | the offer row (Accept/Decline) and the promotion picker, in a browser | a server + browser |
 | `keyboard.mjs` | every `dispatchKey` action fires from a real key event; typing in an input does not dispatch | a server + browser |
 | `gamepad.mjs` | a fake standard pad drives every button/stick; a non-standard pad is ignored | a server + browser |
+| `ui-elements.mjs` | every UI element driven through its real handler: the door, the tables page, the create card, the start builder, the board, the move bar, the share panel, the history scrubber, the auto card, the focus ring | a server + browser |
 | `dark-paint.mjs` | the dark board dims squares outside the server's `lit` set without painting them empty | a server + browser |
 | `scanner.mjs` | the QR scan loop: bare code, `#code=` link, `/w/` link, and both fallbacks | a server + browser |
 

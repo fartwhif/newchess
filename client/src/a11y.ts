@@ -144,14 +144,6 @@ export class FocusCursor {
     }
   }
 
-  /** The ring comes off whatever it is on, without moving the browser's focus:
-   *  a move's own cleanup, so the square that was just played does not keep a
-   *  ring that reads as "still picked up". `syncFrom` re-picks it up the moment
-   *  the player tabs or arrows back onto a control. */
-  clear(): void {
-    this.paint(null);
-  }
-
   /** Every registered target that can currently be focused. */
   private visible(): FocusTarget[] {
     return this.targets
@@ -199,14 +191,23 @@ export class FocusCursor {
    */
   moveDir(dir: "up" | "down" | "left" | "right"): void {
     if (this.cur === null) {
-      // Nothing to step FROM: resume where the ring last stood on the board -
-      // the square the player just played from/to - instead of the top-left
-      // corner. `lastSquare` survives the move's own ring cleanup, so a cold
-      // cursor after a move walks on from the play, not from a1.
+      // Nothing to step FROM. The ring was cleared (a move's own cleanup) but
+      // the BROWSER may still be focused on a square - the one the player just
+      // clicked to move. When that square is a registered target, resume the
+      // walk from THERE: the player's cursor is where their hand is, and a ring
+      // that jumps to the remembered play square (or the top-left corner) sends
+      // it somewhere their hand never went. Only when the browser is focused
+      // somewhere else (or nowhere) does the remembered square take over.
+      const focused =
+        document.activeElement instanceof HTMLElement
+          ? this.targets.find((t) => t.el === document.activeElement && (t.isHidden === undefined || !t.isHidden()))
+          : undefined;
       const resume =
-        this.lastSquare !== null && this.isUsable(this.lastSquare)
-          ? this.lastSquare
-          : this.visible().find((t) => boardSquareOf(t.el) !== null);
+        focused !== undefined
+          ? focused
+          : this.lastSquare !== null && this.isUsable(this.lastSquare)
+            ? this.lastSquare
+            : this.visible().find((t) => boardSquareOf(t.el) !== null);
       if (resume === undefined) {
         this.move(dir === "down" || dir === "right" ? 1 : -1);
         return;
@@ -343,6 +344,24 @@ export class FocusCursor {
     const t = this.targets.find((x) => x.el === el && (x.isHidden === undefined || !x.isHidden()));
     if (t !== undefined) {
       this.paint(t);
+    }
+  }
+
+  /** Take the ring off whatever it is on WITHOUT moving the browser's focus -
+   *  a move's own cleanup, so the square that was just played does not keep a
+   *  ring that reads as "still picked up". The browser, however, keeps its focus
+   *  on the square the player just clicked (the move's destination): a click
+   *  focuses it before the click handler runs, and the handler does not blur it.
+   *  Leaving the cursor cold there would desync it from the browser - a re-click
+   *  on that square fires no `focusin` (it is already focused), so the ring would
+   *  never come back and a selected square there would show only the green
+   *  selection ring. So the cursor re-syncs to wherever the browser actually is:
+   *  the ring lands back on the focused square, composed with its mark. */
+  clear(): void {
+    this.paint(null);
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      this.syncFrom(active);
     }
   }
 

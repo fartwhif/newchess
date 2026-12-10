@@ -477,6 +477,89 @@ try {
   check(parseFloat(padWidth) > parseFloat(kbWidth), `pad mode thickens the ring (${kbWidth} -> ${padWidth})`);
   await A.evaluate(() => document.body.removeAttribute("data-input"));
 
+  // ============================================================ the ring after a
+  // move: the desync that left a single green ring. A real click focuses the
+  // destination square (focusin paints the ring), then the move's own cleanup
+  // clears it - leaving the square browser-focused but ring-less. Re-clicking it
+  // fires no focusin (it is already focused), so the ring never came back and a
+  // selected square there showed ONLY the green selection ring. The cold cursor
+  // now resumes at the browser-focused square, so a direction press puts the
+  // full ring back where the player's hand is.
+  {
+    // A is still seated at its table from the walk above (a reload would resume
+    // that stored session, not the door). Leave it, then deal a fresh two-player
+    // table so the moves are legal and the turn alternates.
+    await A.click("#btnLeave");
+    await waitFn(A, () => (document.querySelector("#takeBackLine")?.textContent ?? "").includes("vacated"), 10000);
+    await A.goto(BASE, { waitUntil: "domcontentloaded" });
+    await A.waitForSelector("#liveList > *", { timeout: 15000 });
+    await A.click("#btnPlayFriend");
+    await sleep(400);
+    await A.fill("#inpMyName", "Alice");
+    await A.fill("#inpTableName", `desync-${RUN}`);
+    await A.locator("#inpSides").selectOption("fixed");
+    const dCodes = {};
+    const onResp = async (r) => {
+      if (!r.url().includes("/api/create")) return;
+      try { const j = await r.json(); for (const c of (j.projection?.codes || [])) dCodes[c.kind] = c.code; } catch {}
+    };
+    A.on("response", onResp);
+    await A.click("#btnCreate");
+    await waitFn(A, () => !document.querySelector("#appPane")?.classList.contains("hidden"), 15000);
+    const D = await ctx.newPage();
+    hook(D, "D");
+    await D.goto(BASE + "/#code=" + dCodes.invite, { waitUntil: "domcontentloaded" });
+    await sleep(1200);
+    await D.fill("#inpName", "Bob").catch(() => {});
+    await D.locator("button:visible", { hasText: /sit down/i }).first().click();
+    await waitFn(D, () => !document.querySelector("#appPane")?.classList.contains("hidden"), 15000);
+    await waitFn(A, () => document.querySelector("#e2")?.className.includes("pawn-"), 10000);
+    await sleep(800);
+    // A plays d2d4 with REAL clicks, B answers e7e5, then A selects d4 again.
+    await A.click("#d2", { position: { x: 35, y: 35 } });
+    await sleep(400);
+    await A.click("#d4", { position: { x: 35, y: 35 } });
+    await waitFn(A, () => document.querySelector("#d4")?.className.includes("sq-last"), 10000);
+    // D's board must say "black to move" before D's clicks land, or the move is
+    // refused and the turn never comes back to A.
+    await waitFn(D, () => (document.querySelector("#statusLine")?.textContent ?? "").startsWith("black to move"), 10000);
+    await D.click("#e7", { position: { x: 35, y: 35 } });
+    await sleep(300);
+    await D.click("#e5", { position: { x: 35, y: 35 } });
+    await waitFn(A, () => document.querySelector("#e5")?.className.includes("sq-last"), 10000);
+    // wait for the turn to come BACK to A (white to move) before selecting d4 -
+    // selecting on black's turn is refused and leaves no selection to desync.
+    await waitFn(A, () => (document.querySelector("#statusLine")?.textContent ?? "").startsWith("white to move"), 10000);
+    await sleep(600);
+    await A.click("#d4", { position: { x: 35, y: 35 } });
+    await sleep(500);
+    // The move's cleanup re-syncs the cursor to the browser's focus, so the ring
+    // is NEVER dropped: d4 is selected, browser-focused, AND ringed - the composed
+    // ring, not the single green ring the desync used to leave.
+    const desync = await A.evaluate(() => ({
+      selected: document.querySelector("#d4")?.classList.contains("sq-selected"),
+      active: document.activeElement === document.querySelector("#d4"),
+      ring: document.querySelector("#d4")?.hasAttribute("data-focus"),
+      shadow: getComputedStyle(document.querySelector("#d4")).boxShadow,
+    }));
+    check(desync.selected && desync.active && desync.ring, `the moved square keeps its ring after re-select (${JSON.stringify({ ...desync, shadow: desync.shadow.slice(0, 30) })})`);
+    check(desync.shadow.includes("63, 157, 55") && desync.shadow.includes("255, 213, 74"), `the ring is composed with the selection (green + gold), not single`);
+    // a direction press walks from d4 (where the ring already is), not from elsewhere
+    await A.keyboard.press("ArrowRight");
+    await sleep(300);
+    const resumed = await A.evaluate(() => document.querySelector("[data-focus]")?.id ?? null);
+    check(resumed === "e4", `the cursor walks from d4 (ring on ${resumed}, expect e4)`);
+    await A.keyboard.press("ArrowLeft");
+    await sleep(300);
+    const back = await A.evaluate(() => {
+      const el = document.querySelector("#d4");
+      return { ring: el?.hasAttribute("data-focus"), shadow: getComputedStyle(el).boxShadow };
+    });
+    check(back.ring && back.shadow.includes("63, 157, 55"), `walking back restores the full ring on d4 (${back.shadow.slice(0, 40)}...)`);
+    A.off("response", onResp);
+    await D.close();
+  }
+
   // ============================================================ the help pane in game
   await A.click("#btnHelp");
   check((await vis(A, "#helpPane")) === "visible", "the in-game help button opens help");

@@ -2734,3 +2734,31 @@ test("a dark game's log is redacted while it runs and whole the moment it ends",
   assert.ok(afterFile.text.includes('[Result "1-0"]'), "black resigned, so white wins");
   assert.equal((await api("GET", `/w/${watch}/events?g=1`, { token: s.token })).json.redacted, undefined, "including to the seat that played the game");
 });
+
+test("a client-supplied X-Forwarded-For cannot split the per-IP bucket", async () => {
+  // The buckets are keyed on `req.ip`, and `trust proxy: true` makes express read
+  // the RIGHTMOST XFF entry - the one a client can write. A flood from one address
+  // could therefore mint a fresh bucket per request (or per guess) and never meet
+  // the wall, which is the whole thing the buckets exist to stop. The app sits
+  // behind the repo's own nginx (`deploy/nginx-game.conf.template`), which appends
+  // the real peer to XFF, so the trust must be the proxy's address and not `true`.
+  const p = await playedPair();
+  const real = "10.55.77.1";
+  const seen = [];
+  for (let i = 0; i < 8; i += 1) {
+    const res = await fetch(base + "/api/resolve", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        // A client-written entry PLUS the peer nginx would append. The rightmost
+        // (the peer) must decide the bucket, so every one of these spends ONE
+        // bucket: burst 5, then the wall.
+        "x-forwarded-for": `203.0.113.${i}, ${real}`,
+      },
+      body: JSON.stringify({ code: p.watch }),
+    });
+    seen.push(res.status);
+  }
+  assert.deepEqual(seen, [200, 200, 200, 200, 200, 429, 429, 429],
+    "the peer entry decides the bucket; a client-written left entry cannot split it");
+});

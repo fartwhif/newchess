@@ -558,7 +558,15 @@ export function createApp(publicDir: string): AppHandle {
   // readers - the /tables page and the unfurl door - take this closure value.
   const indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
 
-  app.set("trust proxy", true);
+  // The rate-limit buckets key on `req.ip`, so this value decides whether a
+  // client can mint a fresh bucket per request. `true` trusts EVERY XFF entry,
+  // which makes the rightmost (client-writable) one authoritative and the wall
+  // trivially bypassable by rotating a left-hand entry. The only proxy in front
+  // of this app is the repo's own nginx (`deploy/nginx-game.conf.template`),
+  // which appends the real peer to XFF; trusting exactly one hop makes the
+  // rightmost entry that one proxy's append the deciding one, and a direct
+  // connection (no XFF) keys on the socket peer as before.
+  app.set("trust proxy", 1);
   app.disable("x-powered-by");
 
   // A malformed JSON body is a 400 in the same shape as every other failure,

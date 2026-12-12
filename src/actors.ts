@@ -528,7 +528,18 @@ const NAME_MAX = 48;
 
 function clampName(v: unknown): string {
   const s = typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
-  return s.slice(0, NAME_MAX);
+  if (s.length <= NAME_MAX) {
+    return s;
+  }
+  // slice() cuts at code units, which can split a surrogate pair in half and
+  // store a lone surrogate (SQLite replaces it on read, so the stored name is
+  // not what the client typed). Cut at a character boundary instead.
+  let cut = s.slice(0, NAME_MAX);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    cut = cut.slice(0, -1);
+  }
+  return cut;
 }
 
 // ------------------------------------------------------------------- actors

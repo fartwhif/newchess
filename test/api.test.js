@@ -3238,3 +3238,20 @@ test("a malformed TOMBSTONE_DAYS fails at boot, not on the first sweep", async (
  assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
  assert.match(stderr, /TOMBSTONE_DAYS|tombstone/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
 });
+
+test("a name truncated at the limit keeps whole characters, not lone surrogates", async () => {
+ // clampName slices at NAME_MAX code units, which can cut a surrogate pair in
+ // half and store a lone surrogate. SQLite stores it (replaced on read), but the
+ // stored name is not what the client typed and the cut is arbitrary.
+ const name = "a".repeat(47) + "😀"; // 47 ascii + one astral char = 49 code units
+ const res = await api("POST", "/api/create", { body: { name, tableName: "Surrogate truncation" } });
+ assert.equal(res.status, 200, `create failed: ${res.text}`);
+ // The create answer carries no seat names; read the stored row.
+ const { prisma } = await import("../dist/db.js");
+ const seatRow = await prisma.seat.findFirst({ where: { tableId: res.json.tableId, seat: 0 } });
+ const stored = seatRow?.displayName;
+ assert.ok(stored, "seat 0 name should be stored");
+ // The cut must land on a character boundary: no lone surrogate at the end.
+ const last = stored.charCodeAt(stored.length - 1);
+ assert.ok(!(last >= 0xd800 && last <= 0xdfff), `name ends in a lone surrogate: ${last}`);
+});

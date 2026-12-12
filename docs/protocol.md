@@ -506,10 +506,12 @@ and closes the socket when the code is `unknown_token`, `expired_token` or
 `expired` - a credential that no longer works is not worth a socket.
 
 `game_over` (403) is the answer to every verb except `rotateCode` on a
-`finished` table, and except `setListed` with `on` false - taking a finished
-table OFF the list is the one directory act it still needs (its finish commit
-takes it off in its own transaction, and a row that outlived it must still be
-removable); putting one BACK on stays `game_over`.
+`finished` table, `setListed` with `on` false (taking a finished table OFF the
+list is the one directory act it still needs - its finish commit takes it off
+in its own transaction, and a row that outlived it must still be removable),
+and a rematch offer or its answer on a decided series (the client's *Rematch*
+button is shown exactly then). Putting a finished table BACK on the list stays
+`game_over`.
 
 ## 4. The three meanings of `seq`
 
@@ -1090,12 +1092,15 @@ when the table has no clocks (the module now drops due offers before its early
 what this build says. What follows are the deviations that still hold in this
 build.
 
-1. **`rematch` is unreachable, and `swapSides` is refused on purpose.**
-   `propose {kind:"rematch"}` is only meaningful once a series is decided, but
-   every verb except `rotateCode` on a finished table is refused by the "this
-   table is finished" gate before the rematch logic is reached - measured `403
-   game_over`, "this table is finished (seriesComplete)". The `respond`-side
-   rematch branch (restart in place, `series.restarted`) therefore has no way in.
+1. **`rematch` is reachable; `swapSides` is refused on purpose.**
+   `propose {kind:"rematch"}` is only meaningful once a series is decided, and
+   the finished-table gate used to refuse it before the rematch logic was
+   reached - measured `403 game_over`, "this table is finished
+   (seriesComplete)", which made the client's *Rematch* button (shown exactly
+   when `seriesResult !== null`) a dead end. The gate now exempts a rematch
+   offer AND its answer on a decided series, so the `respond`-side rematch
+   branch (restart in place, `series.restarted`) has its way in; every other
+   verb on a finished table is still refused, re-listing included.
    `swapSides` is refused by the actor, and §3 gives the reason that outlives the
    refusal: colours are derived, and a mid-series swap is a change to a derivation
    a replay must reproduce. `draw`, `takeback`, `extend`, `shorten`, `endSeries`

@@ -2194,7 +2194,7 @@ test("only the organizer code can list a table, and a finished one leaves the li
   assert.equal(over.status, 200, over.text);
   assert.ok(!liveRowByName((await liveRows()).json, "Authority"), "a decided series is not a live table");
   const refused = await send(s.tableId, listed.token, { type: "setListed", on: true }, { label: "listafter" });
-  assert.equal(failureOf(refused), "game_over", "and the finished-table gate answers before the authority check");
+  assert.equal(failureOf(refused), "game_over", "and a finished table cannot be put BACK on the list");
   assert.ok(!liveRowByName((await liveRows()).json, "Authority"), "listing a finished table put nothing back on the list");
 });
 
@@ -2850,4 +2850,35 @@ test("a body that stops mid-flight is a 400, not an unhandled 500", async () => 
   assert.equal(health.status, 200, "the server is still up after an aborted body");
   const after = await api("POST", "/api/create", { body: { game: "chess", name: "Still here" } });
   assert.equal(after.status, 200, `a later create still works: ${after.text.slice(0, 120)}`);
+});
+
+test("the organizer can take a FINISHED table off the list", async () => {
+  // The command gate lets `rotateCode` through a finished table but refused
+  // everything else with game_over — `setListed` included. The commit that
+  // finishes a series takes the table OFF the list (`finishSeries` passes
+  // `{on:false}`), so the one thing an organizer may still need to do on a
+  // finished table is undo a listing that outlived it, and the gate refused
+  // exactly that. `setListed` is judged before the seat gate on purpose (its
+  // authority is the credential, not the seat), so it is judged before the
+  // finished gate too. Driven with real commands only: list, finish, unlist.
+  const s = await newTable({ tableName: "Unlist hunt", sides: "fixed" });
+  const listed = await listThis(s);
+  assert.ok(liveRowByName((await liveRows()).json, "Unlist hunt"), "the table is on the directory");
+  // Finish it the way a series ends: seat the opponent, then a resign on the
+  // single-game table (a resign needs a game in play, and a game needs both
+  // chairs filled).
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  const over = await send(s.tableId, listed.token, { type: "resign" }, { label: "finishunlist" });
+  assert.equal(over.status, 200, over.text);
+  assert.ok(!liveRowByName((await liveRows()).json, "Unlist hunt"), "finishing took it off the list");
+  // The organizer's own unlisting press must now be ANSWERED, not refused:
+  // the gate that refuses play must not refuse the directory act.
+  const off = await send(s.tableId, listed.token, { type: "setListed", on: false }, { label: "listoff" });
+  assert.equal(off.status, 200, `unlisting a finished table was refused: ${off.status} ${off.text.slice(0, 160)}`);
+  const row = await store.loadTable(s.tableId);
+  assert.equal(row.table.listed, false, "the table is off the directory");
+  // And re-listing stays refused: a finished table has nobody to play.
+  const again = await send(s.tableId, listed.token, { type: "setListed", on: true }, { label: "listagain" });
+  assert.equal(failureOf(again), "game_over", "putting a finished table BACK on the list is still refused");
 });

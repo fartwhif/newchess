@@ -1318,7 +1318,18 @@ export class TableActor {
       // "answer the offer" and "the offer lapsed" cannot both be true.
       await this.lapseOffers(st);
       // `ping` was answered above, so every verb from here on has a seat.
-      if (type !== "rotateCode" && st.table.status === "finished") {
+      // A finished table refuses play, and two acts are not play: reissuing a
+      // code (the holder's credential, still worth rotating after the game)
+      // and TAKING A FINISHED TABLE OFF the list. The commit that finishes a
+      // series takes the table off the list in its own transaction, so the
+      // directory can still carry a row for a table whose commit died between
+      // the two writes - and unlisting it is the one directory act a finished
+      // table needs. Putting one BACK on is still play-adjacent and refused.
+      if (
+        type !== "rotateCode" &&
+        !(type === "setListed" && st.table.status === "finished" && body.on !== true && body.on !== "true") &&
+        st.table.status === "finished"
+      ) {
         throw new CommandError("game_over", `this table is finished (${st.env.seriesResult?.reason ?? "over"})`);
       }
       let ack: Ack;

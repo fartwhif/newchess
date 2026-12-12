@@ -128,3 +128,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
   attach/detach (transient skip, presentExcept, presence.joined), enqueue (serialized
   chain, SeqConflict warned, chain never rejects), touch (idle eviction when subs
   empty, unref'd).
+- **api.ts transport (code read)** — clean: sseSubscriber (dead-flag + detach on
+  close, writableLength queued, id/data framing), wsSubscriber (readyState check,
+  bufferedAmount queued), handleFrame (JSON not-an-object refusal keeps transport
+  open, tableId non-string #16, requestedStreams safe-integer #17).

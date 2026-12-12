@@ -3158,3 +3158,16 @@ test("enter on a table past its expiry answers expired even when the actor is re
  const j = JSON.parse(d.text);
  assert.equal(j.code, "expired");
 });
+
+test("a session on a table past its expiry is expired, not merely idle", async () => {
+ // sessionFor checks the cached status but not the expiresAt column, so a
+ // table that aged out without the sweep flipping the status still serves its
+ // sessions. The check must read the column, like enter and watchActor now do.
+ const s = await newTable({ sides: "fixed", name: "Session expiry", tableName: "Session expiry" });
+ const { prisma } = await import("../dist/db.js");
+ await prisma.table.update({ where: { id: s.tableId }, data: { expiresAt: BigInt(Date.now() - 60_000) } });
+ const d = await api("POST", "/api/hello", { body: { tableId: s.tableId, token: s.token } });
+ assert.equal(d.status, 404, `hello on an expired table answered ${d.status}: ${d.text.slice(0, 120)}`);
+ const j = JSON.parse(d.text);
+ assert.equal(j.code, "expired");
+});

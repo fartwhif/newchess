@@ -1124,7 +1124,14 @@ export class TableActor {
       // tell a dead session from a live one, and it names the cause.
       throw new CommandError("expired_token", "that seat's code has been rotated");
     }
-    if (st.table.status === "expired") {
+    if (st.table.status === "expired" || st.table.expiresAt <= nowMs()) {
+      throw new CommandError("expired", "that table has expired");
+    }
+    // The cached copy may predate the table's expiry (a resident actor whose
+    // last request was before the TTL ran out). Read the column too, so an
+    // expired table cannot keep serving its sessions.
+    const fresh = await store.loadTable(this.tableId);
+    if (fresh.table.status === "expired" || fresh.table.expiresAt <= nowMs()) {
       throw new CommandError("expired", "that table has expired");
     }
     await store.sessionTouch(session.tokenHash, nowMs() + SESSION_IDLE_MS);

@@ -1,0 +1,51 @@
+# Bug hunt log
+
+One line per iteration: area, bug found (or "clean"), commit hash.
+Areas covered so far are listed so a later iteration does not repeat them.
+
+| # | Area | Result | Commit |
+|---|------|--------|--------|
+| 1 | chess clock validation (`init`, fractional/sub-ms bank) | BUG: `init` accepted any finite positive `wMs`/`bMs` then `Math.trunc`ed them — a 0.5 ms bank seated a table at clocks 0 (first tick flags white, game over); 60000.25 silently became 60000. Reachable from `POST /api/create` (route passes raw `Number()` through). Fix: refuse non-integers with `bad_config`. | f5516c2 |
+| 2 | chess `fold` vs heterogeneous payloads (`clock.tick` onto a no-bank state) | BUG: fold's `clock.tick` case checked the row for clocks, not the table, so a clocks-carrying row folded onto `clocks === null` CREATED banks + moved `clockAtMs` — diverging from `paceAssign`'s own rule; `tickOnce` persists the fold result, so a no-clock table could be flipped into a clocked one. Fix: guard assignment on `s.st.clocks !== null`. | c1344dd |
+| 3 | rate limiter / `trust proxy` (XFF bucket splitting) | BUG: `trust proxy: true` made `req.ip` the rightmost (client-writable) XFF entry, so a flood could rotate a left-hand entry per request and never hit the 429 wall — defeating the code-guessing rate limit. Fix: `trust proxy: 1` (the repo's nginx appends the real peer). | 60a035a |
+| 4 | `POST /api/create` clock bank ceiling (live-server probe) | BUG: `init` accepted any finite positive `wMs`/`bMs`; a body with `wMs: 1e21` reached `store.createTable`, Prisma refused the Int column ("Unable to fit value"), route answered unhandled 500. Fix: `BANK_MS_MAX` = 2^53−1 ceiling, `bad_config` refusal (matches `perMoveMs`'s own ceiling). | 0695e31 |
+| 5 | `POST /api/cmd` move field coercion (live-server probe) | BUG: `gameCommand` built the command with `String(body.from)`/`String(body.to)`; `String(["e4"]) === "e4"`, so `to:["e4"]` was ACCEPTED as a real move (200, pawn on e4, turn handed over). Fix: pass `from`/`to` through unstringified; the module's own `illegal_move` (409) refusal now fires. | 7aa349e |
+| 6 | `/w/<code>/events` query parsing (live-server probe) | BUG: `from`/`to`/`g` went to the stream/Prisma reads as raw `Number(query)`. `from=abc` → NaN → Prisma "Argument gte is missing" → 500; `g=1e21` is finite so it built stream id `g:<table>-1e+21`, which `parseStream` refuses → 500. Fix: non-numeric / non-safe-integer reads as the route default (from 1, to head, g = game in play), `Number.isSafeInteger`-guarded. | 7a4911e |
+| 7 | `/w/<code>/view` + `/stream` query parsing (live-server probe) | BUG: same bare `Number(query)` on `g`/`seq`; `view?g=1e21` → 500 in `parseStream` (and `/stream` had already committed to a 200 by then). Fix: same safe-integer default rule as the events route. | 11609bc |
+| 8 | HTTP body-parser error path (raw-socket probe: announce 1000-byte body, send half, hang up) | BUG: raw-body's "request aborted" BadRequestError has no `type`, so the error handler's two named body-parser failures missed it → unhandled 500 + stack-trace log for a client-side abort. Fix: map aborted bodies to 400 before the fall-through. | e5109d6 |
+| 9 | command gate on finished tables (`setListed`) | BUG: the finished-table gate refused everything but `rotateCode`, including `setListed on:false` — the one directory act a finished table needs (its finish-commit can die between the two writes, leaving a directory row no one can remove). Fix: unlisting a finished table passes; re-listing stays `game_over`. | 63bc008 |
+| 10 | finished-table gate exceptions (regression test for #9 + protocol §"game_over") | clean (test-only commit): `rotateCode` + organizer unlist answered on a finished table, move still `game_over`, driven with real commands. | 9656d9e |
+| 11 | dark-variant hiding across the finish line (live probe + fresh-handle test) | clean (test-only commit): a finished dark table's start goes public in the preview AND a fresh hiding handle built from the row answers the same way (`startIsSecret` false, `keysForTable` null) — the evicted-actor / second-process reader class the actor's cache cannot help. Also probed: redaction completeness on every `game.move` key, PGN refusal while running, start withheld from `table.created` while secret. | 247868d |
+| 12 | docs/protocol.md vs the #3/#9 fixes | BUG (doc drift): §7 still said "trust proxy set, so X-Forwarded-For decides" (now one hop) and §3 still said game_over answers every verb except rotateCode (setListed off is now the second exception). Fixed both. | e10f550 |
+| 13 | clock config surface (fractional `perMoveMs`) | BUG: `init` range-checked `perMoveMs` (1000..86400000) then stored `Math.trunc` — 1500.5 became a 1500 ms budget the table was never given. Same hole the bank had (#1). Fix: whole numbers or `bad_config`. | e7bfde4 |
+| 14 | PGN export (user-typed names in headers) | BUG: `exportFile` interpolated table/seat names verbatim into `[Event]`/`[White]`/`[Black]`; a `"` in a name ends the PGN value early (`[Event "Tab"le"]` parses as ENDED) and a raw `{` opens an unclosed comment. Fix: `pgnValue` escapes `\`, `"`, `{`, `}`. | 33d66d1 |
+| 15 | `POST /api/hello` tableId coercion | BUG: route did `String(b.tableId ?? "")`; `String(["ABCD1234"]) === "ABCD1234"`, so a JSON array carrying the id opened a full session through an address never typed as a string. Fix: non-string reads as "" → the regex's usual "no such table". | f2e2318 |
+| 16 | WS `hello` frame tableId coercion | BUG: the frame handler carried the same `String(msg.tableId ?? "")` coercion as #15; a JSON array opened a full session over the socket. Fix: non-string reads as "" → "no such table". | 0420698 |
+| 17 | `hello`/WS `streams` field (1e21 → malformed stream id) | BUG: `requestedStreams` accepted any `Number.isInteger` entry; 1e21 is an integer, so it built `g:<table>-1e+21`, which `parseStream` refuses → unhandled 500 on a caller-controlled field. Fix: `Number.isSafeInteger` guard; out-of-range stream numbers are skipped. | af8ca0b |
+| 18 | rematch reachability (finished-table gate) | BUG: the gate refused `propose {kind:"rematch"}` before the actor's complete rematch branch, so the client's *Rematch* button (shown exactly when `seriesResult !== null`) was a dead end — docs recorded it as unreachable. Fix: gate exempts a rematch offer AND its answer on a decided series; re-listing stays refused. | 7118960 |
+| 19 | docs/protocol.md vs the #18 rematch fix | BUG (doc drift): §9.1 still said rematch unreachable and §3's game_over sentence listed only two exceptions. Retargeted both. | 968db74 |
+| 20 | docs/spec-gap.md vs the #18 rematch fix | BUG (doc drift): header paragraph still measured rematch as unreachable. Retargeted; swapSides stays refused with its reason. | 33d7832 |
+| 21 | `POST /api/create` seriesLen ceiling (live-server probe) | BUG: `seriesLen` had no ceiling and lands in an Int column; 1e21 → Prisma "Unable to fit value" → unhandled 500 (same shape as #1's clock bank). Fix: clamp to 2^53−1. | f2a2407 |
+| 22 | `/w/<code>` read routes vs table expiry (live-server + DB probe) | BUG: a table past `expiresAt` (before the sweep tombstones it) still answered its LIVE board/log on `/view`, `/events`, `/stream`, while `enter` and the door said "expired". Fix: `watchActor` checks the column once for the whole door → 404 `expired`. | 3a6fab3 |
+| 23 | `enter` on an expired table with a resident actor (live-server + DB probe) | BUG: `enter`'s expiry check read the actor's CACHED state; a resident actor predating the expiry slid the TTL forward and admitted a new player on an expired table. Fix: read the column alongside the cached copy. | fe77154 |
+
+## Areas probed but clean (so far)
+
+- **FEN parser (`src/chess/fen.ts`)** — hand-crafted adversarial FENs: 7 fields,
+  nbsp separators, unknown piece letters, overflowing ranks, pawn-on-back-rank,
+  castling rights with missing king/rook, ep target on wrong rank / with occupied
+  squares / without the advancing pawn, halfmove/fullmove digit-cap and leading-zero
+  cases, leading/trailing whitespace, 20-digit numbers. All refused or accepted
+  correctly; normalized output re-parses. (Note: the `position` override path in
+  `init` skips the FEN refusal list, but it is only reachable from stored
+  server-written rows, not the wire — noted, not a bug.)
+- **codes.ts** — 200k random-string fuzz over all six kinds: zero throws, zero
+  unexpected accepts (the 8 "odd accepts" were valid codes containing foldable
+  chars I/L/O, which normalize correctly). Check-symbol math, `familyOfLength`,
+  grouping all consistent.
+- **chess rules generator** — perft 1–5 against published counts passes in the
+  suite; castling path/clear distinction, ep `from2`, promotion filtering,
+  `updateCastling` square-keyed ledger all reviewed and exercised.
+- **module.ts fold/tick/apply equivalence** — reviewed; takeback checkpoint rows,
+  proposal lapse on deadline-only tables, flag-writes-clocks-back all covered by
+  existing tests.

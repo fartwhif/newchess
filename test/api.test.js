@@ -3020,3 +3020,30 @@ test("a socket hello's tableId is a string, not anything String() can rescue", a
   assert.equal(frame.code, "unknown_table", `the array tableId should read as no such table: ${JSON.stringify(frame).slice(0, 120)}`);
   at.ws.close();
 });
+
+test("a hello whose streams name an impossible game is a refusal, not a 500", async () => {
+  // `requestedStreams` accepted any `Number.isInteger` entry, and 1e21 IS an
+  // integer: it built the stream id `g:<table>-1e+21`, which `parseStream`
+  // refuses - an unhandled 500 on a field the caller controls. The same
+  // safe-integer rule the query params got (7a4911e) belongs here: a stream
+  // number beyond the safe range is not a stream this server has.
+  const s = await newTable({ tableName: "Streams hunt", sides: "fixed" });
+  const res = await api("POST", "/api/hello", {
+    body: { tableId: s.tableId, token: s.token, streams: [1e21], lastSeen: {} },
+  });
+  assert.ok(res.status !== 500, `streams:[1e21] was answered ${res.status}: ${res.text.slice(0, 120)}`);
+  // The impossible stream is SKIPPED (it is not a stream this server has), so
+  // the hello answers with the table stream alone rather than crashing.
+  assert.equal(res.status, 200, `streams:[1e21] should be skipped, not fatal: ${res.text.slice(0, 120)}`);
+  assert.ok(res.json.tails[`t:${s.tableId}`], "the table stream still answers");
+  assert.ok(
+    !Object.keys(res.json.tails).some((k) => k.includes("e+")),
+    `no exponent-spelling stream id was built: ${Object.keys(res.json.tails).join(",")}`,
+  );
+  // A real game number still works once a game exists; with no game it is the
+  // actor's own "no game N" refusal, not a crash.
+  const none = await api("POST", "/api/hello", {
+    body: { tableId: s.tableId, token: s.token, streams: [99], lastSeen: {} },
+  });
+  assert.ok(none.status !== 500, `streams:[99] was answered ${none.status}`);
+});

@@ -357,7 +357,13 @@ function requestedStreams(tableId: string, requested: unknown): Set<string> {
   const list = Array.isArray(requested) ? requested : [requested];
   for (const r of list) {
     const n = Number(r);
-    if (Number.isInteger(n) && n > 0) {
+    // The safe-integer rule the query params carry (7a4911e): 1e21 IS an
+    // integer, and it built the stream id `g:<table>-1e+21`, which
+    // `parseStream` refuses - an unhandled 500 on a caller-controlled field.
+    // A number beyond the safe range is not a stream this server has, so it
+    // is skipped here and the caller gets the actor's own "no game N" for the
+    // numbers that are in range.
+    if (Number.isSafeInteger(n) && n > 0) {
       streams.add(gameStream(tableId, n));
     }
   }

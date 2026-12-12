@@ -506,7 +506,10 @@ and closes the socket when the code is `unknown_token`, `expired_token` or
 `expired` - a credential that no longer works is not worth a socket.
 
 `game_over` (403) is the answer to every verb except `rotateCode` on a
-`finished` table.
+`finished` table, and except `setListed` with `on` false - taking a finished
+table OFF the list is the one directory act it still needs (its finish commit
+takes it off in its own transaction, and a row that outlived it must still be
+removable); putting one BACK on stays `game_over`.
 
 ## 4. The three meanings of `seq`
 
@@ -938,9 +941,11 @@ the seat's own colour, without it it names none.
 
 ## 7. Rate limits and guess odds
 
-Token buckets keyed by IP (with `trust proxy` set, so `X-Forwarded-For` decides)
-and by verb class. Never per table: a per-table lockout lets anybody holding a
-watch link lock the real player out of their own game.
+Token buckets keyed by IP (with `trust proxy` set to exactly one hop, so the
+rightmost `X-Forwarded-For` entry - the one the repo's nginx appends - decides,
+and a client-written left entry cannot mint a fresh bucket per request) and by
+verb class. Never per table: a per-table lockout lets anybody holding a watch
+link lock the real player out of their own game.
 
 |class|routes|refill|burst|
 |---|---|---|---|

@@ -123,3 +123,8 @@ Areas covered so far are listed so a later iteration does not repeat them.
   transaction), maybeStartGame (guards, colorsForGame, start on every game),
   finishSeries (leader/awardedTo, takeOfferEvent no-double-log, unlist same commit),
   colorsForGame/winsOf/shouldFinishSeries/hashId/nudgeOf.
+- **actors.ts transport (code read)** — clean: fanout (redact per stream, one
+  stringify per event, queued() > WATCH_BUFFER_BYTES → stream.dropped + detach),
+  attach/detach (transient skip, presentExcept, presence.joined), enqueue (serialized
+  chain, SeqConflict warned, chain never rejects), touch (idle eviction when subs
+  empty, unref'd).

@@ -3047,3 +3047,49 @@ test("a hello whose streams name an impossible game is a refusal, not a 500", as
   });
   assert.ok(none.status !== 500, `streams:[99] was answered ${none.status}`);
 });
+
+test("a decided series can be run back: rematch reaches its verdict", async () => {
+  // The client shows *Rematch* exactly when `seriesResult !== null`
+  // (`paintTools`), and the server's rematch branch is complete - but the
+  // finished-table gate refused `propose` before the rematch logic was ever
+  // reached, so the button was a dead end (docs/protocol.md §9.1 recorded it as
+  // unreachable; feature-specs.md called it "a one-line exemption of the
+  // finished-table gate for one verb+kind"). The gate now exempts a rematch
+  // offer on a table whose series is decided; everything else stays refused.
+  const s = await newTable({
+    tableName: "Rematch hunt",
+    format: "bestOf",
+    seriesLen: 3,
+    sides: "fixed",
+  });
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  // Game 1: a move, then a resign by the seat not to move -> Dana leads.
+  let res = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e4" }, { label: "rm-open" });
+  assert.equal(res.status, 200, res.text);
+  res = await send(s.tableId, s.token, { type: "resign" }, { label: "rm-g1" });
+  assert.equal(res.status, 200, res.text);
+  // Intermission: both ready -> game 2.
+  res = await send(s.tableId, s.token, { type: "ready" }, { label: "rm-r1" });
+  assert.equal(res.status, 200, res.text);
+  res = await send(s.tableId, dana.json.token, { type: "ready" }, { label: "rm-r2" });
+  assert.equal(res.status, 200, res.text);
+  // Game 2: a resign by the same seat -> Dana leads 2-0, series decided.
+  res = await send(s.tableId, s.token, { type: "resign" }, { label: "rm-g2" });
+  assert.equal(res.status, 200, res.text);
+  const decided = await send(s.tableId, s.token, { type: "ping" }, { label: "rm-ping" });
+  assert.equal(decided.status, 200, decided.text);
+  assert.notEqual(decided.json.projection.table.seriesResult, null, "the series is decided");
+  // The rematch offer must now be ANSWERED, not refused by the finished gate.
+  const offer = await send(s.tableId, s.token, { type: "propose", kind: "rematch" }, { label: "rm-offer" });
+  assert.equal(offer.status, 200, `rematch propose on a decided series was refused: ${offer.status} ${offer.text.slice(0, 160)}`);
+  const offerId = offer.json.projection.table.offer?.id;
+  assert.ok(offerId, "the offer is open");
+  const accepted = await send(s.tableId, dana.json.token, { type: "respond", proposalId: offerId, accept: true }, { label: "rm-accept" });
+  assert.equal(accepted.status, 200, `rematch accept failed: ${accepted.status} ${accepted.text.slice(0, 160)}`);
+  assert.equal(accepted.json.projection.table.seriesResult, null, "the series result is cleared");
+  assert.ok(accepted.json.projection.table.gameNo >= 3, `a new game opened: gameNo ${accepted.json.projection.table.gameNo}`);
+  // And a move on the new game works: the table is live again.
+  const moved = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e4" }, { label: "rm-move" });
+  assert.equal(moved.status, 200, `a move after the rematch failed: ${moved.status} ${moved.text.slice(0, 160)}`);
+});

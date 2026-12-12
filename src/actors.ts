@@ -1318,15 +1318,24 @@ export class TableActor {
       // "answer the offer" and "the offer lapsed" cannot both be true.
       await this.lapseOffers(st);
       // `ping` was answered above, so every verb from here on has a seat.
-      // A finished table refuses play, and two acts are not play: reissuing a
-      // code (the holder's credential, still worth rotating after the game)
-      // and TAKING A FINISHED TABLE OFF the list. The commit that finishes a
-      // series takes the table off the list in its own transaction, so the
-      // directory can still carry a row for a table whose commit died between
-      // the two writes - and unlisting it is the one directory act a finished
-      // table needs. Putting one BACK on is still play-adjacent and refused.
+      // A finished table refuses play, and three acts are not play: reissuing a
+      // code (the holder's credential, still worth rotating after the game),
+      // TAKING A FINISHED TABLE OFF the list (the commit that finishes a series
+      // takes it off in its own transaction, so the directory can still carry a
+      // row for a table whose commit died between the two writes - unlisting it
+      // is the one directory act a finished table needs), and OFFERING A REMATCH
+      // (the client shows *Rematch* exactly when `seriesResult !== null`, and
+      // the rematch branch below is complete - refusing the offer here made the
+      // button a dead end; docs/protocol.md §9.1 recorded it as unreachable).
+      // Putting a table BACK on the list is still play-adjacent and refused.
+      // The offer AND its answer: a rematch offer that the gate lets out must
+      // also be answerable, or the run-back dies at the second half.
+      const rematchOffer =
+        (type === "propose" && body.kind === "rematch" && st.env.seriesResult !== null) ||
+        (type === "respond" && st.env.offer?.kind === "rematch");
       if (
         type !== "rotateCode" &&
+        !rematchOffer &&
         !(type === "setListed" && st.table.status === "finished" && body.on !== true && body.on !== "true") &&
         st.table.status === "finished"
       ) {

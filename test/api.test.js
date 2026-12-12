@@ -3001,3 +3001,22 @@ test("hello's tableId is a string, not anything String() can rescue", async () =
   const ok = await api("POST", "/api/hello", { body: { tableId: s.tableId, token: s.token } });
   assert.equal(ok.status, 200, ok.text);
 });
+
+test("a socket hello's tableId is a string, not anything String() can rescue", async () => {
+  // The frame handler did `String(msg.tableId ?? "")`, the same coercion the
+  // HTTP route carried (f2e2318 fixed that one): `String(["ABCD1234"])` is
+  // `"ABCD1234"`, so a JSON array carrying the id opened a full session over
+  // the socket. The tableId is an address on both transports.
+  const s = await newTable({ tableName: "Ws hello coerce", sides: "fixed" });
+  const at = connect();
+  await new Promise((resolve, reject) => {
+    if (at.ws.readyState === at.ws.OPEN) return resolve();
+    at.ws.once("open", resolve);
+    at.ws.once("error", reject);
+  });
+  at.ws.send(JSON.stringify({ type: "hello", tableId: [s.tableId], token: s.token }));
+  const frame = await at.frame((f) => f.type === "session" || f.ok === false, 4000);
+  assert.notEqual(frame.type, "session", `tableId:["${s.tableId}"] opened a session: ${JSON.stringify(frame).slice(0, 120)}`);
+  assert.equal(frame.code, "unknown_table", `the array tableId should read as no such table: ${JSON.stringify(frame).slice(0, 120)}`);
+  at.ws.close();
+});

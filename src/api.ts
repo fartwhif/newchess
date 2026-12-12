@@ -1179,7 +1179,11 @@ export function createApp(publicDir: string): AppHandle {
           await handleCommand(ws, state, type, msg);
           return;
         }
-        const tableId = String(msg.tableId ?? "");
+        // The same rule as the HTTP hello route (f2e2318): the tableId is an
+        // address, not a payload, so `String(["ABCD1234"])` must not rescue a
+        // JSON array into a session. A non-string reads as the empty string and
+        // answers the usual "no such table".
+        const tableId = typeof msg.tableId === "string" ? msg.tableId : "";
         const actor = type === "enter" ? await actorForCode(decodeForBody(msg.code)) : await actorForTable(tableId);
         const streams = requestedStreams(actor.tableId, msg.streams);
         const lastSeen = (msg.lastSeen && typeof msg.lastSeen === "object" ? msg.lastSeen : {}) as Record<string, number>;

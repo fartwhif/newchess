@@ -690,7 +690,11 @@ export function createApp(publicDir: string): AppHandle {
     route(async (req, res) => {
       const b = body(req);
       const token = bearer(req) || String(b.token ?? "");
-      const tableId = String(b.tableId ?? "");
+      // The tableId is an address, not a payload: `String(["ABCD1234"])` is
+      // `"ABCD1234"`, so a coerced field would let a JSON array open a session
+      // through an address the caller never typed as a string. A non-string is
+      // the same "no such table" the regex already answers for.
+      const tableId = typeof b.tableId === "string" ? b.tableId : "";
       const actor = await actorForTable(tableId);
       const streams = requestedStreams(tableId, b.streams);
       const lastSeen = (b.lastSeen && typeof b.lastSeen === "object" ? b.lastSeen : {}) as Record<string, number>;

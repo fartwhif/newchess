@@ -2984,3 +2984,20 @@ test("a PGN header value with a quote or brace is escaped, not emitted raw", asy
     assert.ok(!value.includes("{") || value.includes("\\{"), `unescaped brace in [${m[1]}]: ${line}`);
   }
 });
+
+test("hello's tableId is a string, not anything String() can rescue", async () => {
+  // The route did `String(b.tableId ?? "")`, and `String(["ABCD1234"])` is
+  // `"ABCD1234"`: a JSON array carrying the id passed the tableId check and
+  // opened a full session. The tableId is an address, not a payload - the same
+  // rule the move squares got (7aa349e) - so a non-string is refused, not
+  // coerced.
+  const s = await newTable({ tableName: "Hello coerce", sides: "fixed" });
+  const arr = await api("POST", "/api/hello", { body: { tableId: [s.tableId], token: s.token } });
+  assert.equal(arr.status, 404, `tableId:["${s.tableId}"] opened a session: ${arr.status}`);
+  assert.equal(arr.json.code, "unknown_table");
+  const num = await api("POST", "/api/hello", { body: { tableId: 12345, token: s.token } });
+  assert.equal(num.status, 404, `tableId:12345 was answered ${num.status}`);
+  // The string form still works.
+  const ok = await api("POST", "/api/hello", { body: { tableId: s.tableId, token: s.token } });
+  assert.equal(ok.status, 200, ok.text);
+});

@@ -29,6 +29,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
 | 22 | `/w/<code>` read routes vs table expiry (live-server + DB probe) | BUG: a table past `expiresAt` (before the sweep tombstones it) still answered its LIVE board/log on `/view`, `/events`, `/stream`, while `enter` and the door said "expired". Fix: `watchActor` checks the column once for the whole door → 404 `expired`. | 3a6fab3 |
 | 23 | `enter` on an expired table with a resident actor (live-server + DB probe) | BUG: `enter`'s expiry check read the actor's CACHED state; a resident actor predating the expiry slid the TTL forward and admitted a new player on an expired table. Fix: read the column alongside the cached copy. | fe77154 |
 | 24 | `sessionFor` on an expired table (live-server + DB probe) | BUG: `sessionFor` checked the cached status but not `expiresAt`; an aged-out table still served its sessions and a player's command slid the TTL forward. Fix: read the column alongside the cached copy. | 08d49da |
+| 25 | `sweep` dropping aged-out tombstones (in-process probe) | BUG: the sweep evicted actors for `res.expired` but not `res.dropped`, so a resident actor for a dropped table kept serving a state that no longer existed in the database. Fix: evict dropped tables' actors too. | 0518999 |
 
 ## Areas probed but clean (so far)
 

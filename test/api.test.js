@@ -2905,3 +2905,50 @@ test("the finished-table gate does not block rotateCode or an organizer's unlist
   const mv = await send(s.tableId, listed.token, { type: "move", from: "e2", to: "e4" }, { label: "movefin" });
   assert.equal(failureOf(mv), "game_over", "a move on a finished table is still refused");
 });
+
+test("a finished dark table stops hiding its opening position", async () => {
+  // The hiding rule keys on the table's STATUS: a table that has stopped
+  // playing has nobody left with an advantage to protect, and the opening
+  // position goes public with the log. But the actor's belief about the status
+  // is a cache of the row, and a read that arrives through a FRESH handle (a
+  // preview, a door page, a log read on a table whose actor was evicted) asked
+  // the rule with the CACHED status - still `live` - so a finished table kept
+  // withholding its start from exactly the readers that had no actor to update
+  // the cache. Reproduced on a real dark table driven to its last word.
+  const s = await newTable({
+    tableName: "Dark finish",
+    variant: "dark",
+    sides: "fixed",
+    start: "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+  });
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  // While it runs, the start is withheld from the preview.
+  const running = await api("POST", "/api/resolve", { body: { code: codeOf(s.projection, "watch") } });
+  assert.equal(running.status, 200, running.text);
+  assert.equal(running.json.preview.start, null, "a running dark table withholds its start");
+  // Drive it to its last word: one legal move, then a resign by the seat not
+  // to move (the simplest end this position allows).
+  const matt = s.token;
+  const first = await send(s.tableId, matt, { type: "move", from: "e2", to: "e3" }, { label: "e2e3" });
+  assert.equal(first.status, 200, `opening move failed: ${first.text.slice(0, 120)}`);
+  const over = await send(s.tableId, dana.json.token, { type: "resign" }, { label: "resignfin" });
+  assert.equal(over.status, 200, over.text);
+  const after = await api("POST", "/api/resolve", { body: { code: codeOf(s.projection, "watch") } });
+  assert.equal(after.status, 200, after.text);
+  assert.equal(after.json.preview.status, "finished", "the table is finished");
+  assert.notEqual(after.json.preview.start, null, "a finished dark table's start is public again");
+  assert.match(after.json.preview.start, /w - -/, "and it is the position the table opened from");
+  // The same rule from a handle that has never seen the table: a log read on a
+  // table whose actor was evicted (or a second process) builds a fresh hiding
+  // handle from the row, and the row's status is the truth the rule must ask
+  // with. A cached `live` there would keep withholding a finished table's
+  // start - the one reader class the actor's own cache cannot help.
+  const { hidingFor } = await import("../dist/hiding.js");
+  const { loadTable } = await import("../dist/store.js");
+  const row = await loadTable(s.tableId);
+  assert.equal(row.table.status, "finished", "the row says finished");
+  const fresh = hidingFor({ id: row.table.id, gameId: row.table.gameId, variant: row.table.variant });
+  assert.equal(await fresh.startIsSecret(row.table.status), false, "a fresh handle stops hiding a finished table's start");
+  assert.equal(await fresh.keysForTable(row.table.status), null, "and the table stream answers whole rows");
+});

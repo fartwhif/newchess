@@ -224,7 +224,17 @@ async function watchActor(code: string): Promise<{ actor: TableActor; canon: str
       "only a watch code belongs in a link; type the other kind into the door",
     );
   }
-  return { actor: await actorForCode(d.canon), canon: d.canon };
+  const actor = await actorForCode(d.canon);
+  // A table past its expiry is a dead table even before the sweep tombstones
+  // it: `enter` already answers "that table has expired" on the same row, and
+  // the door route refuses it - but the view/events/stream reads answered the
+  // LIVE board and log of a table whose expiry had passed, because they never
+  // checked the column. One verdict for the whole door, on every route.
+  const { table } = await loadTable(actor.tableId);
+  if (table.status === "expired" || table.status === "cancelled" || table.expiresAt <= Date.now()) {
+    throw new CommandError("expired", "that table has expired");
+  }
+  return { actor, canon: d.canon };
 }
 /**
  * One command body, from either transport's spelling. Fields may sit under

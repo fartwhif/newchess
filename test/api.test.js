@@ -3115,3 +3115,30 @@ test("a seriesLen beyond the column is clamped, not a 500", async () => {
   assert.equal(ok.status, 200, ok.text);
   assert.equal(ok.json.projection.table.seriesLen, 5);
 });
+
+test("a read on a table past its expiry answers expired, not its live board", async () => {
+  // The sweep tombstones a table when `expiresAt < now`, but a read that lands
+  // BEFORE the next sweep pass (or on a table the sweep has not reached) still
+  // finds the row: `/w/<code>/view` and `/w/<code>/events` answered the LIVE
+  // board and the live log of a table whose expiry had already passed, while
+  // `enter` on the same table says "that table has expired". The door route
+  // already checks; the two read routes did not.
+  const s = await newTable({ tableName: "Expired read", sides: "fixed" });
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  const res = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e4" }, { label: "exp-move" });
+  assert.equal(res.status, 200, res.text);
+  const watch = codeOf(s.projection, "watch");
+  // Expire it the way the sweep does: the column only.
+  const { prisma } = await import("../dist/db.js");
+  await prisma.table.update({ where: { id: s.tableId }, data: { expiresAt: BigInt(Date.now() - 1000) } });
+  const view = await api("GET", `/w/${watch}/view`);
+  assert.equal(view.status, 404, `view on an expired table answered ${view.status}: ${view.text.slice(0, 120)}`);
+  assert.equal(view.json.code, "expired");
+  const events = await api("GET", `/w/${watch}/events`);
+  assert.equal(events.status, 404, `events on an expired table answered ${events.status}`);
+  assert.equal(events.json.code, "expired");
+  // The door route already said so; it must keep saying so.
+  const door = await api("GET", `/w/${watch}`);
+  assert.equal(door.status, 404, `door on an expired table answered ${door.status}`);
+});

@@ -67,3 +67,22 @@ Areas covered so far are listed so a later iteration does not repeat them.
   misuse, not a server defect. `ping` is answered before the replay check, so it
   never collides. Unicode / null-byte / short cmdIds are refused by the
   `[0-9A-Za-z_-]{8,64}` gate.
+- **chess rules + module (in-process probes)** — clean: attackedBy pawn direction,
+  litSquares vision, pseudoMoves geometry, castling clear-vs-path sets, applyMove
+  rook-before-clear + ep + rights, updateCastling square ledger, inCheck, kingIndex,
+  positionString, classifyEnd (mate/stalemate), perft, threefold (knight shuffle →
+  draw at count 3), fifty-move (halfmove 99+quiet=100), takeback round-trip,
+  draw-by-agreement, resign, castling O-O, en passant, PGN castling notation +
+  header escaping, dark-variant fog (lit/unlit, check null to non-mover), fold
+  replay equivalence, tick clock accrual (bank + perMove deadline + reset).
+- **hiding.ts (in-process probes)** — clean: keysForGame null for finished/dead,
+  fields for live-unfinished; gameIsFinal; redactRows copies only touched rows and
+  nulls keys; START_KEY collision caught; startIsSecret false for dead tables and
+  no-start tables.
+- **store.ts (code read + probes)** — clean: parseStream strict regex (g: without
+  suffix rejected, 1e21 rejected), readEvents inclusive range, commitCommand
+  transaction (cmdId replay, series guard, table guarded updateMany, seq-ordered
+  events, P2002→SeqConflict), saveSnapshot/loadSnapshot, session functions, code
+  functions (claimCode maxUses=0 unbounded clause = #30 fix, rotateCode generation
+  revoke), seat functions (claimSeat guarded UPDATE), series functions (gameEndedAt
+  BigInt narrowing, hasEndedGame).

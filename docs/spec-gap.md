@@ -39,11 +39,13 @@ adds, are present in the code **format** only (`src/codes.ts` gives each a data
 length, and protocol section 1 shows `join:0` canonicalizes into `invite`'s
 lookup space) but are never minted, so M2 can introduce them without a format
 change. The entry, claim and reveal paths already treat `join` exactly as
-`invite` and `entrant` exactly as `resume`, so those paths are M2-ready with no
-M1 caller. The one exception is `rotateCode`, whose kind gate accepts only
-`watch`/`invite`/`resume`/`organizer` — M2 must widen it when it mints `join`
-and `entrant` (the tournament spec's "Join code leaked → rotate the Join code"
-remedy has no M1 caller until then).
+`invite`, so those paths are M2-ready with no M1 caller. Two exceptions M2
+must widen when it mints the other kinds: `rotateCode`'s kind gate accepts only
+`watch`/`invite`/`resume`/`organizer` (the tournament spec's "Join code leaked
+→ rotate the Join code" and "Entrant code stolen → the owner rotates it"
+remedies have no M1 caller until then), and the reusable-kind test
+(`actors.ts:999`) lists only `watch`/`resume`/`organizer`, so an `entrant` code
+is spend-once and reveals nothing on entry rather than behaving like `resume`.
 
 **2. An invite never expires on a clock.**
 table-spec section 2 gives the Invite a lifetime of "single-use, dies on claim,

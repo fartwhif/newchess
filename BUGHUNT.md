@@ -115,3 +115,11 @@ Areas covered so far are listed so a later iteration does not repeat them.
   registerModule rejects duplicate ids, resolveModule hasOwnProperty variant check
   (no prototype pollution), hiddenFieldsFor; games/chess.ts is the cycle-free
   registration leaf; constants.ts SQUARES/SQUARE_SET/isSquare/isPieceWire/DEFAULT_BOARD.
+- **actors.ts series flow (code read)** — clean: ready (intermission guard, both-ready
+  starts game or finishes series), leave (clearSeat + sessionKillSeat + notice),
+  propose (game-scope routing, abandon guards, rematch/endSeries/swapSides), respond
+  (no minimum age, rematch runs back, endSeries leader/draw), rotateCode (kind gate,
+  mayRotate, generation bump, rotated notice), setListed (organizer authority, single
+  transaction), maybeStartGame (guards, colorsForGame, start on every game),
+  finishSeries (leader/awardedTo, takeOfferEvent no-double-log, unlist same commit),
+  colorsForGame/winsOf/shouldFinishSeries/hashId/nudgeOf.

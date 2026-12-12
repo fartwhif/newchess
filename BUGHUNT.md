@@ -35,6 +35,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
 | 28 | `TOMBSTONE_DAYS` boot validation (test probe) | BUG: `TOMBSTONE_DAYS` is parsed with `Number()` and never checked; a malformed value makes the tombstone's `expiresAt` wrong — a negative value tombstones a table straight into "dropped". Fix: refuse to start when the knob is not a positive number. | 8eb4c73 |
 | 29 | `clampName` truncation at the name limit (in-process probe) | BUG: `clampName` sliced at `NAME_MAX` code units, cutting a surrogate pair in half and storing a lone surrogate (SQLite replaces it on read, so the stored name is not what the client typed). Fix: cut at a character boundary. | 77f4e7f |
 | 30 | `join`/`invite` code `maxUses` semantics (in-process probe) | BUG: the enter spendable check and `claimCode`'s budget clause treated `maxUses` 0 as spent, while every other check treats it as "unbounded" — an unbounded join/invite code was dead on arrival. Fix: bound only when `maxUses > 0`. | 6a1c86d |
+| 31 | `rotateCode` join-kind gap vs spec-gap claim (in-process probe) | BUG (doc drift): spec-gap claimed the rotate path treats `join` as `invite`, but `rotateCode`'s kind gate rejects `join`. Fixed the doc to name the exception M2 must widen. | 4719923 |
 
 ## Areas probed but clean (so far)
 

@@ -3106,6 +3106,11 @@ export async function sweep(): Promise<void> {
     for (const id of res.expired) {
       ACTORS.get(id)?.notifyExpired();
     }
+    // A dropped tombstone's rows are gone, so a resident actor for it would
+    // serve a state that no longer exists in the database. Evict it too.
+    for (const id of res.dropped) {
+      ACTORS.get(id)?.notifyExpired();
+    }
     if (idle || res.expired.length || res.dropped.length) {
       console.log(`sweep: ${idle} idle session(s), expired ${res.expired.length}, dropped ${res.dropped.length}`);
     }

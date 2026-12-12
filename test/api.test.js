@@ -3171,3 +3171,43 @@ test("a session on a table past its expiry is expired, not merely idle", async (
  const j = JSON.parse(d.text);
  assert.equal(j.code, "expired");
 });
+
+test("a resident actor for a table the sweep dropped is evicted", async () => {
+ // sweepExpired drops aged-out tombstones (the table row and its codes go), but
+ // the sweep loop only notifies actors for `res.expired`. A resident actor for a
+ // dropped table keeps serving its cached state until something else evicts it.
+ // The actor must be resident IN THIS PROCESS, so the table is made through the
+ // in-process store, not the loopback server (whose actors live in its own).
+ // The module registry is per-process too, so the chess module is registered here.
+ await import("../dist/games/chess.js");
+ const { sweep, actorCount, actorForCode } = await import("../dist/actors.js");
+ const { prisma } = await import("../dist/db.js");
+ const { createTable, setTablePending } = await import("../dist/store.js");
+ const { encodeCode, makeTableId } = await import("../dist/codes.js");
+ const id = makeTableId();
+ const invCanon = encodeCode("invite");
+ await createTable({
+   id, name: "Dropped eviction", gameId: "chess", variant: "standard",
+   config: {}, status: "lobby", format: "single", seriesLen: 1, sides: "fixed",
+   clockWMs: null, clockBMs: null, clockPMs: null,
+   expiresAt: Date.now() + 30 * DAY_MS,
+   codes: [{ kind: "invite", canon: invCanon, seat: 1, maxUses: 1 }],
+ });
+ await setTablePending(id, { v: 1, colorSeed: "", gameNo: 0, games: [], seriesOffset: 0, intermission: false, seriesResult: null, offer: null, absentSince: [null, null] });
+ const actor = await actorForCode(invCanon);
+ await actor.enter({ code: invCanon, name: "Alice" });
+ const before = actorCount();
+ assert.ok(before >= 1, "actor should be resident in this process");
+ // Age the tombstone out: a tombstone is dropped only when its own expiresAt
+ // (set to now + TOMBSTONE_DAYS at tombstone time) has passed, so force it old.
+ await prisma.table.update({
+   where: { id },
+   data: { status: "expired", expiresAt: BigInt(Date.now() - DAY_MS) },
+ });
+ await sweep();
+ const row = await prisma.table.findUnique({ where: { id } });
+ assert.equal(row, null, "table row should be gone");
+ const codesLeft = await prisma.code.count({ where: { tableId: id } });
+ assert.equal(codesLeft, 0, "codes should be gone");
+ assert.ok(actorCount() < before, "actor should be evicted");
+});

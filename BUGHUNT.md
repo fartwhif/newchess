@@ -111,3 +111,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
   ERR_SOCKET_BAD_PORT at boot (exit 1), PORT 0 valid; TABLE_TTL_DAYS/SESSION_IDLE_HOURS/
   TOMBSTONE_DAYS validated (#26-28); db.ts sqliteUrl validates file: URL, initDb
   asserts WAL + busy_timeout + SHAPE + primary keys at boot.
+- **games/index.ts + games/chess.ts + constants.ts (code read)** — clean:
+  registerModule rejects duplicate ids, resolveModule hasOwnProperty variant check
+  (no prototype pollution), hiddenFieldsFor; games/chess.ts is the cycle-free
+  registration leaf; constants.ts SQUARES/SQUARE_SET/isSquare/isPieceWire/DEFAULT_BOARD.

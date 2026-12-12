@@ -18,14 +18,20 @@ const publicDir = path.join(__dirname, "..", "public");
 const port = Number(process.env.PORT ?? 80);
 
 async function main(): Promise<void> {
-  // Two failures before a single request is served, both loud rather than
+  // Three failures before a single request is served, all loud rather than
   // surprising:
   // - a missing CODE_LOOKUPS_KEY/CODE_SEAL_KEY would otherwise mean a
   //   per-process random key, i.e. every code minted before a restart stops
   //   resolving;
   // - a wrong DATABASE_URL would otherwise fail on the first move instead of at
   //   boot (initDb applies the pragmas and asserts the row shape the queries
-  //   assume).
+  //   assume);
+  // - a malformed TTL knob would otherwise make TABLE_TTL_MS NaN, every
+  //   expiresAt NaN, and the first create a 500 instead of a refusal at boot.
+  const ttlDays = Number(process.env.TABLE_TTL_DAYS ?? 30);
+  if (!Number.isFinite(ttlDays) || ttlDays <= 0) {
+    throw new Error(`TABLE_TTL_DAYS must be a positive number, got ${JSON.stringify(process.env.TABLE_TTL_DAYS)}`);
+  }
   loadCodeKeys();
   await initDb();
 

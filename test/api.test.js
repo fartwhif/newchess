@@ -3211,3 +3211,12 @@ test("a resident actor for a table the sweep dropped is evicted", async () => {
  assert.equal(codesLeft, 0, "codes should be gone");
  assert.ok(actorCount() < before, "actor should be evicted");
 });
+
+test("a malformed TABLE_TTL_DAYS fails at boot, not on the first create", async () => {
+ // TABLE_TTL_DAYS is parsed with Number() and never checked, so a malformed
+ // value makes TABLE_TTL_MS NaN, expiresAt NaN, and the first create a 500
+ // ("the server could not answer that") instead of a loud boot failure.
+ const { code, stderr } = await startUntilExit({ TABLE_TTL_DAYS: "abc" });
+ assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
+ assert.match(stderr, /TABLE_TTL_DAYS|TTL/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
+});

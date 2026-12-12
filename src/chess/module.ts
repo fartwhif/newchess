@@ -315,6 +315,12 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
       if (!Number.isFinite(pm) || pm < PACE_MS_MIN || pm > PACE_MS_MAX) {
         return moduleError("bad_config", `clock.perMoveMs must be a whole number of ms from ${PACE_MS_MIN} to ${PACE_MS_MAX}`);
       }
+      // The same rule the bank carries: a fractional budget is a typo this
+      // server would silently re-write (1500.5 stored as 1500 is a budget the
+      // table was never given), so it is refused, not truncated.
+      if (!Number.isInteger(pm)) {
+        return moduleError("bad_config", "clock.perMoveMs must be a whole number of ms");
+      }
       perMove = Math.trunc(pm);
     }
     if (!hasW && perMove === null) {

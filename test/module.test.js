@@ -2661,3 +2661,26 @@ test("a bank beyond what the row can hold is refused, not a 500 at create time",
   });
   assert.ok(!("code" in fits), "a bank inside the safe-integer range passes");
 });
+
+// ------------------------------------------------------------------ perMoveMs whole ms (bug hunt 2026-12-12)
+
+test("a fractional per-move budget is refused, not truncated", () => {
+  // The bank already refuses fractions (a truncated bank is a bank nobody
+  // asked for, and below 1 ms it truncates to zero); `perMoveMs` had the same
+  // hole: 1500.5 passed the range check and was stored as 1500, so the table
+  // ran a budget it was never given. The refusal belongs in `init`, where the
+  // bank's is.
+  const st = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    clock: { perMoveMs: 1500.5 },
+    nowMs: 0,
+  });
+  assert.ok("code" in st, `init accepted perMoveMs 1500.5: perMove=${st.perMove}`);
+  assert.equal(st.code, "bad_config");
+  // Whole numbers still pass, at both ends of the range.
+  const lo = m.init({ variant: "standard", seatColor: { 0: "white", 1: "black" }, clock: { perMoveMs: 1000 }, nowMs: 0 });
+  assert.ok(!("code" in lo));
+  const hi = m.init({ variant: "standard", seatColor: { 0: "white", 1: "black" }, clock: { perMoveMs: 86_400_000 }, nowMs: 0 });
+  assert.ok(!("code" in hi));
+});

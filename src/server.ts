@@ -32,6 +32,10 @@ async function main(): Promise<void> {
   if (!Number.isFinite(ttlDays) || ttlDays <= 0) {
     throw new Error(`TABLE_TTL_DAYS must be a positive number, got ${JSON.stringify(process.env.TABLE_TTL_DAYS)}`);
   }
+  const idleHours = Number(process.env.SESSION_IDLE_HOURS ?? 24);
+  if (!Number.isFinite(idleHours) || idleHours <= 0) {
+    throw new Error(`SESSION_IDLE_HOURS must be a positive number, got ${JSON.stringify(process.env.SESSION_IDLE_HOURS)}`);
+  }
   loadCodeKeys();
   await initDb();
 

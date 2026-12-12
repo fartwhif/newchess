@@ -3220,3 +3220,12 @@ test("a malformed TABLE_TTL_DAYS fails at boot, not on the first create", async 
  assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
  assert.match(stderr, /TABLE_TTL_DAYS|TTL/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
 });
+
+test("a malformed SESSION_IDLE_HOURS fails at boot, not on the first session", async () => {
+ // SESSION_IDLE_HOURS is parsed with Number() and never checked, so a malformed
+ // value makes SESSION_IDLE_MS NaN and every idleExpiresAt NaN — a session that
+ // can never go idle and a sweep that can never drop it.
+ const { code, stderr } = await startUntilExit({ SESSION_IDLE_HOURS: "abc" });
+ assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
+ assert.match(stderr, /SESSION_IDLE_HOURS|idle/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
+});

@@ -751,7 +751,13 @@ export class TableActor {
         throw new CommandError("unknown_variant", resolved.message);
       }
       const format = ["single", "bestOf", "playN"].includes(String(input.format)) ? String(input.format) : "single";
-      const seriesLen = format === "single" ? 1 : Math.max(1, Math.trunc(Number(input.seriesLen) || 1));
+      // `seriesLen` lands in an Int column, so a length past the 64-bit signed
+      // range makes Prisma refuse the row and the route answer an unhandled 500
+      // (the clock bank carries the same ceiling, f5516c2). 2^53 - 1 is the
+      // largest integer a JSON number states exactly - far past any real series.
+      const SERIES_LEN_MAX = 2 ** 53 - 1;
+      const seriesLenRaw = format === "single" ? 1 : Math.trunc(Number(input.seriesLen) || 1);
+      const seriesLen = Math.min(SERIES_LEN_MAX, Math.max(1, seriesLenRaw));
       const sides = ["alternate", "random", "fixed"].includes(String(input.sides)) ? String(input.sides) : "alternate";
       // The pace and the start position are the two facts about a new table this file
       // deliberately does NOT interpret. `init` is the one place that says what a clock

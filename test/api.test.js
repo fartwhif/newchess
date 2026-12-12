@@ -3093,3 +3093,25 @@ test("a decided series can be run back: rematch reaches its verdict", async () =
   const moved = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e4" }, { label: "rm-move" });
   assert.equal(moved.status, 200, `a move after the rematch failed: ${moved.status} ${moved.text.slice(0, 160)}`);
 });
+
+test("a seriesLen beyond the column is clamped, not a 500", async () => {
+  // `seriesLen` is an Int column, and the create path did
+  // `Math.max(1, Math.trunc(Number(input.seriesLen) || 1))` with no ceiling:
+  // 1e21 truncated to a number past the 64-bit signed range, Prisma refused
+  // the row, and the route answered an unhandled 500 (same shape as the clock
+  // bank ceiling, f5516c2). The bank/deadline already carry ceilings in the
+  // module; the series length gets one here, at the largest integer a JSON
+  // number states exactly.
+  const res = await api("POST", "/api/create", {
+    body: { game: "chess", variant: "standard", format: "bestOf", seriesLen: 1e21, name: "A" },
+  });
+  assert.ok(res.status !== 500, `seriesLen:1e21 was answered ${res.status}: ${res.text.slice(0, 120)}`);
+  assert.equal(res.status, 200, `seriesLen:1e21 should clamp, not fail: ${res.text.slice(0, 120)}`);
+  assert.equal(res.json.projection.table.seriesLen, 2 ** 53 - 1, "clamped to the safe-integer ceiling");
+  // A normal length still passes through untouched.
+  const ok = await api("POST", "/api/create", {
+    body: { game: "chess", variant: "standard", format: "bestOf", seriesLen: 5, name: "A" },
+  });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.projection.table.seriesLen, 5);
+});

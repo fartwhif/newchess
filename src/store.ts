@@ -878,11 +878,14 @@ export function revealCode(sealedCode: string): string | null {
  */
 export async function claimCode(hmac: string): Promise<boolean> {
   const now = Math.trunc(Date.now());
+  // maxUses 0 means "unbounded" (a watch code), so the budget clause only binds
+  // a bounded code: `uses < maxUses` is false for every maxUses 0 row, which
+  // made an unbounded join/invite code dead on arrival.
   const moved = await prisma.$executeRaw`UPDATE codes
     SET uses = uses + 1, usedAt = COALESCE(usedAt, ${now})
     WHERE lookupHmac = ${hmac}
       AND revokedAt IS NULL
-      AND (revokedAt IS NOT NULL OR uses < maxUses)
+      AND (revokedAt IS NOT NULL OR maxUses = 0 OR uses < maxUses)
       AND (expiresAt IS NULL OR expiresAt > ${now})`;
   if (moved !== 1) {
     return false;

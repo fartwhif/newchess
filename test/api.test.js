@@ -3255,3 +3255,20 @@ test("a name truncated at the limit keeps whole characters, not lone surrogates"
  const last = stored.charCodeAt(stored.length - 1);
  assert.ok(!(last >= 0xd800 && last <= 0xdfff), `name ends in a lone surrogate: ${last}`);
 });
+
+test("a join code with an unbounded budget is not dead on arrival", async () => {
+ // Every other maxUses check in the codebase treats 0 as "unbounded" (a watch
+ // code), but the enter spendable check read `uses >= maxUses`, so a join code
+ // with maxUses 0 was refused as already spent. Join codes are never minted
+ // with 0 by the server, but M2 will, and the check must agree with the rest.
+ const { createActor } = await import("../dist/actors.js");
+ const { prisma } = await import("../dist/db.js");
+ const store = await import("../dist/store.js");
+ const { encodeCode } = await import("../dist/codes.js");
+ await import("../dist/games/chess.js");
+ const { actor } = await createActor({ game: "chess", variant: "standard", name: "Alice", tableName: "Join unbounded fix" });
+ const joinCanon = encodeCode("join");
+ await store.insertCode({ canon: joinCanon, tableId: actor.tableId, kind: "join", seat: 1, generation: 1, maxUses: 0 });
+ const s = await actor.enter({ code: joinCanon, name: "Bob" });
+ assert.equal(s.seat, 1, "an unbounded join code should seat its claimer");
+});

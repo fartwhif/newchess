@@ -893,7 +893,11 @@ export class TableActor {
         throw new CommandError(d.code, d.message);
       }
       const spendable = row.kind === "join" || row.kind === "invite";
-      if (spendable && (Number(row.uses) >= Number(row.maxUses) || (seat !== null && st.seats[seat].displayName !== null))) {
+      // maxUses 0 means "unbounded" everywhere else in this file (the reveal,
+      // projection and revokedOutcome checks all read `maxUses === 0 || uses <
+      // maxUses`), so the spendable check must agree: a bounded code is spent
+      // only when `uses >= maxUses` with maxUses > 0.
+      if (spendable && ((Number(row.maxUses) > 0 && Number(row.uses) >= Number(row.maxUses)) || (seat !== null && st.seats[seat].displayName !== null))) {
         throw new CommandError("claimed", "already claimed by somebody else");
       }
       return {

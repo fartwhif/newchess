@@ -2952,3 +2952,35 @@ test("a finished dark table stops hiding its opening position", async () => {
   assert.equal(await fresh.startIsSecret(row.table.status), false, "a fresh handle stops hiding a finished table's start");
   assert.equal(await fresh.keysForTable(row.table.status), null, "and the table stream answers whole rows");
 });
+
+test("a PGN header value with a quote or brace is escaped, not emitted raw", async () => {
+  // PGN's identifier section is `"value"` with the standard's escapes: a `"`
+  // inside the value is written `\"` and a brace is escaped too. The exporter
+  // interpolated the table name and the seat names verbatim, so a table named
+  // `Tab"le` produced `[Event "Tab"le"]` - a header a PGN reader parses as
+  // ENDED - and a player named `Al"ice` broke `[White ...]` the same way. The
+  // values are user-typed (clampName only strips control characters), so the
+  // escaping belongs in the renderer, not in the name rule.
+  const s = await newTable({ tableName: 'Tab"le', sides: "fixed" });
+  const dana = await enterAs(codeOf(s.projection, "invite"), 'Al"ice');
+  assert.equal(dana.status, 200, dana.text);
+  const mv = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e4" }, { label: "pgnescape" });
+  assert.equal(mv.status, 200, mv.text);
+  const file = await api("GET", `/w/${codeOf(s.projection, "watch")}/events?g=1&format=pgn`);
+  assert.equal(file.status, 200, file.text);
+  assert.ok(file.text.includes('[Event "Tab\\"le"]'), `the table name is escaped: ${file.text.split("\n")[0]}`);
+  // Dana sits in seat 1 (black) on a fixed-sides table, so her name is the one
+  // that carries the quote into a header.
+  assert.ok(file.text.includes('[Black "Al\\"ice"]'), `the black name is escaped: ${file.text.split("\n").find((l) => l.startsWith("[Black"))}`);
+  // No raw quote may survive inside any identifier value: every `[Key "value"]`
+  // line must have its quotes balanced after the escapes.
+  for (const line of file.text.split("\n")) {
+    const m = /^\[([A-Za-z0-9]+) "(.*)"\]$/.exec(line);
+    if (!m) continue;
+    const value = m[2];
+    // Unescaped quotes: a `"` not preceded by a backslash.
+    const raw = value.replace(/\\./g, "").includes('"');
+    assert.ok(!raw, `unescaped quote in [${m[1]}]: ${line}`);
+    assert.ok(!value.includes("{") || value.includes("\\{"), `unescaped brace in [${m[1]}]: ${line}`);
+  }
+});

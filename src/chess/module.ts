@@ -1516,6 +1516,18 @@ function moveText(p: Record<string, unknown>): string {
  * in the stream, and the log grows, it never shrinks - so the text is the move list
  * that remains, with the undo rendered as a comment naming how many plies went back.
  */
+/**
+ * One identifier-section value, escaped the way PGN's standard says: a quote
+ * and a brace are written with a backslash, because the value sits inside
+ * `"..."` and a raw quote ends the value early (`[Event "Tab"le"]` parses as
+ * an ENDED header), and a raw brace opens a comment the rest of the line never
+ * closes. The table name and the seat names are user-typed text, so this is
+ * the renderer's job, not the name rule's.
+ */
+function pgnValue(v: string): string {
+  return v.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/[{}]/g, (c) => "\\" + c);
+}
+
 function exportFile(ctx: ExportContext): { text: string; mediaType: string } | ModuleError {
   const rows = ctx.events;
   if (hidesInformation(ctx.variant) && !rows.some((e) => e.type === "game.ended")) {
@@ -1524,12 +1536,12 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
   const ended = rows.find((e) => e.type === "game.ended");
   const endPayload = ended ? (ended.payload as Record<string, unknown>) : null;
   const headers = [
-    `[Event "${ctx.tableName}"]`,
-    `[Site "${ctx.site}"]`,
+    `[Event "${pgnValue(ctx.tableName)}"]`,
+    `[Site "${pgnValue(ctx.site)}"]`,
     ...dateHeaders(rows.length > 0 ? rows[0].ts : 0),
     `[Round "${ctx.gameNo}"]`,
-    `[White "${ctx.whiteName ?? "?"}"]`,
-    `[Black "${ctx.blackName ?? "?"}"]`,
+    `[White "${pgnValue(ctx.whiteName ?? "?")}"]`,
+    `[Black "${pgnValue(ctx.blackName ?? "?")}"]`,
     `[Result "${resultOf(endPayload)}"]`,
     // A bank is the seconds each side starts with; a deadline-only table's pace is
     // the seconds one move must fit inside; no pace at all is PGN's `-`. A table

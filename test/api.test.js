@@ -2882,3 +2882,26 @@ test("the organizer can take a FINISHED table off the list", async () => {
   const again = await send(s.tableId, listed.token, { type: "setListed", on: true }, { label: "listagain" });
   assert.equal(failureOf(again), "game_over", "putting a finished table BACK on the list is still refused");
 });
+
+test("the finished-table gate does not block rotateCode or an organizer's unlist", async () => {
+  // docs/protocol.md: "`game_over` (403) is the answer to every verb except
+  // `rotateCode` on a `finished` table." The gate carried the exception for
+  // `rotateCode` but not for the directory act a finished table still needs:
+  // taking it OFF the list. Both are now answered on a finished table; putting
+  // one BACK on stays refused. Driven with real commands only.
+  const s = await newTable({ tableName: "Gate hunt", sides: "fixed" });
+  const listed = await listThis(s);
+  const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+  assert.equal(dana.status, 200, dana.text);
+  const over = await send(s.tableId, listed.token, { type: "resign" }, { label: "finishgate" });
+  assert.equal(over.status, 200, over.text);
+  // rotateCode on a finished table: the protocol's one exception.
+  const rot = await send(s.tableId, listed.token, { type: "rotateCode", kind: "watch" }, { label: "rotfin" });
+  assert.equal(rot.status, 200, `rotateCode on a finished table was refused: ${rot.status} ${rot.text.slice(0, 120)}`);
+  // setListed on:false (the directory act) on a finished table.
+  const off = await send(s.tableId, listed.token, { type: "setListed", on: false }, { label: "offin" });
+  assert.equal(off.status, 200, `setListed off on a finished table was refused: ${off.status} ${off.text.slice(0, 120)}`);
+  // A move is still game_over.
+  const mv = await send(s.tableId, listed.token, { type: "move", from: "e2", to: "e4" }, { label: "movefin" });
+  assert.equal(failureOf(mv), "game_over", "a move on a finished table is still refused");
+});

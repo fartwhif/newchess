@@ -33,6 +33,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
 | 26 | `TABLE_TTL_DAYS` boot validation (live-server + test probe) | BUG: `TABLE_TTL_DAYS` is parsed with `Number()` and never checked; a malformed value makes `TABLE_TTL_MS` NaN, every `expiresAt` NaN, and the first create a 500. Fix: refuse to start when the knob is not a positive number. | 3cbcaf9 |
 | 27 | `SESSION_IDLE_HOURS` boot validation (test probe) | BUG: `SESSION_IDLE_HOURS` is parsed with `Number()` and never checked; a malformed value makes `SESSION_IDLE_MS` NaN and every `idleExpiresAt` NaN — a session that can never go idle. Fix: refuse to start when the knob is not a positive number. | 7bef625 |
 | 28 | `TOMBSTONE_DAYS` boot validation (test probe) | BUG: `TOMBSTONE_DAYS` is parsed with `Number()` and never checked; a malformed value makes the tombstone's `expiresAt` wrong — a negative value tombstones a table straight into "dropped". Fix: refuse to start when the knob is not a positive number. | 8eb4c73 |
+| 29 | `clampName` truncation at the name limit (in-process probe) | BUG: `clampName` sliced at `NAME_MAX` code units, cutting a surrogate pair in half and storing a lone surrogate (SQLite replaces it on read, so the stored name is not what the client typed). Fix: cut at a character boundary. | 77f4e7f |
 
 ## Areas probed but clean (so far)
 

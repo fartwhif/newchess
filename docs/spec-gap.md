@@ -12,11 +12,12 @@ a bug, or a deliberate choice for a contract.
 
 Measured runtime gaps belong to `docs/protocol.md` section 9, which carries the
 status codes, and are not restated here. What that section still measures after
-this build: `rematch` is unreachable (the finished-table gate fires before the
-rematch branch), and `swapSides` is refused - #15 records why that one is a
-decision rather than a missing feature. `takeback`, `extend` and `shorten` were on
-that list and left it: each now reaches a verdict, and the two that changed a
-game's own state (#13, #15) belong to the body of this file, where the reason is.
+this build: `swapSides` is refused - #15 records why that one is a decision
+rather than a missing feature. `takeback`, `extend` and `shorten` were on that
+list and left it: each now reaches a verdict, and the two that changed a game's
+own state (#13, #15) belong to the body of this file, where the reason is.
+`rematch` left it too: the finished-table gate now exempts a rematch offer and
+its answer on a decided series, so the run-back reaches its verdict.
 
 ## Deviations from `table-spec.md`
 

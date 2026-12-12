@@ -36,6 +36,10 @@ async function main(): Promise<void> {
   if (!Number.isFinite(idleHours) || idleHours <= 0) {
     throw new Error(`SESSION_IDLE_HOURS must be a positive number, got ${JSON.stringify(process.env.SESSION_IDLE_HOURS)}`);
   }
+  const tombstoneDays = Number(process.env.TOMBSTONE_DAYS ?? 90);
+  if (!Number.isFinite(tombstoneDays) || tombstoneDays <= 0) {
+    throw new Error(`TOMBSTONE_DAYS must be a positive number, got ${JSON.stringify(process.env.TOMBSTONE_DAYS)}`);
+  }
   loadCodeKeys();
   await initDb();
 

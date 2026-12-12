@@ -3229,3 +3229,12 @@ test("a malformed SESSION_IDLE_HOURS fails at boot, not on the first session", a
  assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
  assert.match(stderr, /SESSION_IDLE_HOURS|idle/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
 });
+
+test("a malformed TOMBSTONE_DAYS fails at boot, not on the first sweep", async () => {
+ // TOMBSTONE_DAYS is parsed with Number() and never checked, so a malformed
+ // value makes the tombstone's expiresAt wrong — a negative value tombstones a
+ // table straight into "dropped", collapsing the expired→unknown two-stage story.
+ const { code, stderr } = await startUntilExit({ TOMBSTONE_DAYS: "abc" });
+ assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
+ assert.match(stderr, /TOMBSTONE_DAYS|tombstone/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
+});

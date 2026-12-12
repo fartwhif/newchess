@@ -951,7 +951,18 @@ export class TableActor {
         throw new CommandError("unknown", "no table has ever issued that code");
       }
       const st = await this.load();
-      if (st.table.status === "expired" || st.table.status === "cancelled" || st.table.expiresAt <= nowMs()) {
+      // The cached copy may predate the table's expiry (a resident actor whose
+      // last request was before the TTL ran out). Read the column too, so an
+      // expired table cannot slide its TTL forward by being entered.
+      const fresh = await store.loadTable(this.tableId);
+      if (
+        st.table.status === "expired" ||
+        st.table.status === "cancelled" ||
+        fresh.table.status === "expired" ||
+        fresh.table.status === "cancelled" ||
+        st.table.expiresAt <= nowMs() ||
+        fresh.table.expiresAt <= nowMs()
+      ) {
         throw new CommandError("expired", "that table has expired");
       }
       const role = asRole(row.kind);

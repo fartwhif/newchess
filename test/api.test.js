@@ -3142,3 +3142,19 @@ test("a read on a table past its expiry answers expired, not its live board", as
   const door = await api("GET", `/w/${watch}`);
   assert.equal(door.status, 404, `door on an expired table answered ${door.status}`);
 });
+
+test("enter on a table past its expiry answers expired even when the actor is resident", async () => {
+ // enter's expiry check reads the actor's CACHED state; a resident actor whose
+ // table expired after its last request slides the TTL forward and accepts the
+ // claim. The check must read the column, like watchActor now does.
+ const s = await newTable({ sides: "fixed", name: "Expiry enterer", tableName: "Expiry enterer" });
+ const { prisma } = await import("../dist/db.js");
+ // Expire the table.
+ await prisma.table.update({ where: { id: s.tableId }, data: { expiresAt: BigInt(Date.now() - 60_000) } });
+ // A second player tries to enter with a fresh invite.
+ const inv = s.projection.codes.find((c) => c.kind === "invite").code;
+ const d = await api("POST", "/api/enter", { body: { code: inv, name: "Latecomer" } });
+ assert.equal(d.status, 404, `enter on an expired table answered ${d.status}: ${d.text.slice(0, 120)}`);
+ const j = JSON.parse(d.text);
+ assert.equal(j.code, "expired");
+});

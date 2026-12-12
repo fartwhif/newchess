@@ -830,15 +830,27 @@ export function createApp(publicDir: string): AppHandle {
       // `preview`; these are the routes a saved link actually hits.)
       await actor.assertDoor(req.params.code);
       const tableId = actor.tableId;
-      const askedGame = Number(req.query.g ?? 0);
+      // A `g`/`from`/`to` that is not a number, or is a number no stream or seq
+      // can carry (NaN, or beyond the safe-integer range where `String(1e21)`
+      // is `"1e+21"` and `parseStream` refuses it), is a query that says
+      // nothing - and the route's own defaults are what "nothing" means here:
+      // the game in play, from the first row, to the head. Handing one of those
+      // downstream instead built a stream id `parseStream` refuses
+      // (`g:<table>-1e+21`) and a Prisma filter it rejects (`Argument gte is
+      // missing`) - both unhandled 500s.
+      const askedGameRaw = Number(req.query.g ?? 0);
+      const askedGame = Number.isSafeInteger(askedGameRaw) && askedGameRaw >= 0 ? askedGameRaw : 0;
       const formatRaw = req.query.format;
       if (formatRaw !== undefined && formatRaw !== "json" && formatRaw !== "pgn") {
         throw new CommandError("bad_command", "format is pgn or json");
       }
       const wantPgn = formatRaw === "pgn";
-      const from = Number(req.query.from ?? 1);
+      const fromRaw = Number(req.query.from ?? 1);
+      const from = Number.isSafeInteger(fromRaw) && fromRaw >= 1 ? fromRaw : 1;
       const toRaw = req.query.to;
-      const to = toRaw === undefined ? null : Number(toRaw);
+      const toRawNum = toRaw === undefined ? null : Number(toRaw);
+      const to =
+        toRawNum === null || (Number.isSafeInteger(toRawNum) && toRawNum >= 1) ? toRawNum : null;
 
       // ---- the text file: one game, whole, rendered by the module that wrote the rows.
       if (wantPgn) {

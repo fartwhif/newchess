@@ -2789,3 +2789,22 @@ test("a move whose from/to are not strings is refused, not stringified into a mo
   assert.notEqual(view.json.projection.board.e4, "pawn-white", "e4 still holds no white pawn");
   assert.equal(view.json.projection.ply ?? 0, 0, "no ply was committed");
 });
+
+test("a non-numeric seq in a log-read query is the head, not a NaN that 500s", async () => {
+  // `from`/`to`/`g`/`seq` arrive as `Number(query)` and were handed to the
+  // stream/Prisma reads unvalidated. A non-numeric value became NaN:
+  //   - `?from=abc` reached Prisma as `seq: { gte: NaN }` -> "Argument `gte` is
+  //     missing" -> an unhandled 500;
+  //   - `?g=1e21` built the stream id `g:<table>-1e+21`, which `parseStream`
+  //     refuses -> another unhandled 500.
+  // A NaN is the query saying nothing, so it reads as the route's own default
+  // (from 1, to the head, g = the game in play) instead of crashing the read.
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]], tableName: "NaN hunt" });
+  const bad = await api("GET", `/w/${p.watch}/events?from=abc`);
+  assert.equal(bad.status, 200, `?from=abc was answered ${bad.status}: ${bad.text.slice(0, 120)}`);
+  assert.ok(Array.isArray(bad.json.events), "the read answers its rows");
+  const badG = await api("GET", `/w/${p.watch}/events?g=1e21`);
+  assert.equal(badG.status, 200, `?g=1e21 was answered ${badG.status}: ${badG.text.slice(0, 120)}`);
+  const badSeq = await api("GET", `/w/${p.watch}/view?seq=abc`);
+  assert.equal(badSeq.status, 200, `?seq=abc was answered ${badSeq.status}`);
+});

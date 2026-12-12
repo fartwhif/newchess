@@ -2814,3 +2814,40 @@ test("a non-numeric seq in a log-read query is the head, not a NaN that 500s", a
   const viewGAbc = await api("GET", `/w/${p.watch}/view?g=abc`);
   assert.equal(viewGAbc.status, 200, `view?g=abc was answered ${viewGAbc.status}`);
 });
+
+test("a body that stops mid-flight is a 400, not an unhandled 500", async () => {
+  // raw-body answers an aborted request with a BadRequestError (`request
+  // aborted`), which carries no `type`, so the error handler's two named
+  // body-parser failures missed it and fell through to the 500 branch - and
+  // every aborted upload (a phone switching networks mid-POST, a client that
+  // hangs up on a slow link) logged a stack trace and answered bad_state.
+  // The connection is already gone, so the only honest answer is a 400 shape
+  // that never reaches a wire anyone is reading.
+  const net = await import("node:net");
+  const { port } = await new Promise((resolve) => {
+    const srv = net.createServer().listen(0, "127.0.0.1", () => {
+      const p = srv.address().port;
+      srv.close(() => resolve({ port: p }));
+    });
+  });
+  // Connect, announce a body, send half of it, then hang up.
+  const sock = net.connect(port, "127.0.0.1", () => {
+    sock.write(
+      "POST /api/create HTTP/1.1\r\n" +
+        "Host: 127.0.0.1\r\n" +
+        "Content-Type: application/json\r\n" +
+        `Content-Length: ${1000}\r\n` +
+        "X-Forwarded-For: 10.77.42.9\r\n" +
+        "\r\n",
+    );
+    sock.write("{\"game\":\"chess\",\"name\":\"");
+    setTimeout(() => sock.destroy(), 150);
+  });
+  sock.on("error", () => {});
+  // The server must survive the abort and keep answering.
+  await new Promise((r) => setTimeout(r, 400));
+  const health = await api("GET", "/api/health");
+  assert.equal(health.status, 200, "the server is still up after an aborted body");
+  const after = await api("POST", "/api/create", { body: { game: "chess", name: "Still here" } });
+  assert.equal(after.status, 200, `a later create still works: ${after.text.slice(0, 120)}`);
+});

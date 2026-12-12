@@ -1091,6 +1091,15 @@ export function createApp(publicDir: string): AppHandle {
       fail(res, 400, "bad_command", e.type === "entity.too.large" ? "that body is too large" : "that body is not JSON");
       return;
     }
+    // raw-body answers a request that stopped mid-body (a client hanging up,
+    // a phone switching networks) with a BadRequestError named "request
+    // aborted" - no `type`, so the two named failures above miss it. It is a
+    // client-side failure, not a server fault: 400, and no stack trace for
+    // something the server did not do.
+    if (e && e.status === 400 && /aborted/i.test(e.message ?? "")) {
+      fail(res, 400, "bad_command", "that request stopped before its body arrived");
+      return;
+    }
     console.error(`request failed: ${(err as Error)?.stack ?? String(err)}`);
     if (!res.headersSent) {
       fail(res, 500, "bad_state", "the server could not answer that");

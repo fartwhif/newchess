@@ -2609,3 +2609,29 @@ test("a sub-millisecond bank is refused, not truncated into an instant flag", ()
   assert.ok(!("code" in ok));
   assert.deepEqual(ok.st.clocks, { w: 60000, b: 60000 });
 });
+
+// ------------------------------------------------------------------ fold: banks are a
+// property of the TABLE, not of the row (bug hunt 2026-12-12)
+
+test("a clock.tick row never assigns banks to a table that has none", () => {
+  // `paceAssign`'s own rule, stated for the fold: banks and their instant are
+  // assigned only when the table has banks. The fold's `clock.tick` case checked
+  // the ROW (`typeof c.w === "number"`) and not the table, so a row carrying
+  // clocks folded onto a no-bank state CREATED them - the state and the fold
+  // diverged, and the divergence was persisted by `tickOnce` (the fold result
+  // becomes the slot's state), flipping a no-clock table into a clocked one.
+  const plain = state({}, { position: false });
+  assert.equal(plain.st.clocks, null, "the table starts with no banks");
+  const row = { type: "clock.tick", payload: { clocks: { w: 5, b: 5 }, at: 1 } };
+  const folded = m.fold(plain, row);
+  assert.equal(folded.st.clocks, null, "a row cannot give a no-bank table banks");
+  assert.equal(folded.clockAtMs, plain.clockAtMs, "and cannot move its accrual base");
+  // The banked table still assigns, as before.
+  const timed = state({}, { position: false, clock: { wMs: 9000, bMs: 9000 } });
+  const assigned = m.fold(timed, row);
+  assert.deepEqual(assigned.st.clocks, { w: 5, b: 5 });
+  assert.equal(assigned.clockAtMs, 1);
+  // A no-bank table's `tick` emits nothing anyway; this locks the fold side of
+  // the same rule so a hand-edited or replayed row cannot smuggle clocks in.
+  assert.deepEqual(m.tick(plain, 10_000, null), []);
+});

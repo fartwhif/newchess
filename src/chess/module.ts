@@ -1112,7 +1112,13 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
     }
     case "clock.tick": {
       const c = p.clocks as { w?: number; b?: number };
-      if (c && typeof c.w === "number" && typeof c.b === "number") {
+      // Banks are a property of the TABLE, not of the row: `paceAssign` states
+      // the rule for the live path ("banks and their instant only when the
+      // table has banks"), and the fold must state the same one. Checking the
+      // row alone would let a clocks-carrying row fold onto a no-bank state
+      // and CREATE banks there - the fold diverging from the state it is
+      // supposed to reproduce, and `tickOnce` persisting the divergence.
+      if (s.st.clocks !== null && c && typeof c.w === "number" && typeof c.b === "number") {
         s.st.clocks = { w: c.w, b: c.b };
         s.clockAtMs = Number(p.at) || s.clockAtMs;
       }

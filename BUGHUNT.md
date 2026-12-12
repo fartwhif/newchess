@@ -28,6 +28,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
 | 21 | `POST /api/create` seriesLen ceiling (live-server probe) | BUG: `seriesLen` had no ceiling and lands in an Int column; 1e21 → Prisma "Unable to fit value" → unhandled 500 (same shape as #1's clock bank). Fix: clamp to 2^53−1. | f2a2407 |
 | 22 | `/w/<code>` read routes vs table expiry (live-server + DB probe) | BUG: a table past `expiresAt` (before the sweep tombstones it) still answered its LIVE board/log on `/view`, `/events`, `/stream`, while `enter` and the door said "expired". Fix: `watchActor` checks the column once for the whole door → 404 `expired`. | 3a6fab3 |
 | 23 | `enter` on an expired table with a resident actor (live-server + DB probe) | BUG: `enter`'s expiry check read the actor's CACHED state; a resident actor predating the expiry slid the TTL forward and admitted a new player on an expired table. Fix: read the column alongside the cached copy. | fe77154 |
+| 24 | `sessionFor` on an expired table (live-server + DB probe) | BUG: `sessionFor` checked the cached status but not `expiresAt`; an aged-out table still served its sessions and a player's command slid the TTL forward. Fix: read the column alongside the cached copy. | 08d49da |
 
 ## Areas probed but clean (so far)
 

@@ -132,3 +132,6 @@ Areas covered so far are listed so a later iteration does not repeat them.
   close, writableLength queued, id/data framing), wsSubscriber (readyState check,
   bufferedAmount queued), handleFrame (JSON not-an-object refusal keeps transport
   open, tableId non-string #16, requestedStreams safe-integer #17).
+- **api.ts routes (code read)** — clean: create (raw clock/hints/start to the actor,
+  String() name/tableName), live (limit clamped [1,LIST_MAX], listListed expiry +
+  status filter, watch-code-required, hides from the module), health.

@@ -58,3 +58,12 @@ Areas covered so far are listed so a later iteration does not repeat them.
 - **module.ts fold/tick/apply equivalence** — reviewed; takeback checkpoint rows,
   proposal lapse on deadline-only tables, flag-writes-clocks-back all covered by
   existing tests.
+- **cmdId idempotency scope (in-process probe)** — clean: a cmdId reused across
+  command types (move then resign with the same id) returns the first command's
+  stored ack, but that is the documented contract — `cmdId` is client-generated
+  and "a repeat of a committed `cmdId` returns the stored ack" (protocol §3,
+  schema `Command` comment), and the client mints a fresh `crypto.randomUUID()`
+  per command (`client/src/cmd.ts` `newCmdId`). A cross-type collision is client
+  misuse, not a server defect. `ping` is answered before the replay check, so it
+  never collides. Unicode / null-byte / short cmdIds are refused by the
+  `[0-9A-Za-z_-]{8,64}` gate.

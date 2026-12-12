@@ -282,6 +282,14 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
       if (!Number.isFinite(w) || !Number.isFinite(b) || w <= 0 || b <= 0) {
         return moduleError("bad_config", "clock.wMs and clock.bMs must both be positive numbers");
       }
+      // A bank is stored truncated to whole ms, so ANY fractional bank is a
+      // typo this server would silently re-write: 0.5 ms truncates to ZERO (a
+      // table seated with clocks already at zero, flagged on the first tick)
+      // and 60000.25 ms truncates to a bank that is not the one asked for.
+      // Refuse fractions at the door instead of guessing at the truncation.
+      if (!Number.isInteger(w) || !Number.isInteger(b)) {
+        return moduleError("bad_config", "clock.wMs and clock.bMs must be whole numbers of ms");
+      }
       st.clocks = { w: Math.trunc(w), b: Math.trunc(b) };
     }
     if (clock.perMoveMs !== undefined && clock.perMoveMs !== null) {

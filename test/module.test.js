@@ -225,9 +225,13 @@ test("init defaults are the platform's: seats to colours, no clocks, start count
   assert.deepEqual(swapped.seatColor, { 0: "black", 1: "white" });
   assert.equal(swapped.st.turn, "white", "the colour to move does not change with the seat map");
 
-  const timed = m.init({ clock: { wMs: 5000.9, bMs: 3000 }, nowMs: 42 });
-  assert.deepEqual(timed.st.clocks, { w: 5000, b: 3000 }, "clocks are truncated to whole ms");
+  // A fractional bank is a typo, not a truncation: refusing it is what stops
+  // `Math.trunc` from seating a table at zero (see the sub-ms test below).
+  const timed = m.init({ clock: { wMs: 5000, bMs: 3000 }, nowMs: 42 });
+  assert.deepEqual(timed.st.clocks, { w: 5000, b: 3000 }, "whole-ms banks pass through");
   assert.equal(timed.clockAtMs, 42, "nowMs is the instant the clocks were true at");
+  const frac = m.init({ clock: { wMs: 5000.9, bMs: 3000 }, nowMs: 42 });
+  assert.ok("code" in frac, "a fractional bank is refused");
 });
 
 // --------------------------------------------------------------------------- apply
@@ -2569,4 +2573,39 @@ test("a deadline-only table writes no clock rows, and a banked one writes at mos
     "the same table with a bank writes exactly one row per second, deadline or no deadline");
   assert.deepEqual(m.tick(bank, 31000, null).map((e) => "dueAtMs" in e.payload), [false],
     "an ordinary tick names no deadline, so a fold never mistakes it for a pace change");
+});
+
+// ------------------------------------------------------------------ sub-ms bank (bug hunt 2026-12-12)
+
+test("a sub-millisecond bank is refused, not truncated into an instant flag", () => {
+  // 0.5 ms passed `Number.isFinite` and `> 0`, then `Math.trunc` turned both
+  // banks into 0: a table that asked for a sub-millisecond clock was seated
+  // with clocks already at zero, and the first tick flagged white. The refusal
+  // belongs where every other clock number is judged: `init`.
+  const st = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    clock: { wMs: 0.5, bMs: 0.5 },
+    nowMs: 0,
+  });
+  assert.ok("code" in st, `init accepted a 0.5 ms bank: ${JSON.stringify(st.st?.clocks ?? null)}`);
+  assert.equal(st.code, "bad_config");
+  // One side whole, one side fractional: still a typo, still refused.
+  const st2 = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    clock: { wMs: 60000, bMs: 60000.25 },
+    nowMs: 0,
+  });
+  assert.ok("code" in st2, "init accepted a 60000.25 ms bank");
+  assert.equal(st2.code, "bad_config");
+  // Whole numbers still pass, and a deadline keeps its own truncation rule.
+  const ok = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    clock: { wMs: 60000, bMs: 60000 },
+    nowMs: 0,
+  });
+  assert.ok(!("code" in ok));
+  assert.deepEqual(ok.st.clocks, { w: 60000, b: 60000 });
 });

@@ -1382,9 +1382,16 @@ export class TableActor {
       throw new CommandError("bad_command", `this table has no game ${gameNo} in play`);
     }
     const g = await this.slotFor(st, gameNo);
+    // The squares are passed through AS THEY ARRIVED, never `String(...)`ed:
+    // `String(["e4"]) === "e4"`, so a stringified field would let a JSON array
+    // (`to: ["e4"]`) play as the square name it contains - a 200 and a real
+    // move for a body that is not a pair of square names. The module refuses a
+    // non-string square with `illegal_move` on its own; this keeps it seeing
+    // one. (`kind`/`proposalId` keep their `String()` only because the module
+    // compares them as strings and a non-string simply matches nothing.)
     const cmd: MoveCmd =
       type === "move"
-        ? { type: "move", from: String(body.from), to: String(body.to), promoteTo: body.promoteTo as string | undefined }
+        ? { type: "move", from: body.from as string, to: body.to as string, promoteTo: body.promoteTo as string | undefined }
         : type === "resign"
           ? { type: "resign" }
           : type === "propose"

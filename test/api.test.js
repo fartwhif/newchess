@@ -2762,3 +2762,30 @@ test("a client-supplied X-Forwarded-For cannot split the per-IP bucket", async (
   assert.deepEqual(seen, [200, 200, 200, 200, 200, 429, 429, 429],
     "the peer entry decides the bucket; a client-written left entry cannot split it");
 });
+
+test("a move whose from/to are not strings is refused, not stringified into a move", async () => {
+  // The actor's `gameCommand` builds the command with `String(body.from)` /
+  // `String(body.to)`, and `String(["e4"]) === "e4"`: a JSON array coerces to
+  // the square name it contains, so `to: ["e4"]` was ACCEPTED as a real move
+  // (200, the pawn on e4, the turn handed over). The wire contract is a pair of
+  // square NAMES; a non-string is a client bug and the module already refuses
+  // one - it just never sees it, because the route stringifies first.
+  const g = await seededGame({ tableName: "Stringify hunt" });
+  const matt = await enterAs(g.resume0, "Matt");
+  const arr = await api("POST", `/api/cmd/${g.id}`, {
+    body: { type: "move", from: "e2", to: ["e4"], cmdId: newCmdId("arrto") },
+    token: matt.json.token,
+  });
+  assert.equal(arr.status, 409, `to:["e4"] was answered ${arr.status}: ${arr.text.slice(0, 120)}`);
+  assert.equal(arr.json.code, "illegal_move");
+  const arrFrom = await api("POST", `/api/cmd/${g.id}`, {
+    body: { type: "move", from: ["e2"], to: "e4", cmdId: newCmdId("arrfrom") },
+    token: matt.json.token,
+  });
+  assert.equal(arrFrom.status, 409, `from:["e2"] was answered ${arrFrom.status}`);
+  assert.equal(arrFrom.json.code, "illegal_move");
+  // The board is untouched by both refusals.
+  const view = await api("GET", `/w/${g.watch}/view`, { token: matt.json.token });
+  assert.notEqual(view.json.projection.board.e4, "pawn-white", "e4 still holds no white pawn");
+  assert.equal(view.json.projection.ply ?? 0, 0, "no ply was committed");
+});

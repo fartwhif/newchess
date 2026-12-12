@@ -107,3 +107,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
 - **client cmd.ts + ws.ts (code read)** — clean: postJson retries only network
   failures, request handles fetch errors + non-JSON, newCmdId randomUUID + fallback,
   ws request waiter with cmdId + timeout.
+- **server.ts boot + db.ts (live probes)** — clean: PORT NaN/out-of-range → loud
+  ERR_SOCKET_BAD_PORT at boot (exit 1), PORT 0 valid; TABLE_TTL_DAYS/SESSION_IDLE_HOURS/
+  TOMBSTONE_DAYS validated (#26-28); db.ts sqliteUrl validates file: URL, initDb
+  asserts WAL + busy_timeout + SHAPE + primary keys at boot.

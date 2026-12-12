@@ -86,3 +86,17 @@ Areas covered so far are listed so a later iteration does not repeat them.
   functions (claimCode maxUses=0 unbounded clause = #30 fix, rotateCode generation
   revoke), seat functions (claimSeat guarded UPDATE), series functions (gameEndedAt
   BigInt narrowing, hasEndedGame).
+- **codes.ts seal/unseal + encode (in-process probes)** — clean: AES-256-GCM round
+  trip, tampered/short/empty → null, hmac deterministic, encodeCode randomBytes +
+  rawBase32 + checkChar, keyFromEnv 64-hex validation.
+- **actors.ts core flows (code read)** — clean: create (resolveModule, clamps, 4
+  codes, createTable+claimSeat+commitCommand+snapshot+openSession), enter (fresh
+  expiry read #23, revoked check, name-before-claim, claimCode/claimSeat, resume
+  mint, organizer token), sessionFor (idle + generation + fresh expiry #24),
+  command (cmdId gate, ping/setListed/seat gates, replay, finished-table gate with
+  rotateCode/rematch/unlist-off exemptions, settle), gameCommand (unstringified
+  squares #5, structuredClone, commitGame), commitGame (SeqConflict invalidate,
+  recordGameEnd, fanout only when not replayed), tickOnce (finished guard, lapseOffers,
+  module.tick clone, appendEvents, recordGameEnd), load (cached, defensive envelope
+  parse, bad_state for unreadable live), sweep (idle + expired + dropped eviction #25,
+  notifyExpired).

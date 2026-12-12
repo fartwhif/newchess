@@ -82,6 +82,12 @@ const TAKEBACK_MAX_PLIES = 8;
 const PAST_HISTORY_LIMIT = 2 * TAKEBACK_MAX_PLIES;
 const PACE_MS_MIN = 1_000;
 const PACE_MS_MAX = 86_400_000;
+/** The bank's own ceiling. `clockWMs`/`clockBMs` are Int columns, so a bank
+ *  past the 64-bit signed range makes Prisma refuse the row ("Unable to fit
+ *  value") and the create route answer an unhandled 500. 2^53 - 1 is the
+ *  largest integer a JSON number states exactly - far past any chess clock,
+ *  and comfortably inside the column. */
+const BANK_MS_MAX = 2 ** 53 - 1;
 
 /** The fields a variant hides from a log read, in the order the spec lists them. */
 const HIDDEN_LOG_FIELDS = [
@@ -289,6 +295,18 @@ function init(config: Record<string, unknown>): GameStateLike | ModuleError {
       // Refuse fractions at the door instead of guessing at the truncation.
       if (!Number.isInteger(w) || !Number.isInteger(b)) {
         return moduleError("bad_config", "clock.wMs and clock.bMs must be whole numbers of ms");
+      }
+      // The bank lands in an Int column, so a value past the 64-bit signed
+      // range makes Prisma refuse the row with "Unable to fit value" - which
+      // the create route answers as an unhandled 500. The deadline already
+      // carries its own ceiling; the bank gets one too, at the largest integer
+      // a JSON number can state exactly (2^53 - 1), which is far past any
+      // chess clock and comfortably inside the column.
+      if (w > BANK_MS_MAX || b > BANK_MS_MAX) {
+        return moduleError(
+          "bad_config",
+          `clock.wMs and clock.bMs must be at most ${BANK_MS_MAX} ms`,
+        );
       }
       st.clocks = { w: Math.trunc(w), b: Math.trunc(b) };
     }

@@ -2635,3 +2635,29 @@ test("a clock.tick row never assigns banks to a table that has none", () => {
   // the same rule so a hand-edited or replayed row cannot smuggle clocks in.
   assert.deepEqual(m.tick(plain, 10_000, null), []);
 });
+
+// ------------------------------------------------------------------ bank ceiling (bug hunt 2026-12-12)
+
+test("a bank beyond what the row can hold is refused, not a 500 at create time", () => {
+  // `clockWMs`/`clockBMs` are Int columns: Prisma refuses a value outside the
+  // 64-bit signed range with "Unable to fit value", which the route answers as
+  // an unhandled 500 - AFTER the table row's codes were about to be minted.
+  // `perMoveMs` already has its own ceiling (86 400 000); the bank needs one
+  // too, or a create body with `wMs: 1e21` takes the request down with a 500.
+  const tooBig = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    clock: { wMs: 2 ** 62, bMs: 60000 },
+    nowMs: 0,
+  });
+  assert.ok("code" in tooBig, `init accepted wMs 2^62 (Prisma would 500 on the row)`);
+  assert.equal(tooBig.code, "bad_config");
+  // A bank that still fits is accepted, right up to the ceiling.
+  const fits = m.init({
+    variant: "standard",
+    seatColor: { 0: "white", 1: "black" },
+    clock: { wMs: 2 ** 53 - 1, bMs: 60000 },
+    nowMs: 0,
+  });
+  assert.ok(!("code" in fits), "a bank inside the safe-integer range passes");
+});

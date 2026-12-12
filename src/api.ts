@@ -987,11 +987,18 @@ export function createApp(publicDir: string): AppHandle {
     route(async (req, res) => {
       const { actor } = await watchActor(req.params.code);
       await actor.assertDoor(req.params.code);
-      const seq = Number(req.query.seq ?? 0);
-      const gameNo = Number(req.query.g ?? 0);
+      // The same rule as the events route: a `seq`/`g` that is not a number,
+      // or is beyond the safe-integer range (where `String(1e21)` is `"1e+21"`
+      // and a stream id built from it is one `parseStream` refuses), says
+      // nothing - the head, and the game in play - rather than reaching
+      // `viewAt` as a NaN or an exponent-spelling number.
+      const seqRaw = Number(req.query.seq ?? 0);
+      const seq = Number.isSafeInteger(seqRaw) && seqRaw >= 0 ? seqRaw : 0;
+      const gameNoRaw = Number(req.query.g ?? 0);
+      const gameNo = Number.isSafeInteger(gameNoRaw) && gameNoRaw > 0 ? gameNoRaw : 0;
       const resolved = await actor.viewAtRequested(
         seq,
-        Number.isInteger(gameNo) && gameNo > 0 ? gameNo : null,
+        gameNo > 0 ? gameNo : null,
         await actor.viewerFor(bearer(req)),
       );
       // `no-cache` alone is not enough now that the answer depends on the bearer:
@@ -1009,8 +1016,12 @@ export function createApp(publicDir: string): AppHandle {
     route(async (req, res) => {
       const { actor } = await watchActor(req.params.code);
       await actor.assertDoor(req.params.code);
-      const gameNo = Number(req.query.g ?? 0);
-      const streamId = Number.isInteger(gameNo) && gameNo > 0 ? gameStream(actor.tableId, gameNo) : tableStream(actor.tableId);
+      // The same safe-integer rule as `/events` and `/view`: an exponent-spelling
+      // `g` (1e21) would build a stream id `parseStream` refuses, and this route
+      // has already committed to a status by the time it could answer anything.
+      const gameNoRaw = Number(req.query.g ?? 0);
+      const gameNo = Number.isSafeInteger(gameNoRaw) && gameNoRaw > 0 ? gameNoRaw : 0;
+      const streamId = gameNo > 0 ? gameStream(actor.tableId, gameNo) : tableStream(actor.tableId);
       const lastEventId = Math.trunc(Number(req.get("last-event-id") ?? 0) || 0);
       // The head is asked for BEFORE anything is written, and attaching after it.
       // `?g=` names a game the table has not started (a lobby's game 1, or a number

@@ -2807,4 +2807,10 @@ test("a non-numeric seq in a log-read query is the head, not a NaN that 500s", a
   assert.equal(badG.status, 200, `?g=1e21 was answered ${badG.status}: ${badG.text.slice(0, 120)}`);
   const badSeq = await api("GET", `/w/${p.watch}/view?seq=abc`);
   assert.equal(badSeq.status, 200, `?seq=abc was answered ${badSeq.status}`);
+  // The same two spellings on the /view route, whose `g` was parsed the same
+  // unguarded way: `g=1e21` built `g:<table>-1e+21` and 500'd in `parseStream`.
+  const viewG = await api("GET", `/w/${p.watch}/view?g=1e21`);
+  assert.equal(viewG.status, 200, `view?g=1e21 was answered ${viewG.status}: ${viewG.text.slice(0, 120)}`);
+  const viewGAbc = await api("GET", `/w/${p.watch}/view?g=abc`);
+  assert.equal(viewGAbc.status, 200, `view?g=abc was answered ${viewGAbc.status}`);
 });

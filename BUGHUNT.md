@@ -100,3 +100,10 @@ Areas covered so far are listed so a later iteration does not repeat them.
   module.tick clone, appendEvents, recordGameEnd), load (cached, defensive envelope
   parse, bad_state for unreadable live), sweep (idle + expired + dropped eviction #25,
   notifyExpired).
+- **api.ts routes + error handler (code read)** — clean: rate limiter token bucket
+  with >50k cleanup, error handler (body-parser 400s, raw-body aborted 400 #8,
+  unexpected 500 + headersSent guard), watchActor (decode, watch-only, fresh expiry
+  #22), route wrapper (CommandError → statusFor, else next).
+- **client cmd.ts + ws.ts (code read)** — clean: postJson retries only network
+  failures, request handles fetch errors + non-JSON, newCmdId randomUUID + fallback,
+  ws request waiter with cmdId + timeout.

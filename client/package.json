@@ -8,7 +8,8 @@
     "check:codes": "node scripts/check-codes.mjs",
     "check:names": "node scripts/check-names.mjs",
     "check:session": "node scripts/check-session.mjs",
-    "check:bot": "node scripts/check-bot.mjs"
+    "check:bot": "node scripts/check-bot.mjs",
+    "check:watch": "node scripts/check-watch.mjs"
   },
   "dependencies": {
     "webpack": "5.113.0",

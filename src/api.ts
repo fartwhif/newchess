@@ -36,9 +36,11 @@ import { hidingFor, REDACTION_NOTE } from "./hiding.js";
  * unfurl). `/w/` therefore refuses every other kind, so the invariant is
  * enforced by the server and not merely by client discipline.
  *
- * (2) Static is mounted last. `/nope` 404s because nothing matched; an unknown
- * verb answers 404 JSON, not the retired `listener.php` contract's "200 with an
- * empty body".
+ * (2) Static is mounted FIRST (just ahead of the router), so an exact file in
+ * `public/` wins - `GET /w/<code>` is an API route and a static handler mounted
+ * in between would try to serve the deeper path from disk and 404 it. `/nope`
+ * still 404s because nothing matched; an unknown verb answers 404 JSON, not the
+ * retired `listener.php` contract's "200 with an empty body".
  */
 
 /** Version reported by `/api/version`; the container bakes the commit into env. */

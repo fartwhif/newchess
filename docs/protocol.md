@@ -386,11 +386,11 @@ HTTP, where a body without one is 400 `bad_command`.
 are answered by the **game module**, because what they change is this game's state
 - its result, its board, its clocks. `endSeries` and `abandon` are answered by the
 table actor, because what they change is the series. `rematch` has an actor-side
-answer but is unreachable (a live table has no finished series, and on a finished
-one the game-over gate answers first - see §9); `swapSides` is refused by the
-actor. So the kinds a client can drive to a verdict are `draw`, `takeback`,
-`extend`, `shorten`, `endSeries` and `abandon`. `respond` is answered by the other
-seat, with no minimum age on the offer.
+answer and IS reachable: the finished-table gate exempts a rematch offer and its
+answer on a decided series, so the client's *Rematch* button has its way in
+(§9.1); `swapSides` is refused by the actor. So the kinds a client can drive to a
+verdict are `draw`, `takeback`, `extend`, `shorten`, `endSeries`, `abandon` and
+`rematch`. `respond` is answered by the other seat, with no minimum age on the offer.
 
 `takeback` is `arg:{plies}`, optional, default 2, 1..8; the count is in the offer
 text so the answerer knows what they are consenting to. It writes one game-stream

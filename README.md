@@ -186,7 +186,7 @@ that lost the ack can resend safely.
 |`ping`|none|heartbeat: no event, and no slide of the table's expiry|
 
 `propose` kinds are `draw`, `takeback`, `extend`, `shorten`, `swapSides`,
-`endSeries`, `rematch` and `abandon`. Six reach a verdict. `draw` and `takeback` are
+`endSeries`, `rematch` and `abandon`. Seven reach a verdict. `draw` and `takeback` are
 judged by the chess module because they change the position it owns; `extend` and
 `shorten` are judged there too, because what they change is *this game's* clocks and
 the clocks are game state, so the actor's refusal list shrank to `swapSides` alone.
@@ -195,10 +195,10 @@ while the other seat is connected or has been away less than `ABANDON_DAYS`) are
 actor's. `swapSides` is refused for a reason that is not a missing feature: a table's
 colours are *derived* - seed plus game number, pinned so a replay reproduces them -
 so a mid-series swap is a change to the derivation (`docs/spec-gap.md` #15).
-`rematch` has an answer but is unreachable - a live table has no finished series and
-on a finished one the game-over gate replies first. `docs/protocol.md` §9 lists
-these. A player command carries a seat, so a watcher pressing a piece is
-refused `not_your_seat` and nothing is written.
+`rematch` has an actor-side answer and IS reachable: the finished-table gate exempts
+a rematch offer and its answer on a decided series, so the client's *Rematch* button
+has its way in (`docs/protocol.md` §9.1). A player command carries a seat, so a
+watcher pressing a piece is refused `not_your_seat` and nothing is written.
 
 ## Run it
 
@@ -366,8 +366,9 @@ says why - never a silent pass.
   move-deadline fields, the pgn link, the list-this-table box, the live-now strip)
   must be named by the bundle that wires it, the css must carry the rule the markup's
   class needs - including the rule that dims a square a dark game has not seen - and
-  the three build-free client checks (`check:codes`, `check:names`, `check:bot` - the
-  last one against the shipped bundle) must pass on this tree.
+  the build-free client checks (`check:codes`, `check:names`, `check:bot`,
+  `check:watch` - `check:bot` and `check:structure` read the shipped bundle) must
+  pass on this tree.
 - **2 sqlite.** All the M1 tables exist, WAL is on, and the row counts say the
   app is using them: four codes and two seats per table.
 - **3 tunnel.** `wg0` has received traffic, read from machine-format byte
@@ -488,7 +489,11 @@ two 100-word lists, the two-byte index mapping over all 65 536 values
 per index, the pair-and-nothing-else shape of a composed name (no digit, no uppercase,
 no trailing token, bytes past the four nothing reads), the 10 000 pairings all spelling
 distinct names, and the 48-character limit read out of `src/actors.ts` rather than
-restated) and `npm run check:bot` (the auto player's four
+restated), `npm run check:watch` (the watcher's delay control: an event held by the
+delay is not applied early, the release timer applies it exactly once in seq order,
+turning the delay off releases everything held, the choice clamps into 0..300 and is
+stored per tab, and `main.ts` passes the paint hook `WatchDelay` fires on every queue
+change) and `npm run check:bot` (the auto player's four
 personalities: each style's ranking and promotion read against this server's own
 coordinate-SAN spellings, the seeded pick being uniform and consuming exactly one
 number per turn so a recorded seed still replays, and every dropdown label in
@@ -496,10 +501,12 @@ number per turn so a recorded seed still replays, and every dropdown label in
 last comparison reading the SHIPPED bundle, which is what ties these checks to the
 bytes a browser gets). Loading the
 sources that way means the modules those checks load (`codes.ts`, `qr.ts`, `names.ts`,
-`personality.ts`) must not import a sibling by a `.js` specifier Node cannot resolve -
-all four are import-free today, and `names.ts` stayed that way even when it needed the
+`personality.ts`, `watch.ts`) must not import a sibling by a `.js` specifier Node cannot resolve -
+`codes.ts`, `qr.ts`, `names.ts` and `personality.ts` are import-free today, and
+`names.ts` stayed that way even when it needed the
 codes' alphabet for its tag, spelling the alphabet itself with `check-names.mjs`
-asserting the two spellings agreed. The fourth, `npm run check:session`, needs a live server
+asserting the two spellings agreed; `watch.ts` imports nothing either. The last of
+the four, `npm run check:session`, needs a live server
 URL instead of a build, because what it proves is server behaviour the client
 assumes.
 

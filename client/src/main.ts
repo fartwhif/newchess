@@ -840,7 +840,16 @@ class Page implements Client {
     for (const [streamId, tail] of Object.entries(session.tails)) {
       this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, tail.seq);
       for (const ev of tail.events) {
-        this.history.noteEvent({ ...ev, stream: ev.stream ?? (streamId.startsWith("t:") ? "table" : undefined) });
+        // A session tail row carries no `stream` of its own (the server's tails
+        // are bare rows), so the label is derived from the stream it arrived on:
+        // `t:` is the table stream, `g:<id>-<n>` is that game's. Leaving a game
+        // row unlabelled reads as a table row in the move list and drops it from
+        // the board timeline the scrub slider is built on.
+        const gameMatch = /^g:[0-9A-Z]+-(\d+)$/.exec(streamId);
+        this.history.noteEvent({
+          ...ev,
+          stream: ev.stream ?? (streamId.startsWith("t:") ? "table" : `game:${gameMatch ? gameMatch[1] : ""}`),
+        });
       }
     }
     this.belief = session.projection;

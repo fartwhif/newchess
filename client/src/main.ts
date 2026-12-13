@@ -220,7 +220,7 @@ class Page implements Client {
     this.panel = new SidePanel(this);
     this.share = new SharePanel(this);
     this.history = new HistoryPanel(this);
-    this.delay = new WatchDelay("delaySelect");
+    this.delay = new WatchDelay("delaySelect", () => this.paintDelayLine());
     this.boardCtl = new BoardController(this, this.board, this.picker, this.focus);
     this.movebar = new MoveBar(this.boardCtl, () => this.belief, this.focus, (message, kind) => this.note(message, kind));
     this.door = new Door(this.doorHooks);
@@ -400,11 +400,7 @@ class Page implements Client {
     // missing, so a spectator cannot mistake their tab for a seat.
     document.body.classList.toggle("watching", watching);
     show("watchControls", watching && watchCode !== null);
-    const held = this.delay.pending();
-    setText(
-      "delayLine",
-      held > 0 ? `your view is held back ${this.delay.getSeconds()}s - ${held} event${held === 1 ? "" : "s"} waiting` : "",
-    );
+    this.paintDelayLine();
     const t = tableOf(p);
     const openSeat = freeSeatOf(p);
     const running = this.bot !== null;
@@ -671,6 +667,22 @@ class Page implements Client {
       default:
         return p;
     }
+  }
+
+  /**
+   * The delay line, painted from the queue itself. It has to be its own method
+   * because the queue changes on TWO schedules that are not renders: an event
+   * arrives (`schedule`) and the delay is turned off (`releaseAll`), and neither
+   * of those waits for a projection - a held count that only repaints inside
+   * `paintShell` reads "0 events waiting" the moment a watcher sets a delay,
+   * and then a stale count long after the queue empties.
+   */
+  private paintDelayLine(): void {
+    const held = this.delay.pending();
+    setText(
+      "delayLine",
+      held > 0 ? `your view is held back ${this.delay.getSeconds()}s - ${held} event${held === 1 ? "" : "s"} waiting` : "",
+    );
   }
 
   /** Ask for the head, coalesced across a burst of events. */

@@ -32,9 +32,18 @@ export class WatchDelay {
   private timer: number | undefined = undefined;
   /** The selector's own element, so the control can be repainted by `main.ts`. */
   private readonly select: HTMLElement | null;
+  /**
+   * Painted whenever the QUEUE changes, which is not the same moments a
+   * projection arrives: an event is held here (`schedule`) and the whole queue
+   * is released when the delay is turned off (`releaseAll`), and neither waits
+   * for a board repaint. `main.ts` supplies it, because the line it paints is
+   * the page's note furniture and not this class's.
+   */
+  private readonly onPaint: () => void;
 
-  constructor(selectId: string) {
+  constructor(selectId: string, onPaint: () => void = () => {}) {
     this.select = document.getElementById(selectId);
+    this.onPaint = onPaint;
     if (this.select instanceof HTMLSelectElement) {
       const saved = sessionStorage.getItem("watchDelay");
       const stored = Number(saved);
@@ -71,6 +80,7 @@ export class WatchDelay {
       // 60 seconds behind would stay 60 seconds behind forever.
       this.releaseAll();
     }
+    this.onPaint();
   }
 
   /**
@@ -86,6 +96,7 @@ export class WatchDelay {
     this.queue.push({ at: Date.now() + this.seconds * 1000, apply, seq });
     this.queue.sort((a, b) => a.seq - b.seq);
     this.arm();
+    this.onPaint();
   }
 
   /** How far behind the screen is right now, for the "30s behind" line. */
@@ -111,11 +122,15 @@ export class WatchDelay {
   private releaseDue(): void {
     const now = Date.now();
     const due = this.queue.filter((q) => q.at <= now);
+    if (due.length === 0) {
+      return;
+    }
     this.queue = this.queue.filter((q) => q.at > now);
     due.sort((a, b) => a.seq - b.seq);
     for (const q of due) {
       q.apply();
     }
+    this.onPaint();
   }
 
   releaseAll(): void {
@@ -123,10 +138,14 @@ export class WatchDelay {
     this.timer = undefined;
     const held = this.queue;
     this.queue = [];
+    if (held.length === 0) {
+      return;
+    }
     held.sort((a, b) => a.seq - b.seq);
     for (const q of held) {
       q.apply();
     }
+    this.onPaint();
   }
 
   /** A stream was dropped: nothing queued behind the gap can be trusted. */

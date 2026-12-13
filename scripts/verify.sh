@@ -27,8 +27,9 @@ skip(){ echo "SKIP $1"; }
 # that fails because the harness read a public page too often is measuring the harness.
 #
 # A caller that names its OWN address (the two §5 cache gates, which probe a specific source) is
-# left exactly one header: two would make node join them, and `trust proxy: true` then reads the
-# rightmost - the caller's - so the extra header would only spend a slot for nothing.
+# left exactly one header: the app trusts exactly one proxy hop, so the rightmost entry is the
+# one the repo's nginx appended - the real peer - and a second header would only spend a slot
+# for nothing.
 rotip(){ case " $* " in *"X-Forwarded-For"*) return 1 ;; esac; nextip; }
 body(){ local ip; if ip=$(rotip "$@"); then set -- -H "X-Forwarded-For: $ip" "$@"; fi
   docker exec newchess curl -s "$@"; }            # NOT "in" - bash reserves that word
@@ -36,10 +37,11 @@ code(){ local ip; if ip=$(rotip "$@"); then set -- -H "X-Forwarded-For: $ip" "$@
   docker exec newchess curl -s -o /dev/null -w '%{http_code}' "$@"; }
 hdrs(){ local ip; if ip=$(rotip "$@"); then set -- -H "X-Forwarded-For: $ip" "$@"; fi
   docker exec newchess curl -s -D- -o /dev/null "$@"; }
-# The per-IP token buckets in src/api.ts are keyed by req.ip, and app.set("trust proxy", true)
-# makes X-Forwarded-For decide it (measured: XFF=10.9.1.1 -> req.ip 10.9.1.1). This harness
-# replays 100 moves in about a second, which no human client does, so every request gets its
-# own address: the buckets are agent A's test to fight, not this script's.
+# The per-IP token buckets in src/api.ts are keyed by req.ip, and app.set("trust proxy", 1)
+# makes the one nginx hop's X-Forwarded-For append decide it (measured: XFF=10.9.1.1 ->
+# req.ip 10.9.1.1). This harness replays 100 moves in about a second, which no human client
+# does, so every request gets its own address: the buckets are agent A's test to fight, not
+# this script's.
 #
 # The counter lives in a FILE, not in a shell variable. `post` is called inside `$( )`, which is
 # a subshell: an `IPN=$((IPN+1))` there increments a copy that dies with the substitution, so
@@ -701,12 +703,14 @@ grep -q 'inpBotStyle' "public/$BUNDLE" \
 ok "the dots boxes and the style dropdown ship as markup the bundle reads, with the knob on the wire"
 # The build-free client checks are gates here, not conventions: check-codes (the code format and
 # the QR encoder), check-names (the name generator), check-bot (the seeded chooser, each
-# personality's promotion read, the dropdown labels against the blurbs they come from) and
-# check-structure (the page/css/bundle pairing, in both directions) run straight from `client/src`
-# on type stripping, so they owe this tree no build. A self-check nobody runs is a self-check that
-# has quietly stopped asserting. check-bot and check-structure are the two that read the SHIPPED
-# bundle, which is what ties the four of them to the bytes a browser actually gets. check:session
-# stays manual: it needs a server URL, and this container publishes no host port.
+# personality's promotion read, the dropdown labels against the blurbs they come from),
+# check-watch (the watcher's delay control: held events, seq-ordered release, the
+# paint hook `main.ts` wires) and check-structure (the page/css/bundle pairing, in both
+# directions) run straight from `client/src` on type stripping, so they owe this tree no
+# build. A self-check nobody runs is a self-check that has quietly stopped asserting.
+# check-bot and check-structure are the two that read the SHIPPED bundle, which is what ties
+# them to the bytes a browser actually gets. check:session stays manual: it needs a server
+# URL, and this container publishes no host port.
 #
 # check-structure is the general form of the hand-written pairing greps above this loop (the
 # shuffle button, the dots boxes, the style dropdown): those name ONE control each and stay
@@ -715,13 +719,13 @@ ok "the dots boxes and the style dropdown ship as markup the bundle reads, with 
 # which is how `btnClaimWin` got deleted from the page in the round that added the nudge and
 # nothing here noticed: the handler stayed, the button went, and the bundle still named the id.
 if command -v node >/dev/null 2>&1; then
-  for check in codes names bot structure; do
+  for check in codes names bot watch structure; do
     CLINT=$(node "client/scripts/check-$check.mjs" 2>&1) \
       || { printf '%s\n' "$CLINT" | tail -25; bad "client/scripts/check-$check.mjs failed"; }
   done
-  ok "the four build-free client checks pass on this tree (codes, names, bot, structure - bot and structure against $BUNDLE)"
+  ok "the five build-free client checks pass on this tree (codes, names, bot, watch, structure - bot and structure against $BUNDLE)"
 else
-  skip "no node on this host: the build-free client checks (codes, names, bot, structure) could not be run"
+  skip "no node on this host: the build-free client checks (codes, names, bot, watch, structure) could not be run"
 fi
 # The shipped about.html advertises the docs as clickable links ("the design and the wire
 # protocol live in the repository"). A link the server does not answer is worse than a page that

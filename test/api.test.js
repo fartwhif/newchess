@@ -3239,6 +3239,25 @@ test("a malformed TOMBSTONE_DAYS fails at boot, not on the first sweep", async (
  assert.match(stderr, /TOMBSTONE_DAYS|tombstone/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
 });
 
+test("a malformed ABANDON_DAYS fails at boot, not on the first abandon claim", async () => {
+ // ABANDON_DAYS is parsed with Number() and never checked, so a malformed value
+ // makes ABANDON_MS NaN and every `away < ABANDON_MS` comparison false: an
+ // abandonment claim then passes at ANY absence, forfeiting a series the owner
+ // never set a forfeit window for. Loud at boot, like the other four knobs.
+ const { code, stderr } = await startUntilExit({ ABANDON_DAYS: "abc" });
+ assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
+ assert.match(stderr, /ABANDON_DAYS|abandon/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
+});
+
+test("a malformed NUDGE_COOLDOWN_SECONDS fails at boot, not on the first cooldown", async () => {
+ // NUDGE_COOLDOWN_SECONDS is parsed with Number() and never checked, so a
+ // malformed value makes waitMs NaN and `spent < waitMs` always false: the
+ // cooldown never fires, and the refusal's own message says "waits NaN s".
+ const { code, stderr } = await startUntilExit({ NUDGE_COOLDOWN_SECONDS: "abc" });
+ assert.ok(code !== 0, `server should have refused to start, exited ${code}`);
+ assert.match(stderr, /NUDGE_COOLDOWN_SECONDS|nudge/i, `boot should name the bad knob: ${stderr.slice(-300)}`);
+});
+
 test("a name truncated at the limit keeps whole characters, not lone surrogates", async () => {
  // clampName slices at NAME_MAX code units, which can cut a surrogate pair in
  // half and store a lone surrogate. SQLite stores it (replaced on read), but the

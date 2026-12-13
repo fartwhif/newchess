@@ -92,6 +92,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("release-all painted once (set + releaseAll)", paints, 5);
 }
 
+// 2b. `clear` is the drop's answer: a stream that was dropped re-syncs through
+//     its snapshot, and the held queue is rows from BEFORE the gap - releasing
+//     them afterwards would fold stale events over the fresh board. `clear`
+//     discards them without applying, and `main.ts` must call it on the drop.
+{
+  const applied = [];
+  const d = new WatchDelay("delaySelect", () => {});
+  d.set(300);
+  d.schedule(() => applied.push("stale"), 1);
+  check("one event held before the drop", d.pending(), 1);
+  d.clear();
+  check("clear discards the held event without applying it", applied, []);
+  check("clear empties the queue", d.pending(), 0);
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  ok(
+    "main.ts clears the delay queue on a dropped stream",
+    (main.match(/this\.delay\.clear\(\)/g) ?? []).length >= 1,
+  );
+}
+
 // 3. release is by seq, not arrival order: a late-arriving lower seq still
 //    lands first (the queue sorts on insert).
 {

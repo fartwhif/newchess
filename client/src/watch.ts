@@ -153,5 +153,6 @@ export class WatchDelay {
     clearInterval(this.timer);
     this.timer = undefined;
     this.queue = [];
+    this.onPaint();
   }
 }

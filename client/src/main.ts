@@ -522,7 +522,14 @@ class Page implements Client {
       openStream(streamUrl(watchCode, null), {
         onEvent: (ev) => this.onWatchEvent(ev, "table"),
         onSnapshot: (seq, projection) => this.onSnapshot(seq, projection),
-        onDropped: () => this.refreshAuthoritative(),
+        onDropped: () => {
+          // The drop's re-sync answers the HEAD through the snapshot, and the
+          // held queue is rows from BEFORE the gap: releasing them after the
+          // snapshot would fold stale events over the fresh board. `clear()`
+          // is the queue's own answer - nothing behind the gap can be trusted.
+          this.delay.clear();
+          this.refreshAuthoritative();
+        },
         onStatus: (text) => setText("connectionLine", text),
       }),
     );
@@ -532,7 +539,10 @@ class Page implements Client {
         openStream(streamUrl(watchCode, gameNo), {
           onEvent: (ev) => this.onWatchEvent(ev, `game:${gameNo}`),
           onSnapshot: (seq, projection) => this.onSnapshot(seq, projection, gameNo),
-          onDropped: () => this.refreshAuthoritative(),
+          onDropped: () => {
+            this.delay.clear();
+            this.refreshAuthoritative();
+          },
           onStatus: () => {},
         }),
       );

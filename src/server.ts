@@ -30,26 +30,29 @@ async function main(): Promise<void> {
   //   TOMBSTONE_DAYS, ABANDON_DAYS, NUDGE_COOLDOWN_SECONDS) would otherwise
   //   make its derived constant NaN, and the first use a silent wrong answer
   //   (a 500 create, a forfeit at any absence, a cooldown that never fires)
-  //   instead of a refusal at boot.
+  //   instead of a refusal at boot. The refusal names the knob and its
+  //   REQUIRED shape, never the value found: that value is read from the
+  //   environment and may carry whatever the operator's shell had in it, and
+  //   a startup error is printed to the console in the clear.
   const ttlDays = Number(process.env.TABLE_TTL_DAYS ?? 30);
   if (!Number.isFinite(ttlDays) || ttlDays <= 0) {
-    throw new Error(`TABLE_TTL_DAYS must be a positive number, got ${JSON.stringify(process.env.TABLE_TTL_DAYS)}`);
+    throw new Error("TABLE_TTL_DAYS must be a positive number");
   }
   const idleHours = Number(process.env.SESSION_IDLE_HOURS ?? 24);
   if (!Number.isFinite(idleHours) || idleHours <= 0) {
-    throw new Error(`SESSION_IDLE_HOURS must be a positive number, got ${JSON.stringify(process.env.SESSION_IDLE_HOURS)}`);
+    throw new Error("SESSION_IDLE_HOURS must be a positive number");
   }
   const tombstoneDays = Number(process.env.TOMBSTONE_DAYS ?? 90);
   if (!Number.isFinite(tombstoneDays) || tombstoneDays <= 0) {
-    throw new Error(`TOMBSTONE_DAYS must be a positive number, got ${JSON.stringify(process.env.TOMBSTONE_DAYS)}`);
+    throw new Error("TOMBSTONE_DAYS must be a positive number");
   }
   const abandonDays = Number(process.env.ABANDON_DAYS ?? 7);
   if (!Number.isFinite(abandonDays) || abandonDays <= 0) {
-    throw new Error(`ABANDON_DAYS must be a positive number, got ${JSON.stringify(process.env.ABANDON_DAYS)}`);
+    throw new Error("ABANDON_DAYS must be a positive number");
   }
   const nudgeCooldown = Number(process.env.NUDGE_COOLDOWN_SECONDS ?? 120);
   if (!Number.isFinite(nudgeCooldown) || nudgeCooldown <= 0) {
-    throw new Error(`NUDGE_COOLDOWN_SECONDS must be a positive number, got ${JSON.stringify(process.env.NUDGE_COOLDOWN_SECONDS)}`);
+    throw new Error("NUDGE_COOLDOWN_SECONDS must be a positive number");
   }
   loadCodeKeys();
   await initDb();

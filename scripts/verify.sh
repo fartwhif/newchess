@@ -1396,12 +1396,32 @@ ok "/w/<watch> unfurls with the players in the title and no code anywhere in the
 ok "only a watch code may appear in a URL; a Resume code there is refused with an explanation"
 # The events cache rule: a range below the head can never change (the log is append-only), so it
 # may live in a cache for a year; a range that reaches the head may grow, so it may not.
-GH=$(curl -s -m 20 "$PUB/w/$WATCH2/events?g=1&from=1" | jqr .head)
-BELOW=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$WATCH2/events?g=1&from=1&to=$((GH - 1))" | grep -ci '^cache-control: public, max-age=31536000, immutable')
+#
+# This gate owns its table. `$WATCH2`'s table only ever rotated codes, so its game stream never
+# existed - `?g=1` answered `bad_command` ("this table has no game 1"), `GH` read empty, and
+# `to=$((GH - 1))` became `to=0`, the route clamps it to the head, and the "below the head" probe
+# measured the HEAD-reaching answer instead. A game stream only exists once BOTH chairs are seated
+# (maybeStartGame), so this section creates its OWN table, seats Dana on its invite and plays one
+# move on each side: `?g=1` then reads a stream with real rows, and the range arithmetic below is
+# real. The §4 table stays untouched - the sweep gate below re-pings it and asserts it is alive.
+CACRE=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Events cache"}')
+CATID=$(printf '%s' "$CACRE" | jqr .tableId)
+CATOK=$(printf '%s' "$CACRE" | jqr .token)
+CAINV=$(printf '%s' "$CACRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+CAW=$(printf '%s' "$CACRE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
+CA1=$(post /api/enter "{\"code\":\"$CAINV\",\"name\":\"Dana\"}" | jqr .token)
+[ -n "$CATID" ] && [ "$CATID" != null ] && [ -n "$CA1" ] && [ "$CA1" != null ] \
+  || bad "the events-cache gate could not seat its table: $CACRE"
+post /api/cmd/"$CATID" '{"type":"move","from":"e2","to":"e4","cmdId":"cache-0001"}' "$CATOK" >/dev/null
+post /api/cmd/"$CATID" '{"type":"move","from":"e7","to":"e5","cmdId":"cache-0002"}' "$CA1" >/dev/null
+GH=$(curl -s -m 20 "$PUB/w/$CAW/events?g=1&from=1" | jqr .head)
+[ -n "$GH" ] && [ "$GH" != null ] && [ "$GH" -ge 2 ] 2>/dev/null \
+  || bad "the events-cache table's game-1 stream has head '$GH' (want a number >= 2 - two moves are on it)"
+BELOW=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$CAW/events?g=1&from=1&to=$((GH - 1))" | grep -ci '^cache-control: public, max-age=31536000, immutable')
 [ "$BELOW" = 1 ] || bad "an events range below the head (1-$((GH - 1)) of head $GH) is not immutable - that is what lets a replay scrub without re-fetching"
-REACH=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$WATCH2/events?g=1&from=1" | grep -ci '^cache-control: no-cache')
+REACH=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$CAW/events?g=1&from=1" | grep -ci '^cache-control: no-cache')
 [ "$REACH" = 1 ] || bad "an events range that reaches the head must be no-cache"
-DL=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$WATCH2/events?g=1&from=1&download=1" | grep -ci '^content-disposition: attachment; filename="newchess-')
+DL=$(curl -s -D- -o /dev/null -m 20 "$PUB/w/$CAW/events?g=1&from=1&download=1" | grep -ci '^content-disposition: attachment; filename="newchess-')
 [ "$DL" = 1 ] || bad "?download must answer an attachment so a save is a link, not a clipboard dance"
 ok "a sealed events range is immutable, a head-reaching one is no-cache, and ?download is a file"
 # The bearer that chooses a replay's perspective has to survive the gateway. nginx forwards

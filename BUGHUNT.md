@@ -37,6 +37,7 @@ Areas covered so far are listed so a later iteration does not repeat them.
 | 30 | `join`/`invite` code `maxUses` semantics (in-process probe) | BUG: the enter spendable check and `claimCode`'s budget clause treated `maxUses` 0 as spent, while every other check treats it as "unbounded" — an unbounded join/invite code was dead on arrival. Fix: bound only when `maxUses > 0`. | 6a1c86d |
 | 31 | `rotateCode` join-kind gap vs spec-gap claim (in-process probe) | BUG (doc drift): spec-gap claimed the rotate path treats `join` as `invite`, but `rotateCode`'s kind gate rejects `join`. Fixed the doc to name the exception M2 must widen. | 4719923 |
 | 32 | `entrant` code reusable-kind gap vs spec-gap claim (in-process probe) | BUG (doc drift): spec-gap claimed the reveal path treats `entrant` as `resume`, but the reusable-kind test omits `entrant` — it is spend-once and reveals nothing. Fixed the doc to name both exceptions. | ab70537 |
+| 33 | client watch-delay line (`WatchDelay` / `#delayLine`) | BUG: the held-event line was painted only inside `Page.paintShell` (projection renders), but the delay queue changes on two NON-render schedules — `schedule` holds an event, `releaseAll` empties the queue on `set(0)` — so with a delay set the line read "0 events waiting" while events were held, and a stale count survived after release. Fix: `WatchDelay` grows an `onPaint` hook fired on schedule/release/releaseAll; `main.ts` passes the extracted `paintDelayLine`. New build-free check `client/scripts/check-watch.mjs` (21 checks, registered in verify.sh's loop: four checks → five). Also retargeted two stale `trust proxy: true` comments in verify.sh (pre-#3). | ba1a93a |
 
 ## Areas probed but clean (so far)
 
@@ -135,3 +136,33 @@ Areas covered so far are listed so a later iteration does not repeat them.
 - **api.ts routes (code read)** — clean: create (raw clock/hints/start to the actor,
   String() name/tableName), live (limit clamped [1,LIST_MAX], listListed expiry +
   status filter, watch-code-required, hides from the module), health.
+- **client/src full read (this round)** — the whole browser tree, file by file:
+  main.ts (routing order watch→tables→fragment→stored→door, adoptSession's
+  four-token rule, scrub/scrubbing flag, trackStreams reopen on gameNo change,
+  expiredFrame forget+close, bot persist/resume-once), cmd.ts (retry only on
+  `network`, cmdId reuse, no credential in a URL except the watch path),
+  codes.ts (same arithmetic as the server's, check symbol, family lengths),
+  board.ts (click = two clicks against the server's target list, promotion
+  picker before the command, watcher refusal, scrub refusal, typed-move path
+  resolving against the same list), promotion.ts (open/close/choose idempotence,
+  overlay push/pop balance), movebar.ts (match tiers, watcher refusal before
+  the match, close-on-outside-mousedown), history.ts (three-`seq` discipline,
+  boardFromLog/boardFromFen/foldMoveOnto folds, imported-recording precedence,
+  scrub clamp, replay timer), view.ts (clockOffset from serverTime, paintTools
+  conditions all projection-stated, nudge/fog/score/claim-win), share.ts (mask
+  by default, copy-without-reveal, rotate reveal, listPending checkbox guard,
+  fragment links for non-watch kinds), door.ts (local verify before any request,
+  preview-then-verb, name-checked-before-spend, NO_PLAYER_NAME parity,
+  create-body clamps), live.ts (one read per face, fail lines never claim an
+  empty directory), watch.ts (THE BUG — fixed above), sse.ts (EventSource
+  reconnect + snapshot + dropped), ws.ts (handshake factory, reply matching by
+  cmdId, reopen semantics), bot.ts (hello-not-enter resume, watchdog, promotion
+  letter from the chosen target's SAN), personality.ts (one PRNG draw whatever
+  the style, promotionLetter's K-for-knight), a11y.ts (focus ring, overlay
+  stack, board grid walk, rememberSquare/forgetSquare), keys.ts (one listener,
+  typing rules, dispatch table), gamepad.ts (edge detection, axis re-arm, same
+  dispatch names), display.ts (64 squares, dot/dot-capture tokens, flip layout,
+  boardNeighbour), scanner.ts (camera lifecycle, codeFrom link shapes),
+  startbuilder.ts (box-is-truth, placement-only edits, flip keeps the selected
+  tool), help.ts (tips + overlay), types.ts (accessors, streamIdFromLabel),
+  qr.ts (encoder exercised by check-codes). Clean apart from the delay line.

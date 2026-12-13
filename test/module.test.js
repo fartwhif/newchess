@@ -2684,3 +2684,32 @@ test("a fractional per-move budget is refused, not truncated", () => {
   const hi = m.init({ variant: "standard", seatColor: { 0: "white", 1: "black" }, clock: { perMoveMs: 86_400_000 }, nowMs: 0 });
   assert.ok(!("code" in hi));
 });
+
+// ------------------------------------------------------------------ date headers (bug hunt 2026-12-13)
+
+test("a row outside the Date range is refused, not rendered as an invalid date", () => {
+  // `dateHeaders` renders `rows[0].ts` through `new Date(ts)`. A ts past
+  // `Date`'s own bound (±8.64e15) is an Invalid Date: its fields are NaN and
+  // `toISOString()` THROWS. Every server-written ts is `Date.now()` (in range),
+  // so the honest answer for a row the process could not have written is a
+  // refusal - a file dated `NaN.NaN.NaN`, or a 500, is neither.
+  const st = m.init({ ...START_CONFIG, clock: { wMs: 100000, bMs: 100000 } });
+  const steps = [[Date.now(), "seat0", run(st, 0, { type: "move", from: "e2", to: "e4" }, Date.now())]];
+  const outOfRange = 8.64e15 + 1; // just past the largest representable instant
+  const rows = exportRows(steps).map((r) => ({ ...r, ts: outOfRange }));
+  const file = m.exportFile(exportCtx(rows));
+  assert.ok("code" in file, `exportFile rendered an out-of-range row instead of refusing: ${String(file.text).slice(0, 80)}`);
+  assert.equal(file.code, "bad_config");
+  // The instant itself is the refusal's subject, and a negative out-of-range ts
+  // is the same refusal (its `[Date]` fields are NaN too, and its `toISOString`
+  // does not throw - which is exactly the case that would silently ship junk).
+  const neg = exportRows(steps).map((r) => ({ ...r, ts: -outOfRange }));
+  const negFile = m.exportFile(exportCtx(neg));
+  assert.ok("code" in negFile, "a negative out-of-range ts must be refused too");
+  assert.equal(negFile.code, "bad_config");
+  // In-range extremes still render: the bound is the Date's, not a tighter one.
+  const edge = exportRows(steps).map((r) => ({ ...r, ts: 8.64e15 }));
+  const edgeFile = m.exportFile(exportCtx(edge));
+  assert.ok(!("code" in edgeFile), `the largest representable instant must still render: ${JSON.stringify(edgeFile)}`);
+  assert.ok(edgeFile.text.includes('[Date "275760.09.13"]'), "and it renders as the date it is");
+});

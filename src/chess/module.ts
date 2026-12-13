@@ -1453,7 +1453,17 @@ function normalizeStart(text: unknown): { canonical: string } | ModuleError {
 /** `[Date]`/`[UTCDate]`, spelled the way a PGN spells them, from the game's own
  *  first row: `game.started` is that stream's row 1, so a per-game file is dated by
  *  the instant that game began. */
-function dateHeaders(ts: number): string[] {
+function dateHeaders(ts: number): string[] | ModuleError {
+  // Every ts this server writes is `Date.now()`, so a row outside `Date`'s own
+  // bound (±8.64e15 ms) is a row this process could not have written - and
+  // `new Date` outside the bound is an Invalid Date whose fields are NaN and
+  // whose `toISOString()` THROWS, which would surface as an unhandled 500 on a
+  // read, or as a file dated `NaN.NaN.NaN` if the throw were caught. The
+  // refusal is the module's own `bad_config`: the file is the log's rendering,
+  // and a log the renderer cannot date is a log it must not render.
+  if (!Number.isFinite(ts) || Math.abs(ts) > 8.64e15) {
+    return moduleError("bad_config", "this game's first row carries an instant no date can be spelled from");
+  }
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
   const ymd = `${d.getUTCFullYear()}.${pad(d.getUTCMonth() + 1)}.${pad(d.getUTCDate())}`;
@@ -1535,10 +1545,14 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
   }
   const ended = rows.find((e) => e.type === "game.ended");
   const endPayload = ended ? (ended.payload as Record<string, unknown>) : null;
+  const dated = dateHeaders(rows.length > 0 ? rows[0].ts : 0);
+  if ("code" in dated) {
+    return dated;
+  }
   const headers = [
     `[Event "${pgnValue(ctx.tableName)}"]`,
     `[Site "${pgnValue(ctx.site)}"]`,
-    ...dateHeaders(rows.length > 0 ? rows[0].ts : 0),
+    ...dated,
     `[Round "${ctx.gameNo}"]`,
     `[White "${pgnValue(ctx.whiteName ?? "?")}"]`,
     `[Black "${pgnValue(ctx.blackName ?? "?")}"]`,

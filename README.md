@@ -367,8 +367,8 @@ says why - never a silent pass.
   must be named by the bundle that wires it, the css must carry the rule the markup's
   class needs - including the rule that dims a square a dark game has not seen - and
   the build-free client checks (`check:codes`, `check:names`, `check:bot`,
-  `check:watch` - `check:bot` and `check:structure` read the shipped bundle) must
-  pass on this tree.
+  `check:watch`, `check:focus` - `check:bot` and `check:structure` read the
+  shipped bundle) must pass on this tree.
 - **2 sqlite.** All the M1 tables exist, WAL is on, and the row counts say the
   app is using them: four codes and two seats per table.
 - **3 tunnel.** `wg0` has received traffic, read from machine-format byte
@@ -481,7 +481,7 @@ image - the image copies `public/` and never compiles `client/`, so a client
 change is always a host build first.
 
 The client tree also carries framework-free checks that need no build step and no
-test framework. Three of them run against `client/src` straight from source (Node
+test framework. Most of them run against `client/src` straight from source (Node
 strips the types on the way in), so they must pass on a tree webpack has never
 built: `npm run check:codes` (the code format and the QR encoder, against the
 vectors the server suite pins), `npm run check:names` (the table-name generator: the
@@ -493,7 +493,10 @@ restated), `npm run check:watch` (the watcher's delay control: an event held by 
 delay is not applied early, the release timer applies it exactly once in seq order,
 turning the delay off releases everything held, the choice clamps into 0..300 and is
 stored per tab, and `main.ts` passes the paint hook `WatchDelay` fires on every queue
-change) and `npm run check:bot` (the auto player's four
+change), `npm run check:focus` (the focus cursor's geometry: the board walk reads
+the `.sq-row` row structure - not a flat `row * 8 + col` index, which answers the
+wrong square after a flip re-lays the elements - and steps visually with a wrap
+inside the same plane), and `npm run check:bot` (the auto player's four
 personalities: each style's ranking and promotion read against this server's own
 coordinate-SAN spellings, the seeded pick being uniform and consuming exactly one
 number per turn so a recorded seed still replays, and every dropdown label in

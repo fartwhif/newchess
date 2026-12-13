@@ -38,11 +38,13 @@ function isDarkSquare(name: string): boolean {
  */
 class Square {
   readonly el: HTMLElement;
+  readonly name: string;
   private readonly dot: HTMLElement;
   private pieceClass = "";
   private dotClass = "";
 
-  constructor(readonly name: string) {
+  constructor(name: string) {
+    this.name = name;
     const el = document.createElement("div");
     el.id = name;
     el.className = `sq ${isDarkSquare(name) ? "sq-dark" : "sq-light"} sprite blank`;
@@ -303,13 +305,25 @@ export function boardSquareOf(el: HTMLElement): { row: number; col: number } | n
   if (board === null || !board.contains(el) || !el.classList.contains("sq")) {
     return null;
   }
-  const squares = board.querySelectorAll<HTMLElement>(".sq");
-  for (let i = 0; i < squares.length; i++) {
-    if (squares[i] === el) {
-      return { row: Math.floor(i / 8), col: i % 8 };
-    }
+  // The row structure, not a flat list: a square's row is its `.sq-row`
+  // parent's index among the board's rows, its column its index among that
+  // row's `.sq` children. `layout()` MOVES the same 64 elements into a
+  // different document order on a flip, so a flat `row * 8 + col` read of
+  // `querySelectorAll(".sq")` answers the square at that INDEX - which after
+  // a flip is a different square than the one the player sees. Reading the
+  // parents answers the square the walk is standing on, whichever order the
+  // board was laid in.
+  const rows = Array.from(board.children).filter((r) => r.classList.contains("sq-row"));
+  const row = el.parentElement === null ? -1 : rows.indexOf(el.parentElement);
+  if (row === -1) {
+    return null;
   }
-  return null;
+  const squares = Array.from(el.parentElement?.children ?? []).filter((s) => s.classList.contains("sq"));
+  const col = squares.indexOf(el);
+  if (col === -1) {
+    return null;
+  }
+  return { row, col };
 }
 
 /**
@@ -339,8 +353,14 @@ export function boardNeighbour(from: HTMLElement, dir: "up" | "down" | "left" | 
   if (board === null) {
     return null;
   }
-  const squares = board.querySelectorAll<HTMLElement>(".sq");
-  return squares[row * 8 + col] ?? null;
+  // The same row-structure read `boardSquareOf` answers with: the target is
+  // the `.sq` at `col` in the `.sq-row` at `row`, whichever document order
+  // the board was laid in (a flip re-lays the elements, the structure does
+  // not move). A flat `row * 8 + col` index would answer a different square
+  // after a flip.
+  const rows = Array.from(board.children).filter((r) => r.classList.contains("sq-row"));
+  const target = rows[row]?.children[col];
+  return target instanceof HTMLElement && target.classList.contains("sq") ? target : null;
 }
 
 /** A missing element is a broken page, not a condition to code around. */

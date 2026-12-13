@@ -719,13 +719,13 @@ ok "the dots boxes and the style dropdown ship as markup the bundle reads, with 
 # which is how `btnClaimWin` got deleted from the page in the round that added the nudge and
 # nothing here noticed: the handler stayed, the button went, and the bundle still named the id.
 if command -v node >/dev/null 2>&1; then
-  for check in codes names bot watch structure; do
+  for check in codes names bot watch focus structure; do
     CLINT=$(node "client/scripts/check-$check.mjs" 2>&1) \
       || { printf '%s\n' "$CLINT" | tail -25; bad "client/scripts/check-$check.mjs failed"; }
   done
-  ok "the five build-free client checks pass on this tree (codes, names, bot, watch, structure - bot and structure against $BUNDLE)"
+  ok "the six build-free client checks pass on this tree (codes, names, bot, watch, focus, structure - bot and structure against $BUNDLE)"
 else
-  skip "no node on this host: the build-free client checks (codes, names, bot, watch, structure) could not be run"
+  skip "no node on this host: the build-free client checks (codes, names, bot, watch, focus, structure) could not be run"
 fi
 # The shipped about.html advertises the docs as clickable links ("the design and the wire
 # protocol live in the repository"). A link the server does not answer is worse than a page that

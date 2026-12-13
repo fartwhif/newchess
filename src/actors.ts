@@ -22,7 +22,6 @@ import {
   groupCode,
   hmacLookup,
   makeTableId,
-  familyOfLength,
   type CodeKind,
 } from "./codes.js";
 import { NotFound, SeqConflict, type EventRow } from "./store.js";

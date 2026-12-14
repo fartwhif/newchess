@@ -18,6 +18,7 @@ import {
   type TableActor,
 } from "./actors.js";
 import { decodeAnyCode, hmacLookup } from "./codes.js";
+import { getLobby, WAIT_POLL_MS } from "./lobby.js";
 import { getModule, isModuleError, listModules, type ExportContext } from "./games/index.js";
 import { gameStream, listListed, loadTable, readEvents, tableStream } from "./store.js";
 import { hidingFor, REDACTION_NOTE } from "./hiding.js";
@@ -146,6 +147,9 @@ const BUCKETS: Record<string, Map<string, Bucket>> = {
   enter: new Map(),
   cmd: new Map(),
   list: new Map(),
+  // The quick-match pool's own class: joining is a create-shaped act (it can
+  // seat somebody), so it gets create's budget, not resolve's.
+  lobby: new Map(),
 };
 const RATE: Record<string, { perMinute: number; burst: number }> = {
   resolve: { perMinute: 10, burst: 5 },
@@ -155,6 +159,10 @@ const RATE: Record<string, { perMinute: number; burst: number }> = {
   // press, and it runs no timer. 30/min with a burst of 10 is that pattern with
   // room for a reload, and far below what a scanner would want.
   list: { perMinute: 30, burst: 10 },
+  // Joining the pool is one request per player and the long-poll it is followed
+  // by is a different class again (`cmd`-shaped waits, not joins); the budget
+  // is the enter budget because a join can seat somebody.
+  lobby: { perMinute: 20, burst: 5 },
 };
 
 function allowed(cls: string, ip: string): boolean {
@@ -682,6 +690,118 @@ export function createApp(publicDir: string): AppHandle {
         lastSeq: b.lastSeq === undefined ? undefined : Number(b.lastSeq),
       });
       send(res, 200, { ok: true, ...session });
+    }),
+  );
+
+  // ------------------------------------------------------- quick-match pool
+
+  /**
+   * The quick-match pool's four routes. The flow is one long-poll per state:
+   * `join` puts a player in the queue (and pairs them at once if the queue
+   * already holds somebody), `wait` blocks until the player's state changes or
+   * the poll window lapses (`idle`, and the client re-arms), `ready` is the
+   * second button, and `leave` is the way out. A table is created only once
+   * BOTH players have answered the check, so nothing here touches the database
+   * for a player who never presses.
+   */
+  router.post(
+    "/api/lobby/join",
+    json,
+    rateGuard("lobby"),
+    route(async (req, res) => {
+      const b = body(req);
+      const name = String(b.name ?? "").replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 48);
+      if (name === "") {
+        fail(res, 400, "bad_name", "set your player name - the quick match needs one");
+        return;
+      }
+      const joined = getLobby().join(name);
+      noStore(res);
+      send(res, 200, { ok: true, poolId: joined.id, state: joined.state });
+    }),
+  );
+
+  router.post(
+    "/api/lobby/ready",
+    json,
+    rateGuard("cmd"),
+    route(async (req, res) => {
+      const b = body(req);
+      const poolId = typeof b.poolId === "string" ? b.poolId : "";
+      if (!/^[0-9A-Za-z_-]{1,32}$/.test(poolId)) {
+        fail(res, 400, "bad_command", "a poolId is required");
+        return;
+      }
+      getLobby().ready(poolId);
+      noStore(res);
+      send(res, 200, { ok: true });
+    }),
+  );
+
+  router.post(
+    "/api/lobby/leave",
+    json,
+    rateGuard("cmd"),
+    route(async (req, res) => {
+      const b = body(req);
+      const poolId = typeof b.poolId === "string" ? b.poolId : "";
+      if (!/^[0-9A-Za-z_-]{1,32}$/.test(poolId)) {
+        fail(res, 400, "bad_command", "a poolId is required");
+        return;
+      }
+      getLobby().leave(poolId);
+      noStore(res);
+      send(res, 200, { ok: true });
+    }),
+  );
+
+  /**
+   * The long-poll. Blocks until the player's state changes; `idle` is the
+   * poll window lapsing and means "re-arm", nothing about the player. The
+   * seated answer carries ONLY this player's own session - the opponent's
+   * token and resume code are never sent to the wrong tab.
+   */
+  router.post(
+    "/api/lobby/wait",
+    json,
+    rateGuard("cmd"),
+    route(async (req, res) => {
+      const b = body(req);
+      const poolId = typeof b.poolId === "string" ? b.poolId : "";
+      if (!/^[0-9A-Za-z_-]{1,32}$/.test(poolId)) {
+        fail(res, 400, "bad_command", "a poolId is required");
+        return;
+      }
+      const asked = Number(b.timeoutMs);
+      const timeoutMs = Number.isFinite(asked)
+        ? Math.min(WAIT_POLL_MS, Math.max(1_000, Math.trunc(asked)))
+        : WAIT_POLL_MS;
+      const outcome = await getLobby().wait(poolId, timeoutMs);
+      noStore(res);
+      if (outcome.kind === "settled") {
+        send(res, 200, {
+          ok: true,
+          kind: "settled",
+          seat: outcome.seat.seat,
+          name: outcome.seat.name,
+          opponent: outcome.opponent,
+          tableId: outcome.seat.tableId,
+          session: outcome.seat.session,
+          resume: outcome.seat.resume,
+        });
+        return;
+      }
+      send(res, 200, { ok: true, ...outcome });
+    }),
+  );
+
+  /** The pool's shape right now: how many are waiting, how many are paired. */
+  router.get(
+    "/api/lobby/status",
+    rateGuard("list"),
+    route(async (_req, res) => {
+      noStore(res);
+      send(res, 200, { ok: true, ...getLobby().status() });
     }),
   );
 

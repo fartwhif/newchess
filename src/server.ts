@@ -6,6 +6,7 @@ import path from "node:path";
 import { initDb, prisma } from "./db.js";
 import { loadCodeKeys } from "./codes.js";
 import { createApp } from "./api.js";
+import { defaultLobbyConfig, initLobby } from "./lobby.js";
 // Registers the game modules this process can play. Must be imported before any
 // request is served: the registry itself (`games/index.ts`) holds nothing until
 // a leaf like this one runs.
@@ -54,6 +55,24 @@ async function main(): Promise<void> {
   if (!Number.isFinite(nudgeCooldown) || nudgeCooldown <= 0) {
     throw new Error("NUDGE_COOLDOWN_SECONDS must be a positive number");
   }
+  // The quick-match pool's knobs, validated the same loud way: a malformed
+  // ready window or clock would otherwise make the pool pair players into a
+  // game nobody agreed to. The refusal names the knob, never the value.
+  const lobbyReady = Number(process.env.NEWCHESS_LOBBY_READY_SECONDS ?? 10);
+  if (!Number.isFinite(lobbyReady) || lobbyReady <= 0) {
+    throw new Error("NEWCHESS_LOBBY_READY_SECONDS must be a positive number");
+  }
+  const lobbyClockMinutes = Number(process.env.NEWCHESS_LOBBY_CLOCK_MINUTES ?? 0);
+  if (!Number.isFinite(lobbyClockMinutes) || lobbyClockMinutes < 0) {
+    throw new Error("NEWCHESS_LOBBY_CLOCK_MINUTES must be zero or a positive number");
+  }
+  const lobbyCfg = defaultLobbyConfig();
+  lobbyCfg.readyMs = lobbyReady * 1000;
+  lobbyCfg.clock =
+    lobbyClockMinutes > 0
+      ? { wMs: Math.trunc(lobbyClockMinutes * 60_000), bMs: Math.trunc(lobbyClockMinutes * 60_000), perMoveMs: null }
+      : null;
+  initLobby(lobbyCfg);
   loadCodeKeys();
   await initDb();
 

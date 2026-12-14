@@ -3090,6 +3090,12 @@ export function startHeartbeat(periodMs = TICK_PERIOD_MS): void {
     for (const actor of [...ACTORS.values()]) {
       void actor.tickOnce();
     }
+    // The quick-match pool's backstop pass: age out idle waiters and break
+    // ready-check windows the pair timer somehow missed. Imported lazily so
+    // this module keeps no import-time dependency on the pool (the pool
+    // imports `createActor` from here; a top-level cycle would make one of
+    // the two observe the other half-initialized).
+    void import("./lobby.js").then((m) => m.tickLobby()).catch(() => undefined);
   }, periodMs);
   tickTimer.unref?.();
   sweepTimer = setInterval(() => {

@@ -298,6 +298,42 @@ export function fetchLive(): Promise<ApiResponse> {
   return getJson("/api/live", { retry: true });
 }
 
+// ------------------------------------------------------------- the quick-match pool
+
+/**
+ * `POST /api/lobby/join`: enter the quick-match pool. The answer carries the
+ * pool id every later call of this flow names. NOT retried: a lost join would
+ * seat the player twice, and a retry that answered "already joined" is worse
+ * than one failed join the player can press again.
+ */
+export function lobbyJoin(name: string): Promise<ApiResponse> {
+  return postJson("/api/lobby/join", { name });
+}
+
+/**
+ * `POST /api/lobby/ready`: the second button - say you are ready for the
+ * match the coordinator just paired you into. Idempotent on the server, so a
+ * retry is safe and the call is retried on a dropped connection.
+ */
+export function lobbyReady(poolId: string): Promise<ApiResponse> {
+  return postJson("/api/lobby/ready", { poolId }, { retry: true });
+}
+
+/**
+ * `POST /api/lobby/wait`: the long-poll. Blocks server-side until the pool has
+ * news about this player; `idle` is the poll window lapsing and means re-arm.
+ * Retried on a dropped connection because the verb answers questions and
+ * changes nothing.
+ */
+export function lobbyWait(poolId: string, timeoutMs: number): Promise<ApiResponse> {
+  return postJson("/api/lobby/wait", { poolId, timeoutMs }, { retry: true });
+}
+
+/** `POST /api/lobby/leave`: out of the pool, breaking any check in progress. */
+export function lobbyLeave(poolId: string): Promise<ApiResponse> {
+  return postJson("/api/lobby/leave", { poolId }, { retry: true });
+}
+
 /**
  * `GET /api/live?limit=50`: the whole directory, at the server's cap, which is
  * what the tables page reads. The strip reads the default twenty; this asks for

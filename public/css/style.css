@@ -1473,3 +1473,18 @@ body[data-input="pad"] .sq.sq-check[data-focus] {
     transition: none;
   }
 }
+
+/* --------------------------------------------------- the quick-match pane */
+
+/* The quick-match pane borrows the door's card shape (it IS a door face: the
+   fourth verb) and the tables page's box model, so it reuses `#doorPane`'s
+   panel styling by joining that selector list rather than restating it. */
+#lobbyPane {
+  grid-column: 1 / -1;
+  max-width: 640px;
+  margin: 8px auto 40px;
+  padding: 22px 24px 26px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

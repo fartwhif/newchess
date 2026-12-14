@@ -38,6 +38,7 @@ import { BoardView, byId, replaceText, setText, show } from "./display.js";
 import { Door, fillVariants, setDoorStatus, type DoorResult } from "./door.js";
 import { startGamepad } from "./gamepad.js";
 import { initHelp } from "./help.js";
+import { LobbyPane, type LobbySeated } from "./lobby.js";
 import { wireKeys } from "./keys.js";
 import { MoveBar } from "./movebar.js";
 import { TablesView } from "./live.js";
@@ -180,6 +181,8 @@ class Page implements Client {
   private readonly door: Door;
   /** The tables page: the directory's proper destination, shown on `/tables`. */
   private readonly tables: TablesView;
+  /** The quick-match pane: the pool's two buttons and its long-poll. */
+  private readonly lobby: LobbyPane;
   /** The interface layer: one focus cursor over the page's real elements, the
    *  typed-move bar over the board, and the one keydown listener. Built in
    *  the constructor (after the panels exist) and wired in `boot`. */
@@ -225,6 +228,14 @@ class Page implements Client {
     this.movebar = new MoveBar(this.boardCtl, () => this.belief, this.focus, (message, kind) => this.note(message, kind));
     this.door = new Door(this.doorHooks);
     this.tables = new TablesView();
+    this.lobby = new LobbyPane({
+      onSeated: (seated: LobbySeated) => {
+        this.lobbySeated(seated);
+      },
+      onStatus: (message, kind) => {
+        setDoorStatus(message, kind);
+      },
+    });
   }
 
   // ------------------------------------------------------------- Client impl
@@ -1096,7 +1107,51 @@ class Page implements Client {
     show("doorPane", false);
     show("appPane", false);
     show("tablesPane", true);
+    show("lobbyPane", false);
     this.tables.open();
+  }
+
+  /**
+   * The quick-match pane: the pool's two buttons. Like the tables page, nothing
+   * is stored and no code is spent until the coordinator seats somebody; the
+   * pane drives its own join/ready/long-poll loop and calls `lobbySeated` when
+   * a table exists for this tab. Public because the door's verb button (wired
+   * at module level, where `page` is in scope) opens it.
+   */
+  bootLobbyPane(): void {
+    show("doorPane", false);
+    show("appPane", false);
+    show("tablesPane", false);
+    show("lobbyPane", true);
+    setDoorStatus("", "info");
+    this.lobby.open();
+    registerFormControls(this.focus, byId("lobbyPane"));
+  }
+
+  /** The lobby's *back*: tear the pool down (a queued join leaves) and show the
+   *  door again. */
+  backToDoorPane(): void {
+    this.lobby.stop();
+    show("lobbyPane", false);
+    show("doorPane", true);
+    this.door.show("door");
+  }
+
+  /**
+   * The coordinator seated this tab: adopt the session the wait answered with
+   * exactly as a create/enter would be adopted, then show the board. The seat
+   * the server named is the seat this tab holds; the opponent's name is news
+   * for the status line and nothing more.
+   */
+  private lobbySeated(seated: LobbySeated): void {
+    const session = seated.session;
+    show("lobbyPane", false);
+    show("doorPane", false);
+    show("newPane", false);
+    show("tablesPane", false);
+    show("appPane", true);
+    this.adoptSession(session, seated.resume);
+    this.note(`paired with ${seated.opponent} - game on`, "info");
   }
 
   /** The watch door: no enter, no token, nothing stored, an SSE stream. */
@@ -1403,4 +1458,14 @@ function on(id: string, fn: () => void): void {
 
 on("btnAuto", () => {
   void page.toggleAuto();
+});
+
+// The quick-match pane's two page-level controls: the door verb that opens the
+// pane, and the pane's own way back to the door. The join/ready/leave buttons
+// belong to the pane itself and are wired in its constructor.
+on("btnQuickMatch", () => {
+  page.bootLobbyPane();
+});
+on("btnLobbyBack", () => {
+  page.backToDoorPane();
 });

@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.d0125c97.js"></script>
+	<script defer src="/main.729ea788.js"></script>
 </head>
 
 <body>
@@ -35,6 +35,10 @@
 				<button class="verbCard" id="btnWatchLive" type="button">
 					<span class="verbIcon" aria-hidden="true">👁</span>
 					<span class="verbText"><span class="verbLabel">Watch live</span><span class="verbHint">browse every table somebody is listing</span></span>
+				</button>
+				<button class="verbCard" id="btnQuickMatch" type="button">
+					<span class="verbIcon" aria-hidden="true">⚡</span>
+					<span class="verbText"><span class="verbLabel">Quick match</span><span class="verbHint">join one pool, get paired at random, press ready</span></span>
 				</button>
 			</div>
 			<form id="doorForm">
@@ -86,6 +90,29 @@
 				<div id="liveList"></div>
 				<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
 			</div>
+		</div>
+
+		<!-- The quick-match pane: one pool, two buttons. The player joins the
+		     queue and, when the coordinator pairs them, presses ready inside a
+		     ten-second window; everything between is the server's. The pane is
+		     markup like every other screen and `LobbyPane` (client/src/lobby.ts)
+		     only writes the status line and the countdown. -->
+		<div id="lobbyPane" class="hidden">
+			<h1 class="doorTitle">Quick match</h1>
+			<p class="doorHint">One pool of players. Join it, and the coordinator pairs you at random;
+				press <strong>I'm ready</strong> within ten seconds or you are out of the queue.</p>
+			<label class="field" for="inpLobbyName">your name
+				<input class="inp" id="inpLobbyName" type="text" maxlength="48" autocomplete="nickname" value="player">
+			</label>
+			<div class="btnRow" id="lobbyJoinRow">
+				<button class="btn primary" id="btnLobbyJoin" type="button">Join the queue</button>
+				<button class="btn" id="btnLobbyBack" type="button">back</button>
+			</div>
+			<div class="btnRow hidden" id="lobbyReadyRow">
+				<button class="btn primary" id="btnLobbyReady" type="button">I'm ready</button>
+				<button class="btn" id="btnLobbyLeave" type="button">leave the queue</button>
+			</div>
+			<p id="lobbyStatus" class="note"></p>
 		</div>
 
 		<!-- The tables page: the directory's proper destination, and the reason the

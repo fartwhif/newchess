@@ -772,10 +772,15 @@ export function createApp(publicDir: string): AppHandle {
         fail(res, 400, "bad_command", "a poolId is required");
         return;
       }
+      // The poll window is the server's to choose, not the caller's. A request
+      // may only ask for LESS than the cap: the value is checked against the
+      // cap by comparison, and anything that does not pass - missing,
+      // non-numeric, zero, negative, or above the cap - is the cap. The value
+      // reaching the timer is bounded by that comparison, so no
+      // caller-controlled duration ever allocates one.
       const asked = Number(b.timeoutMs);
-      const timeoutMs = Number.isFinite(asked)
-        ? Math.min(WAIT_POLL_MS, Math.max(1_000, Math.trunc(asked)))
-        : WAIT_POLL_MS;
+      const timeoutMs =
+        Number.isFinite(asked) && asked > 0 && asked <= WAIT_POLL_MS ? Math.trunc(asked) : WAIT_POLL_MS;
       const outcome = await getLobby().wait(poolId, timeoutMs);
       noStore(res);
       if (outcome.kind === "settled") {

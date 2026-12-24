@@ -607,7 +607,47 @@ try {
   await waitFn(A, () => (document.querySelector("#botNote")?.textContent ?? "").length === 0 || !(document.querySelector("#botNote")?.textContent ?? "").includes("sitting"), 15000);
   check(!(await text(A, "#btnAuto"))?.includes("stop"), "the button flips back after stopping");
 
-
+  // ============================================================ the quick-match pane
+  // The door's fourth verb opens the pool pane. Every button row ships hidden in
+  // the markup; `open()` earns the join row and the regenerate row, and the
+  // regenerate button mints a fresh name into the box. The tab still holds the
+  // auto-card table's stored session, and a reload resumes THAT board instead of
+  // the door, so the walk clears the stored session first - the same recovery a
+  // dead session gets - and then waits for the door itself.
+  await A.evaluate(() => sessionStorage.removeItem("newchess"));
+  await A.goto(BASE, { waitUntil: "domcontentloaded" });
+  await A.waitForSelector("#doorPane:not(.hidden)", { timeout: 15000 });
+  await A.click("#btnQuickMatch");
+  check((await vis(A, "#lobbyPane")) === "visible", "the quick-match verb opens the lobby pane");
+  check((await vis(A, "#lobbyJoinRow")) === "visible", "the pane earns the join row on open");
+  check((await vis(A, "#lobbyReadyRow")) === "hidden", "the ready row stays hidden until a pairing");
+  check((await vis(A, "#lobbyRegenRow")) === "visible", "the regenerate row is up with the join row");
+  const lobbyName0 = await val(A, "#inpLobbyName");
+  await A.click("#btnLobbyRegen");
+  const lobbyName1 = await val(A, "#inpLobbyName");
+  check(lobbyName1 !== lobbyName0 && lobbyName1 !== "", `the regenerate button mints a new name (${lobbyName0} -> ${lobbyName1})`);
+  // Joining is a race the pool decides: a second tab in the same pool can pair
+  // this one instantly, and the status line then reads "you are matched" instead
+  // of "in the queue". Both are the queued state - the join row is gone and the
+  // regenerate row is up - so the walk accepts either and asserts the row state,
+  // not the sentence.
+  await A.fill("#inpLobbyName", `regen-${RUN}`);
+  await A.click("#btnLobbyJoin");
+  const queued = await waitFn(
+    A,
+    () => (document.querySelector("#lobbyStatus")?.textContent ?? "").includes("in the queue")
+      || (document.querySelector("#lobbyStatus")?.textContent ?? "").includes("you are matched"),
+    10000,
+  );
+  check(queued, `the join queues the tab (${await text(A, "#lobbyStatus")})`);
+  check((await vis(A, "#lobbyJoinRow")) === "hidden", "the join row hides once queued");
+  check((await vis(A, "#lobbyRegenRow")) === "visible", "the regenerate row stays up while queued");
+  await A.click("#btnLobbyRegen");
+  check((await val(A, "#inpLobbyName")) !== `regen-${RUN}`, "the regenerate button works while queued");
+  // back tears the pool down and returns to the door.
+  await A.click("#btnLobbyBack");
+  check((await vis(A, "#lobbyPane")) === "hidden", "the lobby's back button closes the pane");
+  check((await vis(A, "#doorPane")) === "visible", "the back button returns to the door");
 
   check(errs.length === 0, `zero JS errors across the whole walk (${errs.slice(0, 3).join("; ") || "none"})`);
 } catch (e) {

@@ -18,6 +18,7 @@
 
 import { isApiError, lobbyJoin, lobbyLeave, lobbyReady, lobbyWait, type ApiResponse } from "./cmd.js";
 import { byId, replaceText, show } from "./display.js";
+import { suggestName } from "./names.js";
 import { decodeSession, type SessionPayload } from "./types.js";
 
 /** The poll window one `wait` request asks for. The server caps it; this is
@@ -84,14 +85,23 @@ export class LobbyPane {
         void this.leave();
       });
     }
+    const regen = byId("btnLobbyRegen");
+    if (regen) {
+      regen.addEventListener("click", () => {
+        this.regenName();
+      });
+    }
   }
 
-  /** The pane came up: show the join button, nothing else. */
+  /** The pane came up: show the join button, nothing else. Every row in this
+   *  pane ships hidden in the markup; `open` is the one place that decides which
+   *  of them the pane's state earns. */
   open(): void {
     this.stopped = false;
     this.paired = false;
     show("lobbyJoinRow", true);
     show("lobbyReadyRow", false);
+    show("lobbyRegenRow", true);
     replaceText(this.statusLine, "press join and wait - the coordinator pairs you at random");
   }
 
@@ -129,6 +139,7 @@ export class LobbyPane {
     this.poolId = poolId;
     show("lobbyJoinRow", false);
     show("lobbyReadyRow", false);
+    show("lobbyRegenRow", true);
     replaceText(this.statusLine, "in the queue - waiting for the coordinator to pair you");
     void this.poll();
   }
@@ -153,7 +164,27 @@ export class LobbyPane {
     this.stop();
     show("lobbyJoinRow", true);
     show("lobbyReadyRow", false);
+    show("lobbyRegenRow", true);
     replaceText(this.statusLine, "you left the queue");
+  }
+
+  /**
+   * The pane's *regenerate*: mint a fresh player name into the name box. The
+   * quick match needs a name and the box ships with the same one every time, so
+   * this is the one button that gives the player a different identity to join
+   * with - the same generator the new-table card's name shuffle uses. It works
+   * in every pane state (waiting, paired, after a failure) because a name is
+   * never in flight; the pool keeps the name it was joined with until the next
+   * join, so regenerating mid-queue changes nothing the server already holds.
+   */
+  private regenName(): void {
+    const nameInput = byId("inpLobbyName");
+    if (!(nameInput instanceof HTMLInputElement)) {
+      return;
+    }
+    nameInput.value = suggestName();
+    nameInput.focus();
+    nameInput.select();
   }
 
   /** One long-poll in flight at a time; `idle` re-arms, everything else acts. */
@@ -200,6 +231,7 @@ export class LobbyPane {
         this.paired = false;
         show("lobbyReadyRow", false);
         show("lobbyJoinRow", true);
+        show("lobbyRegenRow", true);
         replaceText(
           this.statusLine,
           "you did not press I'm ready in time, so you are out of the queue - press join to try again",
@@ -209,6 +241,7 @@ export class LobbyPane {
         this.paired = false;
         show("lobbyReadyRow", false);
         show("lobbyJoinRow", true);
+        show("lobbyRegenRow", true);
         replaceText(this.statusLine, "the pool forgot you - press join to try again");
         return;
     }

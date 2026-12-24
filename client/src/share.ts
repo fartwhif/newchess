@@ -233,8 +233,13 @@ export class SharePanel {
       : "show the full code and the QR";
     reveal.addEventListener("click", () => {
       row.revealed = !row.revealed;
+      // The kind set is what makes a reveal survive a re-render, so a HIDE has to
+      // take it back out again or the button would flip the row and then paint it
+      // revealed anyway - a hide that never hides.
       if (row.revealed) {
         this.revealedKinds.add(kind);
+      } else {
+        this.revealedKinds.delete(kind);
       }
       this.repaint();
     });

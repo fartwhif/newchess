@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.729ea788.js"></script>
+	<script defer src="/main.ba2221dc.js"></script>
 </head>
 
 <body>
@@ -104,13 +104,18 @@
 			<label class="field" for="inpLobbyName">your name
 				<input class="inp" id="inpLobbyName" type="text" maxlength="48" autocomplete="nickname" value="player">
 			</label>
-			<div class="btnRow" id="lobbyJoinRow">
+			<div class="btnRow hidden" id="lobbyJoinRow">
 				<button class="btn primary" id="btnLobbyJoin" type="button">Join the queue</button>
-				<button class="btn" id="btnLobbyBack" type="button">back</button>
 			</div>
 			<div class="btnRow hidden" id="lobbyReadyRow">
 				<button class="btn primary" id="btnLobbyReady" type="button">I'm ready</button>
 				<button class="btn" id="btnLobbyLeave" type="button">leave the queue</button>
+			</div>
+			<div class="btnRow hidden" id="lobbyRegenRow">
+				<button class="btn" id="btnLobbyRegen" type="button">regenerate</button>
+			</div>
+			<div class="btnRow" id="lobbyBackRow">
+				<button class="btn" id="btnLobbyBack" type="button">back</button>
 			</div>
 			<p id="lobbyStatus" class="note"></p>
 		</div>

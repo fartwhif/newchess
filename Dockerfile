@@ -5,6 +5,14 @@ COPY prisma ./prisma
 RUN npm ci --no-audit --no-fund
 COPY src ./src
 RUN npx prisma generate && npm run build
+# The client tree compiles alongside the server: `test/lobby-pane.test.js` drives
+# the pane and the share panel through their COMPILED output (client/build), the
+# same bytes webpack bundles into public/. The runtime stage serves public/ only,
+# so this stage's build output never ships - it exists for the suite that runs in
+# the runtime stage below.
+COPY client/package.json client/package-lock.json client/tsconfig.json ./client/
+COPY client/src ./client/src
+RUN cd client && npm ci --no-audit --no-fund && npx tsc -p tsconfig.json
 
 FROM node:22-bookworm-slim
 WORKDIR /app
@@ -32,6 +40,9 @@ COPY --from=build /app/dist ./dist
 # so a DB-writing test can push its own throwaway schema.
 COPY test ./test
 COPY public ./public
+# The suite's DOM-level tests import the client's compiled modules, so the build
+# stage's client output rides along (it is not served: public/ is what ships).
+COPY --from=build /app/client/build ./client/build
 # about.html (a shipped page) advertises "the design and the wire protocol live in the
 # repository" and renders clickable ./docs/*.md links from /about.html, so each resolves to
 # /docs/<name>.md. Serve them: a page whose own links 404 is worse than one that never claimed

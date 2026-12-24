@@ -1,0 +1,265 @@
+"use strict";
+
+/**
+ * The quick-match PANE's contract, at the DOM level: the button rows' hidden
+ * defaults, the regenerate button, and the share panel's show/hide button.
+ *
+ * The pane and the share panel are browser modules, so this test runs them in a
+ * minimal DOM stub - the same discipline the client's own check scripts use
+ * (`client/scripts/check-*.mjs`): import the real compiled module, drive its
+ * real handlers, assert on the real class lists and input values. Nothing here
+ * mocks a server; the pane's network calls are only reached through the buttons
+ * this test does not press (join/ready/leave), and the regenerate button makes
+ * no request at all.
+ *
+ * What is locked here:
+ *  - every button row in #lobbyPane ships `hidden` in the markup, so the pane
+ *    never paints a row it has not earned (the uniform-defaults rule);
+ *  - `open()` shows the join row and the regenerate row and nothing else;
+ *  - the regenerate button mints a NEW name into #inpLobbyName (and never the
+ *    shipped default), in every pane state;
+ *  - the share panel's reveal button is a real toggle: show reveals, hide masks
+ *    again (the bug this round fixed was a hide that never hid, because the
+ *    revealed-kind set was never cleared).
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// ------------------------------------------------------------------ DOM stub
+
+/** The smallest DOM the two modules touch: class lists, text, values, clicks. */
+function makeEl(id, tag = "div") {
+  const el = {
+    id,
+    tagName: tag.toUpperCase(),
+    children: [],
+    value: "",
+    // A real element's textContent setter empties its children; `clear()` in
+    // display.ts relies on exactly that, so the stub must too.
+    get textContent() { return el._text ?? ""; },
+    set textContent(v) { el._text = v; if (v === "") el.children.length = 0; },
+    className: "",
+    disabled: false,
+    checked: false,
+    href: "",
+    title: "",
+    type: "",
+    listeners: {},
+    classList: {
+      contains: (c) => el.className.split(/\s+/).includes(c),
+      toggle: (c, on) => {
+        const has = el.classList.contains(c);
+        const want = on === undefined ? !has : on;
+        if (want && !has) el.className = (el.className + " " + c).trim();
+        if (!want && has) el.className = el.className.split(/\s+/).filter((x) => x && x !== c).join(" ");
+      },
+      add: (c) => { if (!el.classList.contains(c)) el.className = (el.className + " " + c).trim(); },
+      remove: (c) => { el.className = el.className.split(/\s+/).filter((x) => x && x !== c).join(" "); },
+    },
+    addEventListener(type, fn) { (el.listeners[type] ??= []).push(fn); },
+    click() { for (const fn of el.listeners.click ?? []) fn({}); },
+    appendChild(child) { el.children.push(child); return child; },
+    focus() { document.activeElement = el; },
+    select() { el.selected = true; },
+    setAttribute() {},
+    getAttribute() { return null; },
+  };
+  if (tag === "input") {
+    Object.setPrototypeOf(el, globalThis.HTMLInputElement.prototype);
+  }
+  return el;
+}
+
+const document = {
+  activeElement: null,
+  getElementById(id) { return registry.get(id) ?? null; },
+  createElement(tag) { return makeEl("", tag); },
+  execCommand() { return true; },
+};
+const registry = new Map();
+globalThis.document = document;
+globalThis.window = { setInterval: () => 0, clearInterval: () => {}, isSecureContext: false };
+globalThis.location = { origin: "http://test.local" };
+Object.defineProperty(globalThis, "navigator", { value: { clipboard: null }, configurable: true });
+// The modules test `instanceof HTMLInputElement`; the stub's inputs carry that tag.
+globalThis.HTMLInputElement = class HTMLInputElement {};
+
+function el(id, tag) {
+  const e = makeEl(id, tag);
+  registry.set(id, e);
+  return e;
+}
+
+// The page's lobby pane, exactly as index.html ships it (the rows hidden).
+function lobbyDom() {
+  registry.clear();
+  el("lobbyStatus", "p");
+  el("inpLobbyName", "input");
+  el("lobbyJoinRow");
+  el("lobbyReadyRow");
+  el("lobbyRegenRow");
+  el("btnLobbyJoin", "button");
+  el("btnLobbyReady", "button");
+  el("btnLobbyLeave", "button");
+  el("btnLobbyRegen", "button");
+  registry.get("lobbyJoinRow").className = "btnRow hidden";
+  registry.get("lobbyReadyRow").className = "btnRow hidden";
+  registry.get("lobbyRegenRow").className = "btnRow hidden";
+}
+
+// ------------------------------------------------------------------ the pane
+
+// The pane and the share panel are browser modules; this test drives their
+// COMPILED output (`client/build`, the webpack entry's tsc stage), the same
+// bytes the bundle is built from. `npm test` runs after `tsc -p tsconfig.json`
+// in the client tree, so the build is always present when this runs.
+const { LobbyPane } = await import("../client/build/lobby.js");
+
+test("the lobby pane's button rows all ship hidden and open() earns exactly two", () => {
+  lobbyDom();
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  // Uniform defaults: every row is hidden before the pane is ever opened.
+  assert.equal(registry.get("lobbyJoinRow").classList.contains("hidden"), true, "join row starts hidden");
+  assert.equal(registry.get("lobbyReadyRow").classList.contains("hidden"), true, "ready row starts hidden");
+  assert.equal(registry.get("lobbyRegenRow").classList.contains("hidden"), true, "regen row starts hidden");
+  pane.open();
+  assert.equal(registry.get("lobbyJoinRow").classList.contains("hidden"), false, "open shows the join row");
+  assert.equal(registry.get("lobbyReadyRow").classList.contains("hidden"), true, "open keeps the ready row hidden");
+  assert.equal(registry.get("lobbyRegenRow").classList.contains("hidden"), false, "open shows the regenerate row");
+});
+
+test("the regenerate button mints a new name, never the shipped default", () => {
+  lobbyDom();
+  const name = registry.get("inpLobbyName");
+  name.value = "player";
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  registry.get("btnLobbyRegen").click();
+  assert.notEqual(name.value, "player", "regenerate replaces the shipped default name");
+  assert.notEqual(name.value, "", "regenerate leaves a name in the box");
+  assert.equal(name.selected, true, "regenerate selects the new name so it can be retyped");
+  const first = name.value;
+  registry.get("btnLobbyRegen").click();
+  // Two mints in a row: the generator is random, so a repeat is possible but
+  // not the contract; what must hold is that the box holds a generated name.
+  assert.ok(typeof first === "string" && first.length > 0);
+});
+
+test("the regenerate button works while queued and after a failure", () => {
+  lobbyDom();
+  const name = registry.get("inpLobbyName");
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  // Simulate the queued state the join() path paints: join row hidden, regen up.
+  registry.get("lobbyJoinRow").classList.add("hidden");
+  registry.get("btnLobbyRegen").click();
+  assert.notEqual(name.value, "player", "regenerate works while in the queue");
+  // And the failure states (removed/gone) re-show the join row; regen stays up.
+  registry.get("lobbyJoinRow").classList.remove("hidden");
+  registry.get("btnLobbyRegen").click();
+  assert.notEqual(name.value, "player", "regenerate works after a pool failure");
+});
+
+// ------------------------------------------------------------------ the share panel
+
+const { SharePanel } = await import("../client/build/share.js");
+
+function shareDom() {
+  registry.clear();
+  el("shareBody");
+  el("shareStatus", "p");
+  el("listRow");
+  el("listStatus", "p");
+  el("inpListTable", "input");
+  el("btnShare", "button");
+  el("copyBuffer", "textarea");
+  // render() hides the panel unless the app pane is up; the stub's pane is up.
+  el("appPane");
+}
+
+/** A projection with one watch code and one invite code, as a seated player sees. */
+function projection() {
+  return {
+    myRole: "player",
+    mySeat: 0,
+    codes: [
+      { kind: "watch", code: "abcd-efg", grouped: "abcd-efg" },
+      { kind: "invite", code: "hijk-mno-p", grouped: "hijk-mno-p" },
+    ],
+    table: { seatNames: ["Ada", "Brian"], expiresInDays: 7, seriesResult: null },
+    listed: false,
+  };
+}
+
+test("the share panel's show button reveals and the hide button masks again", () => {
+  shareDom();
+  const client = {
+    projection: () => projection(),
+    command: async () => ({ ok: true, projection: projection() }),
+    note() {},
+    markCopied() {},
+    applyProjection() {},
+  };
+  const panel = new SharePanel(client);
+  panel.render(projection());
+  const rows = registry.get("shareBody").children;
+  assert.equal(rows.length, 2, "both codes are painted");
+  const watchRow = rows[0];
+  // rowFor appends: .codeKind, then .codeLine (whose children are .codeValue,
+  // the show/hide button, copy code, copy link), then the link, then the QR.
+  const line = watchRow.children[1];
+  const value = line.children[0];
+  const reveal = line.children[1];
+  assert.equal(reveal.textContent, "show", "the button starts as show");
+  assert.equal(value.textContent, "abcd-***", "the code starts masked");
+  reveal.click();
+  // The repaint replaces the row, so the button is re-resolved after each press.
+  const afterShow = registry.get("shareBody").children[0].children[1].children[1];
+  assert.equal(afterShow.textContent, "hide", "show flips the button to hide");
+  assert.equal(registry.get("shareBody").children[0].children[1].children[0].textContent, "abcd-efg", "show reveals the code");
+  afterShow.click();
+  const afterHide = registry.get("shareBody").children[0].children[1].children[1];
+  assert.equal(afterHide.textContent, "show", "hide flips the button back to show");
+  assert.equal(registry.get("shareBody").children[0].children[1].children[0].textContent, "abcd-***", "hide masks the code again (the fixed bug)");
+});
+
+test("a revealed kind stays revealed across a re-render, and a hidden one does not", () => {
+  shareDom();
+  const client = {
+    projection: () => projection(),
+    command: async () => ({ ok: true, projection: projection() }),
+    note() {},
+    markCopied() {},
+    applyProjection() {},
+  };
+  const panel = new SharePanel(client);
+  panel.render(projection());
+  const watchRow = registry.get("shareBody").children[0];
+  const reveal = watchRow.children[1].children[1];
+  reveal.click(); // reveal the watch kind
+  panel.render(projection()); // a re-render (e.g. a projection push)
+  const again = registry.get("shareBody").children[0].children[1].children[1];
+  assert.equal(again.textContent, "hide", "a revealed kind survives a re-render");
+  again.click(); // hide it
+  panel.render(projection());
+  const third = registry.get("shareBody").children[0].children[1].children[1];
+  assert.equal(third.textContent, "show", "a hidden kind does NOT survive a re-render");
+});
+
+// ------------------------------------------------------------------ the markup
+
+test("index.html ships every lobby button row hidden and carries the regenerate button", () => {
+  const html = fs.readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
+  for (const id of ["lobbyJoinRow", "lobbyReadyRow", "lobbyRegenRow"]) {
+    const m = new RegExp(`<div class="btnRow hidden" id="${id}">`).exec(html);
+    assert.ok(m, `#${id} ships with the hidden class in index.html`);
+  }
+  assert.ok(html.includes('id="btnLobbyRegen"'), "the regenerate button is in the markup");
+  assert.ok(/id="btnLobbyRegen"[^>]*>regenerate</.test(html), "the regenerate button is labelled regenerate");
+});

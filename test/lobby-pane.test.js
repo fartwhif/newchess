@@ -134,36 +134,32 @@ test("the lobby pane's button rows all ship hidden and open() earns exactly two"
   assert.equal(registry.get("lobbyRegenRow").classList.contains("hidden"), false, "open shows the regenerate row");
 });
 
-test("the regenerate button mints a new name, never the shipped default", () => {
+test("the regenerate button puts the shipped default name back", () => {
   lobbyDom();
   const name = registry.get("inpLobbyName");
-  name.value = "player";
+  name.value = "some-typed-name";
   const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
   pane.open();
   registry.get("btnLobbyRegen").click();
-  assert.notEqual(name.value, "player", "regenerate replaces the shipped default name");
-  assert.notEqual(name.value, "", "regenerate leaves a name in the box");
-  assert.equal(name.selected, true, "regenerate selects the new name so it can be retyped");
-  const first = name.value;
-  registry.get("btnLobbyRegen").click();
-  // Two mints in a row: the generator is random, so a repeat is possible but
-  // not the contract; what must hold is that the box holds a generated name.
-  assert.ok(typeof first === "string" && first.length > 0);
+  assert.equal(name.value, "player", "regenerate resets the box to the shipped default");
+  assert.equal(name.selected, true, "regenerate selects the name so it can be retyped");
 });
 
 test("the regenerate button works while queued and after a failure", () => {
   lobbyDom();
   const name = registry.get("inpLobbyName");
+  name.value = "some-typed-name";
   const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
   pane.open();
   // Simulate the queued state the join() path paints: join row hidden, regen up.
   registry.get("lobbyJoinRow").classList.add("hidden");
   registry.get("btnLobbyRegen").click();
-  assert.notEqual(name.value, "player", "regenerate works while in the queue");
+  assert.equal(name.value, "player", "regenerate works while in the queue");
   // And the failure states (removed/gone) re-show the join row; regen stays up.
   registry.get("lobbyJoinRow").classList.remove("hidden");
+  name.value = "another-typed-name";
   registry.get("btnLobbyRegen").click();
-  assert.notEqual(name.value, "player", "regenerate works after a pool failure");
+  assert.equal(name.value, "player", "regenerate works after a pool failure");
 });
 
 test("open() focuses the name box and asks the pool for its census", async () => {

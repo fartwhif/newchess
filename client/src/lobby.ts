@@ -18,7 +18,6 @@
 
 import { isApiError, lobbyJoin, lobbyLeave, lobbyReady, lobbyStatus, lobbyWait, type ApiResponse } from "./cmd.js";
 import { byId, replaceText, show } from "./display.js";
-import { suggestName } from "./names.js";
 import { decodeSession, type SessionPayload } from "./types.js";
 
 /** The poll window one `wait` request asks for. The server caps it; this is
@@ -209,10 +208,9 @@ export class LobbyPane {
   }
 
   /**
-   * The pane's *regenerate*: mint a fresh player name into the name box. The
-   * quick match needs a name and the box ships with the same one every time, so
-   * this is the one button that gives the player a different identity to join
-   * with - the same generator the new-table card's name shuffle uses. It works
+   * The pane's *regenerate*: put the shipped default name back into the box. The
+   * quick match needs a name and the box ships with `player`, so this is the one
+   * button that resets a typed or regenerated name back to that default. It works
    * in every pane state (waiting, paired, after a failure) because a name is
    * never in flight; the pool keeps the name it was joined with until the next
    * join, so regenerating mid-queue changes nothing the server already holds.
@@ -222,7 +220,7 @@ export class LobbyPane {
     if (!(nameInput instanceof HTMLInputElement)) {
       return;
     }
-    nameInput.value = suggestName();
+    nameInput.value = "player";
     nameInput.focus();
     nameInput.select();
   }

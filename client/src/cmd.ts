@@ -335,6 +335,16 @@ export function lobbyLeave(poolId: string): Promise<ApiResponse> {
 }
 
 /**
+ * `GET /api/lobby/status`: the pool's shape right now - how many are waiting and
+ * how many are paired. A read, so it is retried on a dropped connection like the
+ * other questions, and it answers the one thing the join row cannot: whether the
+ * queue is empty or already has somebody to pair with.
+ */
+export function lobbyStatus(): Promise<ApiResponse> {
+  return getJson("/api/lobby/status", { retry: true });
+}
+
+/**
  * `GET /api/live?limit=50`: the whole directory, at the server's cap, which is
  * what the tables page reads. The strip reads the default twenty; this asks for
  * every row the server will show, so the page's filters and sorts operate on the

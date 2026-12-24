@@ -16,7 +16,7 @@
 // `idle` means "ask again"), so a pane that is being looked at rather than
 // used spends no rate budget on a timer.
 
-import { isApiError, lobbyJoin, lobbyLeave, lobbyReady, lobbyWait, type ApiResponse } from "./cmd.js";
+import { isApiError, lobbyJoin, lobbyLeave, lobbyReady, lobbyStatus, lobbyWait, type ApiResponse } from "./cmd.js";
 import { byId, replaceText, show } from "./display.js";
 import { suggestName } from "./names.js";
 import { decodeSession, type SessionPayload } from "./types.js";
@@ -91,11 +91,23 @@ export class LobbyPane {
         this.regenName();
       });
     }
+    // The name box is a form field: Enter is the join press, the same way the
+    // door's code box submits on Enter.
+    const nameInput = byId("inpLobbyName");
+    if (nameInput instanceof HTMLInputElement) {
+      nameInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          void this.join();
+        }
+      });
+    }
   }
 
   /** The pane came up: show the join button, nothing else. Every row in this
    *  pane ships hidden in the markup; `open` is the one place that decides which
-   *  of them the pane's state earns. */
+   *  of them the pane's state earns. The pool census rides along: the join row's
+   *  one open question is whether the queue is empty or already has somebody. */
   open(): void {
     this.stopped = false;
     this.paired = false;
@@ -103,9 +115,36 @@ export class LobbyPane {
     show("lobbyReadyRow", false);
     show("lobbyRegenRow", true);
     replaceText(this.statusLine, "press join and wait - the coordinator pairs you at random");
+    const nameInput = byId("inpLobbyName");
+    if (nameInput instanceof HTMLInputElement) {
+      nameInput.focus();
+    }
+    void this.census();
   }
 
-  /** Tear the pane down: no more polls, no more buttons. */
+  /**
+   * The pool's shape, painted into the status line while the player is still
+   * deciding: "the pool is empty - you would be the first" or "N in the queue,
+   * M paired". A read that answers nothing (a refused or unreachable census)
+   * leaves the shipped line alone, because a census is news, never a verdict.
+   */
+  private async census(): Promise<void> {
+    const res = await lobbyStatus();
+    if (this.stopped || isApiError(res)) {
+      return;
+    }
+    const waiting = Number(res.waiting) || 0;
+    const paired = Number(res.paired) || 0;
+    if (waiting === 0 && paired === 0) {
+      replaceText(this.statusLine, "the pool is empty - join and you are the first in the queue");
+    } else {
+      replaceText(this.statusLine, `the pool has ${waiting} waiting and ${paired} paired - join to be paired`);
+    }
+  }
+
+  /** Tear the pane down: no more polls, no more buttons. The pool id goes with
+   *  it: a stopped pane that keeps its id would answer a second `stop` with a
+   *  second leave, and a re-opened pane must not inherit the old queue place. */
   stop(): void {
     this.stopped = true;
     if (this.countdownTimer !== undefined) {
@@ -113,6 +152,7 @@ export class LobbyPane {
       this.countdownTimer = undefined;
     }
     const poolId = this.poolId;
+    this.poolId = null;
     this.paired = false;
     if (poolId !== null) {
       void lobbyLeave(poolId);

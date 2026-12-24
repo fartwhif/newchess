@@ -166,6 +166,70 @@ test("the regenerate button works while queued and after a failure", () => {
   assert.notEqual(name.value, "player", "regenerate works after a pool failure");
 });
 
+test("open() focuses the name box and asks the pool for its census", async () => {
+  lobbyDom();
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, waiting: 2, paired: 1 }) };
+  };
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  assert.equal(document.activeElement?.id, "inpLobbyName", "open() puts the cursor in the name box");
+  // The census is a read; let its promise settle, then the line must carry the pool's shape.
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((u) => u.includes("/api/lobby/status")), "open() reads the pool census");
+  assert.match(registry.get("lobbyStatus").textContent, /2 waiting and 1 paired/, "the census paints the pool's shape");
+  // Tear the pane down so no poll promise is left pending on the event loop.
+  pane.stop();
+});
+
+test("an empty pool says so, and a refused census leaves the shipped line", async () => {
+  lobbyDom();
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, waiting: 0, paired: 0 }) });
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(registry.get("lobbyStatus").textContent, /pool is empty/, "an empty pool is announced as empty");
+  pane.stop();
+
+  lobbyDom();
+  globalThis.fetch = async () => ({ ok: false, status: 503, text: async () => JSON.stringify({ ok: false, code: "bad_state", message: "down" }) });
+  const pane2 = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane2.open();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(
+    registry.get("lobbyStatus").textContent,
+    "press join and wait - the coordinator pairs you at random",
+    "a refused census leaves the shipped line alone",
+  );
+  pane2.stop();
+});
+
+test("Enter in the name box is the join press", async () => {
+  lobbyDom();
+  const name = registry.get("inpLobbyName");
+  name.value = "enter-join";
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init?.body });
+    // The join's own long-poll answers `gone` so the poll loop ends: `idle`
+    // re-arms forever and would hang the test, `waiting` re-arms too. `gone`
+    // is the one answer that stops the loop. The wait call is recognised by its
+    // URL, not its body (the body carries no path).
+    const kind = String(url).includes("/api/lobby/wait") ? "gone" : "waiting";
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, poolId: "p1", state: "waiting", kind }) };
+  };
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  const keydown = name.listeners.keydown?.[0];
+  assert.ok(keydown, "the name box carries a keydown listener");
+  keydown({ key: "Enter", preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(calls.some((c) => c.url.includes("/api/lobby/join") && c.body.includes("enter-join")), "Enter joins with the typed name");
+  pane.stop();
+});
+
 // ------------------------------------------------------------------ the share panel
 
 const { SharePanel } = await import("../client/build/share.js");

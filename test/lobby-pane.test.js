@@ -202,6 +202,95 @@ test("an empty pool says so, and a refused census leaves the shipped line", asyn
   pane2.stop();
 });
 
+test("a double join press mints exactly one pool entry", async () => {
+  lobbyDom();
+  const name = registry.get("inpLobbyName");
+  name.value = "double-press";
+  const joins = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/api/lobby/join")) joins.push(String(init?.body));
+    const kind = String(url).includes("/api/lobby/wait") ? "gone" : "waiting";
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, poolId: "p1", state: "waiting", kind }) };
+  };
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  registry.get("btnLobbyJoin").click();
+  registry.get("btnLobbyJoin").click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(joins.length, 1, `one join press, one pool entry (got ${joins.length})`);
+  pane.stop();
+});
+
+test("the countdown stops when the pair breaks, and the settled resume rides along", async () => {
+  lobbyDom();
+  const name = registry.get("inpLobbyName");
+  name.value = "countdown";
+  let timers = 0;
+  const realSetInterval = globalThis.window.setInterval;
+  const realClearInterval = globalThis.window.clearInterval;
+  const realGlobalClear = globalThis.clearInterval;
+  // The handle must be an OBJECT: the pane tests `countdownTimer !== undefined`,
+  // and a numeric handle would read as "still running" forever. The stub also
+  // records a HIGH-WATER mark: the whole paired -> requeued -> gone poll sequence
+  // is synchronous (fetch resolves at once, `void this.poll()` re-arms in the
+  // same microtask burst), so the paired branch arms its countdown and the
+  // requeued branch stops it inside one burst - a tick-count assertion cannot
+  // observe the arm, but the stub fires exactly when it happens.
+  let highWater = 0;
+  globalThis.window.setInterval = (fn) => { timers += 1; if (timers > highWater) highWater = timers; return { id: timers }; };
+  globalThis.window.clearInterval = () => { timers -= 1; };
+  // The compiled module calls the BARE clearInterval, so the stub must patch
+  // the global too, or the counter never comes down.
+  globalThis.clearInterval = () => { timers -= 1; };
+  // First wait answers `paired`, the second `requeued`: the pane must stop the
+  // countdown the moment the pair breaks, not keep repainting over the news.
+  let waits = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/lobby/wait")) {
+      waits += 1;
+      // paired, then requeued (the branch under test), then gone so the poll
+      // loop ends: `requeued` re-arms the poll by design and would spin forever.
+      const kind = waits === 1 ? "paired" : waits === 2 ? "requeued" : "gone";
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, kind, deadlineAt: Date.now() + 10_000 }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, poolId: "p1", state: "waiting" }) };
+  };
+  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
+  pane.open();
+  registry.get("btnLobbyJoin").click();
+  // Let the whole synchronous poll sequence run to completion.
+  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.ok(highWater >= 1, "the paired state armed a countdown");
+  assert.equal(timers, 0, "the requeued branch stopped the countdown");
+  pane.stop();
+  globalThis.window.setInterval = realSetInterval;
+  globalThis.window.clearInterval = realClearInterval;
+  globalThis.clearInterval = realGlobalClear;
+
+  // The settled answer's resume code must reach onSeated, not be dropped.
+  lobbyDom();
+  registry.get("inpLobbyName").value = "settled";
+  const seated = [];
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/lobby/wait")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({
+        ok: true, kind: "settled", seat: 0, opponent: "Brian", tableId: "t1",
+        session: { token: "tok", tableId: "t1", code: "abcd-efg" }, resume: "resume-code",
+      }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, poolId: "p1", state: "waiting" }) };
+  };
+  const pane2 = new LobbyPane({ onSeated: (s) => seated.push(s), onStatus() {} });
+  pane2.open();
+  registry.get("btnLobbyJoin").click();
+  // The join -> wait -> seated chain is synchronous, but it spans several
+  // microtask hops (join resolves, poll fires, wait resolves, seated fires),
+  // so give it the same burst of ticks the countdown half uses.
+  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(seated.length, 1, "the settled answer seated the pane");
+  assert.equal(seated[0].resume, "resume-code", "the server's resume code rides into onSeated");
+});
+
 test("Enter in the name box is the join press", async () => {
   lobbyDom();
   const name = registry.get("inpLobbyName");

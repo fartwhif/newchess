@@ -291,7 +291,7 @@ export class SharePanel {
     link.target = kind === "watch" ? "_self" : "_blank";
     wrap.appendChild(link);
 
-    if (kind === "watch" || kind === "invite" || kind === "resume") {
+    if (kind === "watch" || kind === "invite" || kind === "resume" || kind === "organizer") {
       const qr = make("div", "qr");
       const url = linkFor(kind, entry.code, watchCode);
       if (row.revealed && qrFits(url)) {

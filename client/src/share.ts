@@ -286,7 +286,7 @@ export class SharePanel {
     // The printed link's TEXT is masked with its code, so a masked panel shows no
     // readable code anywhere. The href stays the real address: the link works
     // while masked, and only its text is what a camera or a shoulder can read.
-    const link = make("a", "codeLink", row.revealed ? linkFor(kind, entry.code, watchCode) : maskLink(linkFor(kind, entry.code, watchCode)));
+    const link = make("a", "codeLink", row.revealed ? linkFor(kind, entry.code, watchCode) : maskLink(linkFor(kind, entry.code, watchCode), entry.code));
     link.href = linkFor(kind, entry.code, watchCode);
     link.target = kind === "watch" ? "_self" : "_blank";
     wrap.appendChild(link);
@@ -392,19 +392,16 @@ function mask(grouped: string): string {
 }
 
 /**
- * The mask for a whole LINK: the address stays readable up to the code's first
- * group, then every character of the code is starred, then the rest of the
- * address follows. The code is the only part a camera or a shoulder can read, so
- * that is the only part the mask has to hide; the scheme, host and path around it
- * stay, so a masked link still looks like the link it is.
+ * The mask for a whole LINK: the code's first four characters stay (the same
+ * first-group convention `mask` uses on the code line) and every character after
+ * them is starred, in place, wherever the code sits in the address. The code is
+ * the only part a camera or a shoulder can read, so that is the only part the
+ * mask has to hide; the scheme, host and path around it stay, so a masked link
+ * still looks like the link it is. Replacing the code itself (not parsing the
+ * address) is what makes this work for BOTH link shapes: the watch code in a
+ * path and the fragment link, whose code carries no grouping hyphens.
  */
-function maskLink(link: string): string {
-  const at = link.lastIndexOf("/");
-  const head = link.slice(0, at + 1);
-  const tail = link.slice(at + 1);
-  const groups = tail.split("-");
-  const masked = groups
-    .map((g, i) => (i === 0 ? g : "*".repeat(g.length)))
-    .join("-");
-  return head + masked;
+function maskLink(link: string, code: string): string {
+  const head = code.slice(0, 4);
+  return link.replace(code, head + "*".repeat(code.length - head.length));
 }

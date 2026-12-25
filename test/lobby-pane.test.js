@@ -392,12 +392,31 @@ test("a masked code shows no readable code in its printed link either", () => {
   // rowFor appends: .codeKind, .codeLine, then the link, then the QR. The link is
   // children[2]; its TEXT is what a camera reads, its href is the real address.
   const link = registry.get("shareBody").children[0].children[2];
-  assert.equal(link.textContent, "http://test.local/w/abcd-***", "the masked link's text hides the code's tail");
+  assert.equal(link.textContent, "http://test.local/w/abcd****", "the masked link's text hides the code's tail");
   assert.equal(link.href, "http://test.local/w/abcd-efg", "the href stays the real address while masked");
   // Reveal, and the text becomes the real link again.
   registry.get("shareBody").children[0].children[1].children[1].click();
   const shown = registry.get("shareBody").children[0].children[2];
   assert.equal(shown.textContent, "http://test.local/w/abcd-efg", "revealing prints the real link");
+});
+
+test("a fragment link's code is masked in place, hyphens and all", () => {
+  shareDom();
+  const client = {
+    projection: () => projection(),
+    command: async () => ({ ok: true, projection: projection() }),
+    note() {},
+    markCopied() {},
+    applyProjection() {},
+  };
+  const panel = new SharePanel(client);
+  panel.render(projection());
+  // The invite row is the second: its link is a FRAGMENT link, whose code carries
+  // no grouping hyphens, so the mask must replace the code in place rather than
+  // parse the address for hyphens.
+  const link = registry.get("shareBody").children[1].children[2];
+  assert.equal(link.textContent, "http://test.local/#code=hijk******", "the fragment link's code is masked in place");
+  assert.equal(link.href, "http://test.local/#code=hijk-mno-p", "the href stays the real fragment address");
 });
 
 test("a revealed kind stays revealed across a re-render, and a hidden one does not", () => {

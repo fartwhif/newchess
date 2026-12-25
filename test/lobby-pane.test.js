@@ -378,6 +378,28 @@ test("the share panel's show button reveals and the hide button masks again", ()
   assert.equal(registry.get("shareBody").children[0].children[1].children[0].textContent, "abcd-***", "hide masks the code again (the fixed bug)");
 });
 
+test("a masked code shows no readable code in its printed link either", () => {
+  shareDom();
+  const client = {
+    projection: () => projection(),
+    command: async () => ({ ok: true, projection: projection() }),
+    note() {},
+    markCopied() {},
+    applyProjection() {},
+  };
+  const panel = new SharePanel(client);
+  panel.render(projection());
+  // rowFor appends: .codeKind, .codeLine, then the link, then the QR. The link is
+  // children[2]; its TEXT is what a camera reads, its href is the real address.
+  const link = registry.get("shareBody").children[0].children[2];
+  assert.equal(link.textContent, "http://test.local/w/abcd-***", "the masked link's text hides the code's tail");
+  assert.equal(link.href, "http://test.local/w/abcd-efg", "the href stays the real address while masked");
+  // Reveal, and the text becomes the real link again.
+  registry.get("shareBody").children[0].children[1].children[1].click();
+  const shown = registry.get("shareBody").children[0].children[2];
+  assert.equal(shown.textContent, "http://test.local/w/abcd-efg", "revealing prints the real link");
+});
+
 test("a revealed kind stays revealed across a re-render, and a hidden one does not", () => {
   shareDom();
   const client = {

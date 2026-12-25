@@ -18,7 +18,11 @@
 // (2) Codes are masked by default and revealed on demand. The QR is drawn from
 //     the code, so it is masked and revealed with the code it pictures - a QR on
 //     the screen at all times is a code on the screen at all times, just harder
-//     to read.
+//     to read. The printed link is masked the same way: its href is the real
+//     address (the link still works while masked), but its TEXT carries the same
+//     mask as the code, so a masked panel shows no readable code anywhere - not
+//     in the code line, not in the printed URL, not in the QR. That is what makes
+//     the panel safe to leave on screen while streaming.
 //
 // (3) Copying must not reveal. `copy-without-reveal` copies the real code while
 //     the panel stays masked, because "copy" is what you do with a code you are
@@ -279,7 +283,10 @@ export class SharePanel {
 
     // A link is only useful if it can be pasted, so the address is printed too -
     // and printing it is also the honest thing to do about a fragment link.
-    const link = make("a", "codeLink", linkFor(kind, entry.code, watchCode));
+    // The printed link's TEXT is masked with its code, so a masked panel shows no
+    // readable code anywhere. The href stays the real address: the link works
+    // while masked, and only its text is what a camera or a shoulder can read.
+    const link = make("a", "codeLink", row.revealed ? linkFor(kind, entry.code, watchCode) : maskLink(linkFor(kind, entry.code, watchCode)));
     link.href = linkFor(kind, entry.code, watchCode);
     link.target = kind === "watch" ? "_self" : "_blank";
     wrap.appendChild(link);
@@ -382,4 +389,22 @@ function mask(grouped: string): string {
   return groups
     .map((g, i) => (i === 0 ? g : "*".repeat(g.length)))
     .join("-");
+}
+
+/**
+ * The mask for a whole LINK: the address stays readable up to the code's first
+ * group, then every character of the code is starred, then the rest of the
+ * address follows. The code is the only part a camera or a shoulder can read, so
+ * that is the only part the mask has to hide; the scheme, host and path around it
+ * stay, so a masked link still looks like the link it is.
+ */
+function maskLink(link: string): string {
+  const at = link.lastIndexOf("/");
+  const head = link.slice(0, at + 1);
+  const tail = link.slice(at + 1);
+  const groups = tail.split("-");
+  const masked = groups
+    .map((g, i) => (i === 0 ? g : "*".repeat(g.length)))
+    .join("-");
+  return head + masked;
 }

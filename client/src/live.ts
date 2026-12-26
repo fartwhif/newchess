@@ -246,13 +246,12 @@ export class LiveStrip {
   }
 
   /**
-   * The featured rows: the strip is a headline, so it shows the most-watched
-   * tables first (a row nobody watches and a row three people watch are both
-   * "somebody is playing" - the count is the tiebreak that puts the liveliest
-   * at the top) and leaves the rest to the page the *see all* link opens. The
-   * server's order is newest-listed first; a strip that kept it would show the
-   * five most recently LISTED tables, which is a fact about the organizers and
-   * not about the games.
+   * The featured rows: the strip is a headline, so it shows the NEWEST tables
+   * first - the most recently played, then the most recently listed - and leaves
+   * the rest to the page the *see all* link opens. Newest-first is what a reader
+   * expects of a "what's on now" headline; a watchers-first order put a table
+   * nobody had opened yet above the game that had just finished, which read as
+   * "the strip is not my game".
    */
   private paintRows(rows: LiveTable[]): void {
     clear(this.list);
@@ -261,7 +260,7 @@ export class LiveStrip {
       return;
     }
     const featured = [...rows]
-      .sort((a, b) => b.watchers - a.watchers || b.lastPlayerAt - a.lastPlayerAt)
+      .sort((a, b) => b.lastPlayerAt - a.lastPlayerAt || b.listedAt - a.listedAt)
       .slice(0, FEATURED);
     for (const row of featured) {
       const link = make("a", "liveRow", row.line);

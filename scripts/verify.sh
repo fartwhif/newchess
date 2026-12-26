@@ -105,6 +105,29 @@ fi
 # copied in, then size-checked: a docker exec whose stdin is not attached swallows a piped
 # heredoc silently (no write, exit 0), which is how a missing helper reads as a passing section.
 SCR=$(mktemp -d); trap 'rm -rf "$SCR"' EXIT
+# Every table this run creates is a FIXTURE, and a fixture left on the live list is a table a
+# stranger can click into hours later. A table is listed from the moment it is made, so the run has
+# to take its own off: one pass at the end, over the rows this run made, by the organizer code each
+# create handed back. The list is the only place a fixture is visible to anybody - a finished or
+# expired table is already off it by its own commit - so this is what keeps the directory a directory
+# of real tables. It runs on EXIT, so an aborted run cleans up after itself too, and it reads the
+# ids from a file rather than from shell variables because most of this script's fixtures are made
+# inside `$( )` subshells whose variables die with the substitution.
+FIXTURES="$SCR/fixtures"
+: > "$FIXTURES"
+# `note <tableId> <organizerCode>` records a fixture for the sweep. The organizer code is the only
+# credential `setListed` accepts and it is the one create mints, so a create that handed one back is
+# a create the sweep can take off the list. A refusal at sweep time is not a failure of the run -
+# the table is already off by any other route - so the sweep never judges, it only asks.
+note(){ [ -n "${1:-}" ] && [ -n "${2:-}" ] && printf '%s %s\n' "$1" "$2" >> "$FIXTURES"; return 0; }
+sweep_fixtures(){
+  local id org
+  while read -r id org; do
+    [ -n "$id" ] && [ -n "$org" ] || continue
+    post /api/cmd/"$id" "{\"type\":\"setListed\",\"on\":false,\"cmdId\":\"fixture-unlist-$id\"}" "$org" >/dev/null
+  done < "$FIXTURES"
+}
+trap 'sweep_fixtures; rm -rf "$SCR"' EXIT
 cat > "$SCR/racer.mjs" <<'MJS'
 // 20 identical move commands off one head, each with its own cmdId and its own X-Forwarded-For.
 // Before the actor existed the PHP server ran head-SELECT, UPDATE and INSERT with no
@@ -191,6 +214,9 @@ const http = async (path, body, bearer, ip) => {
 const own = (await http("/api/create", { game: "chess", variant: "standard", sides: "fixed", name: "Matt", tableName: "WS contract" }, null, "10.77.230.1")).body;
 const codeFor = (kind) => (own.projection.codes.find((c) => c.kind === kind) || {}).code;
 const [watchCode, inviteCode, resumeCode, tableId] = [codeFor("watch"), codeFor("invite"), codeFor("resume"), own.tableId];
+// The fixture is listed from the moment it is made, so the helper hands its id and organizer code
+// back to the run, which takes it off the list when the run ends.
+console.log(`fixture ${tableId} ${codeFor("organizer")}`);
 const URL = "ws://127.0.0.1/api/ws";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const open = async () => {
@@ -346,6 +372,8 @@ const http = async (path, body, bearer, ip) => {
 const own = (await http("/api/create", { game: "chess", variant: "standard", sides: "fixed", name: "Matt", tableName: "SSE contract" }, null, "10.77.231.1")).body;
 const codeFor = (kind) => (own.projection.codes.find((c) => c.kind === kind) || {}).code;
 const watch = codeFor("watch");
+// As ws.mjs: the run takes this fixture off the list when the run ends.
+console.log(`fixture ${own.tableId} ${codeFor("organizer")}`);
 const mate = await http("/api/enter", { code: codeFor("invite"), name: "Dana" }, null, "10.77.231.2");
 const plays = [
   ["e2", "e4", own.token, 3],
@@ -858,6 +886,7 @@ ok "wg0 has received traffic from the peer"
 CRE=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Codes"}')
 TID=$(printf '%s' "$CRE" | jqr .tableId)
 TOK=$(printf '%s' "$CRE" | jqr .token)
+note "$TID" "$(printf '%s' "$CRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 [ -n "$TID" ] && [ "$TID" != null ] || bad "create returned no tableId: $CRE"
 WATCH=$(printf '%s' "$CRE" | jqr '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 INVITE=$(printf '%s' "$CRE" | jqr '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
@@ -977,6 +1006,7 @@ ok "a create with no player name is bad_name naming that field, in the server's 
 # seat A's box off, preview the invite, claim it.
 HT=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Dots","hints":[false,true]}')
 HTID=$(printf '%s' "$HT" | jqr .tableId); HTOK=$(printf '%s' "$HT" | jqr .token)
+note "$HTID" "$(printf '%s' "$HT" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 HTH=$(printf '%s' "$HT" | jqr -c .projection.table.hints)
 [ "$HTH" = "[false,true]" ] \
   || bad "a create with hints [false,true] answered $HTH: the image's dist does not read the knob ($HT)"
@@ -990,11 +1020,17 @@ HC1=$(printf '%s' "$HC" | jqr .token)
   || bad "the second chair sees $(printf '%s' "$HC" | jqr -c .projection.table.hints): both seats must see the SAME knob and BOTH values, or the handicap is invisible to the player who set it"
 # Shapes that are not an opt-in must not blind anybody: dots-on is the behaviour this build shipped
 # with before the knob existed, so only an explicit false turns a seat off.
-HD=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots default"}' | jqr -c .projection.table.hints)
+HDC=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots default"}')
+HD=$(printf '%s' "$HDC" | jqr -c .projection.table.hints)
+note "$(printf '%s' "$HDC" | jqr .tableId)" "$(printf '%s' "$HDC" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 [ "$HD" = "[true,true]" ] || bad "a create with no hints field answered $HD, want [true,true]"
-HN=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots null","hints":null}' | jqr -c .projection.table.hints)
+HNC=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots null","hints":null}')
+HN=$(printf '%s' "$HNC" | jqr -c .projection.table.hints)
+note "$(printf '%s' "$HNC" | jqr .tableId)" "$(printf '%s' "$HNC" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 [ "$HN" = "[true,true]" ] || bad "hints:null answered $HN, want [true,true]"
-HS=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots short","hints":[false]}' | jqr -c .projection.table.hints)
+HSC=$(post /api/create '{"game":"chess","variant":"standard","name":"Matt","tableName":"Dots short","hints":[false]}')
+HS=$(printf '%s' "$HSC" | jqr -c .projection.table.hints)
+note "$(printf '%s' "$HSC" | jqr .tableId)" "$(printf '%s' "$HSC" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 [ "$HS" = "[false,true]" ] || bad "hints:[false] answered $HS, want [false,true] - a missing second entry is not that seat opting in"
 # The knob is paint and not legality, and this is the proof of that claim rather than a restatement:
 # a move is accepted only if the pair clicked is IN `legalTargets`, so shortening that list would
@@ -1107,6 +1143,7 @@ ok "a spent invite is claimed, a reissued one is revoked, a replaced watch link 
 # need the run's table to die, only some table to die.
 XCRE=$(post /api/create '{"game":"chess","variant":"standard","name":"Expiry","tableName":"Expiry sweep"}')
 XTID=$(printf '%s' "$XCRE" | jqr .tableId)
+note "$XTID" "$(printf '%s' "$XCRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 XWATCH=$(printf '%s' "$XCRE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code')
 [ -n "$XTID" ] && [ -n "$XWATCH" ] || bad "could not create the table the expiry sweep is judged on: $XCRE"
 # Still un-swept: a fresh table's own code answers a preview, not `expired`.
@@ -1166,6 +1203,9 @@ docker exec newchess test -f /app/node_modules/ws/index.js \
   || bad "the image has no ws package - rebuild with: docker compose up -d --build"
 WSOUT=$(docker exec newchess node /tmp/vz/ws.mjs 2>&1)
 [ $? = 0 ] || { echo "$WSOUT" | tail -20; bad "the WebSocket contract broke"; }
+# The helper names the table it made on its first line; the run records it so the sweep takes it
+# off the list when the run ends.
+printf '%s\n' "$(printf '%s' "$WSOUT" | sed -n 's/^fixture //p')" >> "$FIXTURES"
 ok "websocket: $(printf '%s' "$WSOUT" | tail -1)"
 
 # ---------------------------------------------------------------------------- 6 rules
@@ -1178,6 +1218,7 @@ MATENEW() { # -> "tableId token0 token1"
   local c tid tk iv ivtok
   c=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","clock":null,"name":"Matt","tableName":"Rules"}')
   tid=$(printf '%s' "$c" | jqr .tableId); tk=$(printf '%s' "$c" | jqr .token)
+  note "$tid" "$(printf '%s' "$c" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
   iv=$(printf '%s' "$c" | jqr '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
   c=$(post /api/enter "{\"code\":\"$iv\",\"name\":\"Dana\"}"); ivtok=$(printf '%s' "$c" | jqr .token)
   printf '%s %s %s' "$tid" "$tk" "$ivtok"
@@ -1282,6 +1323,7 @@ ok "agreement: a draw offer answered accept:true ends the game, no winner"
 # does not advance the table TTL, so heartbeating it cannot stop the clock it is watching.
 CT=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"clock\":{\"wMs\":1200,\"bMs\":3600000},\"name\":\"Matt\",\"tableName\":\"Clock\"}")
 CTID=$(printf '%s' "$CT" | jqr .tableId)
+note "$CTID" "$(printf '%s' "$CT" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 CTOK=$(printf '%s' "$CT" | jqr .token)
 CIV=$(printf '%s' "$CT" | jqr '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 post /api/enter "{\"code\":\"$CIV\",\"name\":\"Dana\"}" >/dev/null
@@ -1305,6 +1347,7 @@ ok "timeout: the actor's own tick flags the ran-out side, awards the other seat,
 # chair, and the mover's dots rather than their own.
 PT=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Replay"}')
 PTID=$(printf '%s' "$PT" | jqr .tableId); PT0=$(printf '%s' "$PT" | jqr .token)
+note "$PTID" "$(printf '%s' "$PT" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 PIV=$(printf '%s' "$PT" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 PW=$(printf '%s' "$PT" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 PT1=$(printf '%s' "$(post /api/enter "{\"code\":\"$PIV\",\"name\":\"Dana\"}")" | jqr .token)
@@ -1406,6 +1449,7 @@ ok "only a watch code may appear in a URL; a Resume code there is refused with a
 # real. The §4 table stays untouched - the sweep gate below re-pings it and asserts it is alive.
 CACRE=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Events cache"}')
 CATID=$(printf '%s' "$CACRE" | jqr .tableId)
+note "$CATID" "$(printf '%s' "$CACRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 CATOK=$(printf '%s' "$CACRE" | jqr .token)
 CAINV=$(printf '%s' "$CACRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 CAW=$(printf '%s' "$CACRE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
@@ -1433,6 +1477,7 @@ ok "a sealed events range is immutable, a head-reaching one is no-cache, and ?do
 GWCRE=$(curl -s -m 20 -X POST -H 'Content-Type: application/json' \
   --data-binary '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Gateway replay"}' "$PUB/api/create")
 GWID=$(printf '%s' "$GWCRE" | jqr .tableId); GW0=$(printf '%s' "$GWCRE" | jqr .token)
+note "$GWID" "$(printf '%s' "$GWCRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 GWIV=$(printf '%s' "$GWCRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 GWW=$(printf '%s' "$GWCRE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 GW1=$(curl -s -m 20 -X POST -H 'Content-Type: application/json' --data-binary "{\"code\":\"$GWIV\",\"name\":\"Dana\"}" "$PUB/api/enter" | jqr .token)
@@ -1459,6 +1504,7 @@ GWNONE=$(curl -s -m 20 "$PUB/w/$GWW/view?seq=$GWS&g=1")
 ok "the gateway carries the bearer a replay's perspective is chosen by, and a link alone still gets the public fold"
 SSEOUT=$(docker exec newchess node /tmp/vz/sse.mjs 2>&1)
 [ $? = 0 ] || { echo "$SSEOUT" | tail -12; bad "the SSE contract broke"; }
+printf '%s\n' "$(printf '%s' "$SSEOUT" | sed -n 's/^fixture //p')" >> "$FIXTURES"
 ok "$(printf '%s' "$SSEOUT" | tail -1)"
 # The :80 -> :443 redirect and the ACME webroot, which the certificate renewal depends on. This
 # host's renewal conf is `authenticator = webroot` (`webroot_path = /var/www/certbot`), so the
@@ -1512,6 +1558,7 @@ fi
 # request, so all 20 could append and the chain forked.
 RT=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Race"}')
 RTID2=$(printf '%s' "$RT" | jqr .tableId); RTOK=$(printf '%s' "$RT" | jqr .token)
+note "$RTID2" "$(printf '%s' "$RT" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 RIV=$(printf '%s' "$RT" | jqr '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 # Fill the second chair BEFORE the race. With only seat 0 claimed the table has no game in play
 # (`st.env.gameNo` is 0), so every racer is refused 400 "this table has no game 0 in play" and none
@@ -1521,7 +1568,10 @@ RIV=$(printf '%s' "$RT" | jqr '.projection.codes[] | select(.kind=="invite") | .
 post /api/enter "{\"code\":\"$RIV\",\"name\":\"Dana\"}" >/dev/null
 docker exec newchess node /tmp/vz/racer.mjs "$RTID2" "$RTOK" e2 e4 || bad "the racing-move race did not serialize"
 ok "20 concurrent moves off one head: exactly one advanced the stream"
-CIV2=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Claim"}' | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+CLCRE=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Claim"}')
+CLTID=$(printf '%s' "$CLCRE" | jqr .tableId)
+note "$CLTID" "$(printf '%s' "$CLCRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
+CIV2=$(printf '%s' "$CLCRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 docker exec newchess node /tmp/vz/claim.mjs "$CIV2" || bad "the rival Invite claim did not resolve to one claimer"
 ok "two racers on one Invite: exactly one sits down, the other is told already claimed"
 # Abandonment has two rules and the fixture asserts both, in the order the server enforces them:
@@ -1534,6 +1584,7 @@ ok "two racers on one Invite: exactly one sits down, the other is told already c
 # reported a null seriesResult - a null from the wrong call, read as "the claim never worked".
 BT=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"format\":\"bestOf\",\"seriesLen\":3,\"name\":\"Matt\",\"tableName\":\"Abandon\"}")
 BTID=$(printf '%s' "$BT" | jqr .tableId); BTOK=$(printf '%s' "$BT" | jqr .token)
+note "$BTID" "$(printf '%s' "$BT" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 BIV=$(printf '%s' "$BT" | jqr '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 post /api/enter "{\"code\":\"$BIV\",\"name\":\"Dana\"}" >/dev/null
 post /api/cmd/"$BTID" '{"type":"move","from":"e2","to":"e4","cmdId":"maband-0001"}' "$BTOK" >/dev/null
@@ -1599,6 +1650,7 @@ fi
 # real object, and 600 s per side is long past anything this section does.
 S10=$(post /api/create '{"game":"chess","variant":"dark","sides":"fixed","name":"Matt","tableName":"Dark proof","clock":{"wMs":600000,"bMs":600000}}')
 S10T=$(printf '%s' "$S10" | jqr .tableId); S10K=$(printf '%s' "$S10" | jqr .token)
+note "$S10T" "$(printf '%s' "$S10" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 S10W=$(printf '%s' "$S10" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 S10I=$(printf '%s' "$S10" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 S10B=$(post /api/enter "{\"code\":\"$S10I\",\"name\":\"Dana\"}" | jqr .token)
@@ -1903,6 +1955,7 @@ ok "a dark log hides while the game runs and tells the truth at game.ended again
 # because a sibling variant learned to hide things.
 S10STD=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Dark sibling"}')
 S10SID=$(printf '%s' "$S10STD" | jqr .tableId); S10SOK=$(printf '%s' "$S10STD" | jqr .token)
+note "$S10SID" "$(printf '%s' "$S10STD" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 S10SW=$(printf '%s' "$S10STD" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 S10SI=$(printf '%s' "$S10STD" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 S10SB=$(post /api/enter "{\"code\":\"$S10SI\",\"name\":\"Dana\"}" | jqr .token)
@@ -1944,6 +1997,7 @@ echo SECT_PASS_10
 LNAME="Live proof $RUN"
 LCRE=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"name\":\"Matt\",\"tableName\":\"$LNAME\"}")
 LTID=$(printf '%s' "$LCRE" | jqr .tableId); LTOK=$(printf '%s' "$LCRE" | jqr .token)
+note "$LTID" "$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 LWATCH=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 LINVITE=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 LRESUME=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="resume") | .code' | head -1)
@@ -2100,6 +2154,7 @@ ok "the row states its own facts: the phase the log is in, hides false, three nu
 # `live`-only promotion left behind was a column that lagged its own stream.
 LP2=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"format\":\"bestOf\",\"seriesLen\":3,\"name\":\"Matt\",\"tableName\":\"Phase proof $RUN\"}")
 LP2T=$(printf '%s' "$LP2" | jqr .tableId)
+note "$LP2T" "$(printf '%s' "$LP2" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 LP2ORG=$(printf '%s' "$LP2" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)
 LP2INV=$(printf '%s' "$LP2" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 LP2D=$(post /api/enter "{\"code\":\"$LP2INV\",\"name\":\"Dana\"}" | jqr .token)
@@ -2175,6 +2230,7 @@ S12FEN='6k1/5ppp/8/8/8/8/5PPP/R5K1 w - -'
 S12CANON='6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1'
 S12=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"name\":\"Matt\",\"tableName\":\"Start proof\",\"start\":\"  $S12FEN \n\"}")
 S12T=$(printf '%s' "$S12" | jqr .tableId); S12K=$(printf '%s' "$S12" | jqr .token)
+note "$S12T" "$(printf '%s' "$S12" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 S12W=$(printf '%s' "$S12" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 S12I=$(printf '%s' "$S12" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 [ "$(printf '%s' "$S12" | jq -r '.projection.codes | length')" = 4 ] || bad "a create with a pasted start did not mint the four codes: $S12"
@@ -2258,6 +2314,7 @@ echo SECT_PASS_12
 # those bytes.
 EX1=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Export mate"}')
 EX1T=$(printf '%s' "$EX1" | jqr .tableId); EX1K=$(printf '%s' "$EX1" | jqr .token)
+note "$EX1T" "$(printf '%s' "$EX1" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 EX1W=$(printf '%s' "$EX1" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 EX1I=$(printf '%s' "$EX1" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 EX1B=$(post /api/enter "{\"code\":\"$EX1I\",\"name\":\"Dana\"}" | jqr .token)
@@ -2316,6 +2373,7 @@ ok "the JSON export is byte-unchanged under format=json, plain and as a download
 # the file will grow. A bank is written as the seconds each side starts with - PGN's own unit.
 EX2=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Export clocked","clock":{"wMs":60000,"bMs":60000}}')
 EX2T=$(printf '%s' "$EX2" | jqr .tableId); EX2K=$(printf '%s' "$EX2" | jqr .token)
+note "$EX2T" "$(printf '%s' "$EX2" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 EX2W=$(printf '%s' "$EX2" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 EX2I=$(printf '%s' "$EX2" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 EX2B=$(post /api/enter "{\"code\":\"$EX2I\",\"name\":\"Dana\"}" | jqr .token)
@@ -2355,6 +2413,7 @@ echo SECT_PASS_13
 # values the last move row named: a takeback rewinds the position and refunds nobody.
 TB=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Takeback proof","clock":{"wMs":120000,"bMs":120000}}')
 TBT=$(printf '%s' "$TB" | jqr .tableId); TBK=$(printf '%s' "$TB" | jqr .token)
+note "$TBT" "$(printf '%s' "$TB" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 TBW=$(printf '%s' "$TB" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 TBI=$(printf '%s' "$TB" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 TBB=$(post /api/enter "{\"code\":\"$TBI\",\"name\":\"Dana\"}" | jqr .token)
@@ -2471,6 +2530,7 @@ ok "the board the next fold names is the restored one, and the clocks move exact
 # cleared the map would play on forever and a version that never decremented would draw too early.
 TK=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Takeback repeat"}')
 TKT=$(printf '%s' "$TK" | jqr .tableId); TK0=$(printf '%s' "$TK" | jqr .token)
+note "$TKT" "$(printf '%s' "$TK" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 TKW=$(printf '%s' "$TK" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 TKI=$(printf '%s' "$TK" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 TK1=$(post /api/enter "{\"code\":\"$TKI\",\"name\":\"Dana\"}" | jqr .token)
@@ -2519,6 +2579,7 @@ ok "the text file renders an undo as a comment, leaves the undone plies out, and
 # unanswered request to rewind is a request the offerer's own next move withdrew.
 TBNOGAME=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Takeback alone"}')
 TBNGID=$(printf '%s' "$TBNOGAME" | jqr .tableId); TBNGK=$(printf '%s' "$TBNOGAME" | jqr .token)
+note "$TBNGID" "$(printf '%s' "$TBNOGAME" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 TBNG=$(post /api/cmd/"$TBNGID" '{"type":"propose","kind":"takeback","cmdId":"tbnogame-001"}' "$TBNGK")
 [ "$(printf '%s' "$TBNG" | jqr .code)" = bad_command ] \
   || bad "a takeback on a table with nobody in the other chair answered $(printf '%s' "$TBNG" | jqr .code), want a refusal (there is no game in play to rewind)"
@@ -2536,6 +2597,7 @@ echo SECT_PASS_14
 # `docker exec` takes.
 PC=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Pace proof","clock":{"perMoveMs":6000}}')
 PCT=$(printf '%s' "$PC" | jqr .tableId); PCK=$(printf '%s' "$PC" | jqr .token)
+note "$PCT" "$(printf '%s' "$PC" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 PCW=$(printf '%s' "$PC" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 PCI=$(printf '%s' "$PC" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 PCB=$(post /api/enter "{\"code\":\"$PCI\",\"name\":\"Dana\"}" | jqr .token)
@@ -2594,6 +2656,7 @@ ok "a deadline-only table writes no clock.tick row, ends by timeout naming the s
 # projection is the bytes it always was, because the deadline fields are ABSENT rather than null.
 BC=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Pace bank only","clock":{"wMs":60000,"bMs":60000}}')
 BCT=$(printf '%s' "$BC" | jqr .tableId); BCK=$(printf '%s' "$BC" | jqr .token)
+note "$BCT" "$(printf '%s' "$BC" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 BCW=$(printf '%s' "$BC" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 BCI=$(printf '%s' "$BC" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 post /api/enter "{\"code\":\"$BCI\",\"name\":\"Dana\"}" >/dev/null
@@ -2626,6 +2689,7 @@ echo SECT_PASS_15
 # nudge waits - and this gate checks those two numbers add up to the knob this deployment runs.
 NUDGE=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Nudge proof"}')
 NID=$(printf '%s' "$NUDGE" | jqr .tableId); NOK=$(printf '%s' "$NUDGE" | jqr .token)
+note "$NID" "$(printf '%s' "$NUDGE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
 NW=$(printf '%s' "$NUDGE" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
 NI=$(printf '%s' "$NUDGE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 NRESUME0=$(printf '%s' "$NUDGE" | jqr -r '.projection.codes[] | select(.kind=="resume") | .code' | head -1)
@@ -2746,6 +2810,8 @@ white.ws.close();
 await wait(400);
 const alone = await http("/api/create", { game: "chess", variant: "standard", sides: "fixed", name: "Solo", tableName: "Nudge alone" });
 if (!alone.body.ok) bad(`could not create the empty-chair fixture: ${JSON.stringify(alone.body)}`);
+// As ws.mjs and sse.mjs: the run takes this fixture off the list when the run ends.
+console.log(`fixture ${alone.body.tableId} ${(alone.body.projection.codes.find((c) => c.kind === "organizer") || {}).code}`);
 const noOther = await http(`/api/cmd/${alone.body.tableId}`, { type: "nudge", cmdId: "nudge-alone-1" }, alone.body.token);
 if (noOther.status !== 400 || !/nobody is seated in the other chair/.test(String(noOther.body.message))) {
   bad(`a nudge with an empty other chair answered ${noOther.status} "${noOther.body.message}", want 400 naming the empty chair, in the words abandon's empty-seat refusal uses`);
@@ -2753,8 +2819,9 @@ if (noOther.status !== 400 || !/nobody is seated in the other chair/.test(String
 console.log(`nudge: the row reached the live socket and the public log read, the cooldown refused ${spent} s after the press naming ${waits} s of ${COOLDOWN}, the nudged seat's own resume replay carried it, and an empty chair is refused by name`);
 MJS
 putscript nudge.mjs
-docker exec newchess node /tmp/vz/nudge.mjs "$NW" "$NRESUME0" "$NI" "$NID" \
-  || bad "the nudge broke: it is one row, and that row has to reach the seat that was asked"
+NUDGEOUT=$(docker exec newchess node /tmp/vz/nudge.mjs "$NW" "$NRESUME0" "$NI" "$NID" 2>&1)
+[ $? = 0 ] || { printf '%s\n' "$NUDGEOUT" | tail -5; bad "the nudge broke: it is one row, and that row has to reach the seat that was asked"; }
+printf '%s\n' "$(printf '%s' "$NUDGEOUT" | sed -n 's/^fixture //p')" >> "$FIXTURES"
 ok "a nudge is one row that reaches a live socket and the nudged seat's own later catch-up, with the cooldown and the empty chair refused by name"
 # The row is in the public read too, with no credential, which is what makes a row better than a
 # frame; and a dead bearer is still refused, so the resume proof above ran over `enter` and not

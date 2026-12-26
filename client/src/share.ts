@@ -44,6 +44,26 @@ function on(id: string, fn: () => void): void {
   }
 }
 
+/**
+ * The glyph that heads a code row: one mark per kind of credential, so a row is
+ * recognisable at a glance without reading its headline. Each is a single
+ * character drawn in the row's own colour, sized by the css.
+ */
+function glyphFor(kind: string): string {
+  switch (kind) {
+    case "watch":
+      return "◉"; // an eye: the link anybody can open
+    case "invite":
+      return "✉"; // a letter: the link you paste into a chat
+    case "resume":
+      return "⟳"; // a return arrow: the code that brings you back
+    case "organizer":
+      return "♛"; // the crown: the table's owner
+    default:
+      return "•";
+  }
+}
+
 /** What a code's link looks like, and where the credential sits in it. */
 function linkFor(kind: string, code: string, watchCode: string | null): string {
   const origin = location.origin;
@@ -222,7 +242,10 @@ export class SharePanel {
           : kind === "resume"
             ? "your resume code - it gets you back into this seat, and it is your seat"
             : `your ${kind} code`;
-    wrap.appendChild(make("div", "codeKind", headline));
+    const kindRow = make("div", "codeKind");
+    kindRow.appendChild(make("span", "codeGlyph", glyphFor(kind)));
+    kindRow.appendChild(make("span", "codeKindText", headline));
+    wrap.appendChild(kindRow);
 
     const line = make("div", "codeLine");
     const text = make("span", "codeValue");

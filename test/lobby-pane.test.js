@@ -435,7 +435,7 @@ test("rotating the seat's own code re-seats the tab with the replacement", async
   panel.render(projection());
   // The resume row is the one whose headline names the resume code; press its
   // rotate button and the panel must hand the acked replacement back to the tab.
-  const row = registry.get("shareBody").children.find((r) => (r.children[0] && (r.children[0].textContent || "").includes("resume")));
+  const row = registry.get("shareBody").children.find((r) => (r.children[0] && (r.children[0].children[1] || r.children[0]).textContent || "").includes("resume"));
   const rotate = row.children.find((c) => c.textContent === "rotate");
   rotate.click();
   await new Promise((r) => setTimeout(r, 0));
@@ -455,7 +455,7 @@ test("rotating a code that does not kill the session leaves the tab seated", asy
   };
   const panel = new SharePanel(client);
   panel.render(projection());
-  const row = registry.get("shareBody").children.find((r) => (r.children[0] && (r.children[0].textContent || "").includes("watch")));
+  const row = registry.get("shareBody").children.find((r) => (r.children[0] && (r.children[0].children[1] || r.children[0]).textContent || "").includes("watch"));
   const rotate = row.children.find((c) => c.textContent === "rotate");
   rotate.click();
   await new Promise((r) => setTimeout(r, 0));

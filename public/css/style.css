@@ -998,6 +998,17 @@ form {
 .codeKind {
   font-size: 0.85rem;
   color: #5b5347;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.codeGlyph {
+  font-size: 1.05rem;
+  line-height: 1;
+  width: 1.2em;
+  text-align: center;
+  flex: none;
 }
 
 .codeLine {

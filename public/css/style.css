@@ -809,9 +809,15 @@ form {
 
 /* The picked-up square. A filled tile in the accent, not a ring: the last-move
    mark is a ring, and a ring on a ring is two shapes fighting for one square, so
-   the selection reads as a solid fill and the last move as an outline. */
+   the selection reads as a solid fill and the last move as an outline. The fill
+   is painted BEHIND the piece sprite - the sprite's own background is the tile
+   image, so a plain `background` on the square would sit under it and the piece
+   would vanish into the fill; `background-blend-mode` keeps the sprite's
+   transparent-outside-the-piece pixels showing the accent through, and the piece
+   itself on top. */
 .sq-selected {
-  background: var(--accent);
+  background-color: var(--accent);
+  background-blend-mode: multiply;
 }
 
 /* The square the last move left, and the one it landed on. A ring, so it never

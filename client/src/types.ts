@@ -363,6 +363,13 @@ export interface Client {
   markCopied(): void;
   /** Live head again after a scrub. */
   followHead(): void;
+  /**
+   * Sit back down with a code this tab already holds. A rotation of the seat's
+   * own credential retires this tab's session with it, so the share panel calls
+   * this with the replacement code the rotation acked: the press that broke the
+   * session is also the press that hands back the way in.
+   */
+  reEnter(code: string): void;
 }
 
 // --------------------------------------------------------------- accessors

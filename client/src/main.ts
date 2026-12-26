@@ -979,7 +979,11 @@ class Page implements Client {
   }
 
   /** Re-enter with a code this tab already holds: the *Take back* path. */
-  private async reEnter(code: string): Promise<void> {
+  reEnter(code: string): void {
+    void this.reEnterNow(code);
+  }
+
+  private async reEnterNow(code: string): Promise<void> {
     const res = await enterCode(code);
     const session = decodeSession(res);
     if (!session) {

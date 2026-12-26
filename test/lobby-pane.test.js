@@ -340,6 +340,7 @@ function projection() {
     codes: [
       { kind: "watch", code: "abcd-efg", grouped: "abcd-efg" },
       { kind: "invite", code: "hijk-mno-p", grouped: "hijk-mno-p" },
+      { kind: "resume", code: "qrst-uvw", grouped: "qrst-uvw" },
     ],
     table: { seatNames: ["Ada", "Brian"], expiresInDays: 7, seriesResult: null },
     listed: false,
@@ -358,7 +359,7 @@ test("the share panel's show button reveals and the hide button masks again", ()
   const panel = new SharePanel(client);
   panel.render(projection());
   const rows = registry.get("shareBody").children;
-  assert.equal(rows.length, 2, "both codes are painted");
+  assert.equal(rows.length, 3, "all three codes are painted");
   const watchRow = rows[0];
   // rowFor appends: .codeKind, then .codeLine (whose children are .codeValue,
   // the show/hide button, copy code, copy link), then the link, then the QR.
@@ -417,6 +418,48 @@ test("a fragment link's code is masked in place, hyphens and all", () => {
   const link = registry.get("shareBody").children[1].children[2];
   assert.equal(link.textContent, "http://test.local/#code=hijk******", "the fragment link's code is masked in place");
   assert.equal(link.href, "http://test.local/#code=hijk-mno-p", "the href stays the real fragment address");
+});
+
+test("rotating the seat's own code re-seats the tab with the replacement", async () => {
+  shareDom();
+  const seated = [];
+  const client = {
+    projection: () => projection(),
+    command: async () => ({ ok: true, projection: { ...projection(), rotated: { kind: "resume", code: "newresume", grouped: "new-resu-me" } } }),
+    note() {},
+    markCopied() {},
+    applyProjection() {},
+    reEnter: (code) => seated.push(code),
+  };
+  const panel = new SharePanel(client);
+  panel.render(projection());
+  // The resume row is the one whose headline names the resume code; press its
+  // rotate button and the panel must hand the acked replacement back to the tab.
+  const row = registry.get("shareBody").children.find((r) => (r.children[0] && (r.children[0].textContent || "").includes("resume")));
+  const rotate = row.children.find((c) => c.textContent === "rotate");
+  rotate.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(seated, ["newresume"], "the resume rotation re-seats with the replacement code");
+});
+
+test("rotating a code that does not kill the session leaves the tab seated", async () => {
+  shareDom();
+  const seated = [];
+  const client = {
+    projection: () => projection(),
+    command: async () => ({ ok: true, projection: { ...projection(), rotated: { kind: "watch", code: "newwatch", grouped: "new-wat-ch" } } }),
+    note() {},
+    markCopied() {},
+    applyProjection() {},
+    reEnter: (code) => seated.push(code),
+  };
+  const panel = new SharePanel(client);
+  panel.render(projection());
+  const row = registry.get("shareBody").children.find((r) => (r.children[0] && (r.children[0].textContent || "").includes("watch")));
+  const rotate = row.children.find((c) => c.textContent === "rotate");
+  rotate.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(seated, [], "a watch rotation does not retire the session, so no re-seat");
 });
 
 test("a revealed kind stays revealed across a re-render, and a hidden one does not", () => {

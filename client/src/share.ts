@@ -338,6 +338,16 @@ export class SharePanel {
     }
     this.client.applyProjection(out.projection);
     this.client.note(`a new ${kind} code was issued - the old one is retired`, "info");
+    // A resume/organizer rotation kills this tab's own session with the old code
+    // (the seat's generation moved), so the press that rotated also retires the
+    // hand it rotated from. Sit back down with the replacement the ack just
+    // handed over, or the panel is left showing a code whose tab is already out.
+    if (kind === "resume" || kind === "organizer") {
+      const rotated = out.projection.rotated;
+      if (rotated && typeof rotated.code === "string") {
+        this.client.reEnter(rotated.code);
+      }
+    }
   }
 
   private repaint(): void {

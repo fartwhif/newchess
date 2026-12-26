@@ -807,10 +807,15 @@ form {
   border: 5px solid rgba(63, 157, 55, 0.62);
 }
 
+/* The picked-up square. A filled tile in the accent, not a ring: the last-move
+   mark is a ring, and a ring on a ring is two shapes fighting for one square, so
+   the selection reads as a solid fill and the last move as an outline. */
 .sq-selected {
-  box-shadow: inset 0 0 0 3px var(--accent);
+  background: var(--accent);
 }
 
+/* The square the last move left, and the one it landed on. A ring, so it never
+   reads as "picked up" the way the selection's fill does. */
 .sq-last {
   box-shadow: inset 0 0 0 3px rgba(255, 214, 92, 0.85);
 }
@@ -1351,7 +1356,7 @@ body[data-input="pad"] [data-focus]:focus {
 }
 
 .sq.sq-selected[data-focus] {
-  box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 5px #ffd54a, inset 0 0 0 8px #ffffff, inset 0 0 0 11px rgba(58, 42, 0, 0.6);
+  box-shadow: inset 0 0 0 5px #ffd54a, inset 0 0 0 8px #ffffff, inset 0 0 0 11px rgba(58, 42, 0, 0.6);
 }
 
 .sq.sq-last[data-focus] {
@@ -1368,7 +1373,7 @@ body[data-input="pad"] .sq[data-focus] {
 }
 
 body[data-input="pad"] .sq.sq-selected[data-focus] {
-  box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 6px #ffd54a, inset 0 0 0 10px #ffffff, inset 0 0 0 14px rgba(58, 42, 0, 0.6);
+  box-shadow: inset 0 0 0 6px #ffd54a, inset 0 0 0 10px #ffffff, inset 0 0 0 14px rgba(58, 42, 0, 0.6);
 }
 
 body[data-input="pad"] .sq.sq-last[data-focus] {

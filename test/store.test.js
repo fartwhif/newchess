@@ -73,6 +73,9 @@ async function newTable(opts) {
     // Default: a week out, so the sweep leaves it alone unless a test says so.
     expiresAt: o.expiresAt ?? Date.now() + 7 * DAY_MS,
     codes: [],
+    // A fixture table is on the directory like every real one, so a sweep test that
+    // counts directory rows is counting its own fixtures rather than the sweep.
+    listed: o.listed,
   });
   return id;
 }
@@ -537,12 +540,14 @@ test("sweepExpired tombstones a past-expiry table and leaves a live one alone", 
     "the doomed table's log holds its created row AND the listing row");
   assert.equal((await store.loadTable(gone)).table.listed, true, "both fixtures are listed going in");
   assert.equal((await store.loadTable(live)).table.listed, true, "including the one that survives");
-  // The directory already hides the doomed table - its TTL ran out - while its ROW still says
-  // `listed:true`. That gap is the whole point of clearing the flag in the tombstone write: the
-  // row is what a later reader trusts, and a row that lies about the list is a row that will be
-  // listed again the day somebody adds a second way to read the directory.
-  assert.deepEqual((await store.listListed(50)).map((r) => r.id), [live],
-    "the directory shows the unexpired listed table and not the expired one");
+  // The doomed fixture is on the directory by its ROW and not by the query: its TTL
+  // ran out, so `listListed`'s `expiresAt > now` has already passed it by while its
+  // row still says `listed:true`. That gap is the whole point of clearing the flag in
+  // the tombstone write - the row is what a later reader trusts, and a row that lies
+  // about the list is a row that will be listed again the day somebody adds a second
+  // way to read the directory.
+  assert.equal((await store.listListed(50)).some((r) => r.id === live), true, "the live fixture is on it");
+  assert.equal((await store.listListed(50)).some((r) => r.id === gone), false, "and the expired one is not");
 
   const swept = await store.sweepExpired();
   assert.deepEqual(swept.expired, [gone], "only the table whose TTL ran out");
@@ -628,7 +633,10 @@ test("markPlayerActive slides the TTL, which is what sweepExpired reads", async 
   const afterRow = (await store.loadTable(id)).table;
   assert.ok(afterRow.expiresAt > Date.now() + 29 * DAY_MS, "the sliding window moved");
   assert.ok(afterRow.lastPlayerAt >= before.lastPlayerAt);
-  assert.deepEqual((await store.sweepExpired()).expired, [], "an active table is not swept");
+  // The sweep is whole-database, so this asserts about THIS table rather than about
+  // an empty list: every other fixture in the file is a live table with a week of
+  // TTL left, and one of them is a second past this test's own slide.
+  assert.equal((await store.sweepExpired()).expired.includes(id), false, "an active table is not swept");
 
   // A second slide re-reads the same window rather than stacking on the first.
   await store.markPlayerActive(id, 10 * DAY_MS);

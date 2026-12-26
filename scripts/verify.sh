@@ -1930,16 +1930,17 @@ echo SECT_PASS_10
 
 # --------------------------------------------------------------------------- 11 live
 # F2 is the one read on this platform that asks for nothing, so every request below carries no
-# token, and the fact worth a gate is the one a fixture cannot fake: a table reaches the directory
-# through exactly one verb, held by exactly one credential. The organizer code is that credential
-# (`isOrganizerSession` in src/actors.ts records which sessions arrived through it), so a watch
-# session and the CREATOR's own resume code - which sits in the very chair the organizer row
-# points at - must hear the organizer's sentence and not "that session is not seated". The public
-# half is the assertion the spec asks for: `/api/live` falls under the conf's existing
-# `location /`, so what this gate would catch is a future conf that special-cases `/api/`.
+# token, and the fact worth a gate is the one a fixture cannot fake: a table is on the directory
+# from the moment it is made, and the only act that moves it is the organizer's - held by exactly
+# one credential. The organizer code is that credential (`isOrganizerSession` in src/actors.ts
+# records which sessions arrived through it), so a watch session and the CREATOR's own resume code
+# - which sits in the very chair the organizer row points at - must hear the organizer's sentence
+# and not "that session is not seated". The public half is the assertion the spec asks for:
+# `/api/live` falls under the conf's existing `location /`, so what this gate would catch is a
+# future conf that special-cases `/api/`.
 # Named per run, because the directory is read by NAME and the volume outlives this run: a
-# leftover "Live proof" still `live` (an aborted earlier run) would satisfy the "not yet listed"
-# assertion below with its own corpse and fail the build it was meant to prove.
+# leftover "Live proof" still `live` (an aborted earlier run) would satisfy the assertions below
+# with its own corpse and fail the build it was meant to prove.
 LNAME="Live proof $RUN"
 LCRE=$(post /api/create "{\"game\":\"chess\",\"variant\":\"standard\",\"sides\":\"fixed\",\"name\":\"Matt\",\"tableName\":\"$LNAME\"}")
 LTID=$(printf '%s' "$LCRE" | jqr .tableId); LTOK=$(printf '%s' "$LCRE" | jqr .token)
@@ -1947,8 +1948,11 @@ LWATCH=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="watc
 LINVITE=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 LRESUME=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="resume") | .code' | head -1)
 LORG=$(printf '%s' "$LCRE" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)
-[ "$(body "http://127.0.0.1/api/live" | jq -r --arg n "$LNAME" '[.tables[].name] | index($n)')" = null ] \
-  || bad "a table nobody listed is already in the directory, so the listed flag is not what puts a table on the list"
+# Listed by CREATION, not by a press: the directory is the only way onto a table somebody has not
+# handed you a code for, so a table that has to be put on it is a table nobody can find until its
+# organizer remembers the checkbox. This gate is the one that would catch a regression to opt-in.
+[ "$(body "http://127.0.0.1/api/live" | jq -r --arg n "$LNAME" '[.tables[].name] | index($n)')" != null ] \
+  || bad "a table nobody has pressed anything for is not in the directory, so listing is still opt-in"
 LOK=$(post /api/enter "{\"code\":\"$LORG\",\"name\":\"Matt\"}")
 LTOK2=$(printf '%s' "$LOK" | jqr .token)
 [ "$(printf '%s' "$LOK" | jq -r '.projection.codes[] | select(.kind=="organizer") | .kind' | head -1)" = organizer ] \
@@ -2185,8 +2189,8 @@ S12PV=$(post /api/resolve "{\"code\":\"$S12W\"}")
   || bad "the resolve preview does not carry the start/hides/listed trio: $(printf '%s' "$S12PV" | jq -c '.preview')"
 [ "$(printf '%s' "$S12PV" | jqr .preview.start)" = "$S12CANON" ] \
   || bad "the preview's start is '$(printf '%s' "$S12PV" | jqr .preview.start)', want the same canonical string the log row carries ($S12CANON): a door reading a different spelling from the log is showing the paste, not the game"
-[ "$(printf '%s' "$S12PV" | jq -r '.preview | "\(.hides) \(.listed)"')" = "false false" ] \
-  || bad "a standard table nobody listed previewed as hides=$(printf '%s' "$S12PV" | jqr .preview.hides) listed=$(printf '%s' "$S12PV" | jqr .preview.listed), want false false: a sighted variant is not fog and an unlisted table is not on anybody's directory"
+[ "$(printf '%s' "$S12PV" | jq -r '.preview | "\(.hides) \(.listed)"')" = "false true" ] \
+  || bad "a standard table previewed as hides=$(printf '%s' "$S12PV" | jqr .preview.hides) listed=$(printf '%s' "$S12PV" | jqr .preview.listed), want false true: a sighted variant is not fog, and a table is on the directory from the moment it is made"
 S12TAB=$(body "http://127.0.0.1/w/$S12W/events?download=1")
 [ "$(printf '%s' "$S12TAB" | jqr '.events[0].payload.start')" = "$S12CANON" ] \
   || bad "table.created.start is '$(printf '%s' "$S12TAB" | jq -r '.events[0].payload.start')', want the canonical six-field string $S12CANON: the sparse pasted form is the module's to normalize, not the caller's"

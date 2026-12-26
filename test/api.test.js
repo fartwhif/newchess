@@ -2095,10 +2095,12 @@ async function liveRow(name) {
   return liveRowByName((await liveRows()).json, name);
 }
 
-test("GET /api/live lists a table its organizer put on it, asking for nothing", async () => {
+test("GET /api/live lists every table the moment it is made, asking for nothing", async () => {
   const mine = await newTable({ tableName: "Live One" });
   const other = await newTable({ tableName: "Kept Private" });
-  await listThis(mine);
+  // Listed by CREATION, not by a press: the directory is the only way onto a table
+  // somebody has not handed you a code for, so a table that has to be put on it is
+  // a table nobody can find until its organizer remembers the checkbox.
   const res = await liveRows();
   assert.equal(res.headers["cache-control"], "no-cache", "a changing list: uncached, but not private");
   assert.equal(res.headers.vary, undefined, "no per-reader difference to key a cache on");
@@ -2127,17 +2129,30 @@ test("GET /api/live lists a table its organizer put on it, asking for nothing", 
   assert.deepEqual(row.clocks, { wMs: null, bMs: null, perMoveMs: null }, "no pace on a table that set none");
   assert.ok(Number(row.createdAt) > 0, "when the table was made");
   assert.ok(Number(row.lastPlayerAt) > 0, "and when a player last acted on it");
-  assert.ok(!liveRowByName(res.json, "Kept Private"), "an unlisted table is not in the directory at all");
+  assert.ok(liveRowByName(res.json, "Kept Private"), "and so is the second table nobody pressed anything for");
   assert.ok(!res.text.includes(codeOf(mine.projection, "resume")), "the row carries no credential the reader did not hold");
   assert.ok(!res.text.includes(codeOf(mine.projection, "organizer")), "not even the organizer's");
-  assert.ok(!res.text.includes(other.tableId), "and not the id of somebody else's unlisted table");
-  // The row is an index on the log, so the list and the log cannot disagree.
+  // The row is an index on the log, so the list and the log cannot disagree: the
+  // creation stamped the pair, and the organizer's press is a row ON TOP of it.
+  await listThis(mine);
   const stream = (await api("GET", `/w/${codeOf(mine.projection, "watch")}/events`)).json;
   const listed = stream.events.find((e) => e.type === "table.listed");
-  assert.ok(listed, "the same act wrote a row on the table stream");
+  assert.ok(listed, "the organizer's press still wrote its own row on the table stream");
   assert.equal(listed.payload.on, true);
   assert.equal(listed.payload.bySeat, 0);
   assert.equal(listed.actor, "seat0");
+});
+
+test("an organizer can take a table OFF the list, and it stays off", async () => {
+  const s = await newTable({ tableName: "Off List", sides: "fixed" });
+  assert.ok(liveRowByName((await liveRows()).json, "Off List"), "a new table is on the directory without a press");
+  const listed = await listThis(s);
+  const off = await send(s.tableId, listed.token, { type: "setListed", on: false }, { label: "listoff2" });
+  assert.equal(off.status, 200, off.text);
+  assert.ok(!liveRowByName((await liveRows()).json, "Off List"), "and the press took it off");
+  const row = await store.loadTable(s.tableId);
+  assert.equal(row.table.listed, false, "the column says so too");
+  assert.equal(row.table.listedAt, null, "and leaves no ordering stamp behind");
 });
 
 test("the directory clamps a limit instead of blaming the client, and buckets a hammer", async () => {

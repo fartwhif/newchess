@@ -487,6 +487,14 @@ export interface NewTable {
   expiresAt: number;
   /** Codes to mint in the same transaction, already sealed. */
   codes: { kind: CodeKind; canon: string; seat: number | null; maxUses: number }[];
+  /**
+   * Whether the table starts ON the live-now list. A table is listed the moment it
+   * is made: the directory is the one way onto a table somebody has not handed you a
+   * code for, so a table that is not on it is a table nobody can find, and the
+   * organizer's checkbox is how a table comes OFF rather than how it goes on.
+   * Omitted means listed - every caller that makes a table wants it findable.
+   */
+  listed?: boolean;
 }
 
 /**
@@ -521,6 +529,12 @@ export async function createTable(t: NewTable): Promise<void> {
         createdAt: now,
         lastPlayerAt: now,
         expiresAt: t.expiresAt,
+        // Stamped here rather than by a second write, for the same reason the seats
+        // and the codes are: a table that exists and is not on the list is a table
+        // nobody can find, and the two writes would let a crash between them make
+        // that the state a reader sees.
+        listed: t.listed === false ? false : true,
+        listedAt: t.listed === false ? null : BigInt(now),
       },
     });
     await tx.seat.createMany({

@@ -203,7 +203,7 @@ own, and listing is that authority's first exercise (#18 in the same file).
   a second type: `on:false` is the same row, same affordance, half the vocabulary.
 - Projection: `table.listed` (boolean). `Preview.listed`, so the door can say
   whether the table it is previewing is on the list.
-- Schema: `listed Boolean @default(false)`, `listedAt BigInt?`,
+- Schema: `listed Boolean @default(true)`, `listedAt BigInt?`,
   `@@index([listed, status, expiresAt])`. Decision and its reason: the directory
   must answer from **one indexed query with zero actors resident** (loading 20
   actors to build a list is a DoS anyone holding a URL can cause, and idle actors
@@ -211,6 +211,14 @@ own, and listing is that authority's first exercise (#18 in the same file).
   second truth — the row is reproducible from `table.listed` rows, and the sweep
   clears it (`src/store.ts:546-560` already rewrites the table row; it drops
   `listed` in the same update).
+- **Listed from creation, not by a press.** `store.createTable` stamps the pair in
+  the same transaction as the row, the seats and the codes, so a table is on the
+  directory the instant it exists and the organizer's checkbox is how a table comes
+  OFF. The directory is the only way onto a table somebody has not handed you a
+  code for, so an opt-in list is a list of the tables whose organizers remembered
+  the checkbox — which on this box was four fixtures from a week ago while every
+  table made since was invisible. The `@default(true)` is for rows written without
+  the pair (a fixture, a hand insert); `createTable` names both columns itself.
 - Staleness rule, stated because it is the bug class: `listed` goes false in the
   same commit that writes `table.finished` (`src/actors.ts:1437-1440`), and the
   sweep clears it on tombstone. So the directory cannot hold a finished table, and

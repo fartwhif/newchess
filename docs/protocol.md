@@ -617,6 +617,13 @@ false in the same commit that writes `table.finished`, and the sweep clears it o
 tombstone, so the directory cannot hold a decided or dead table, and "a listed
 table nobody is playing" is a lobby rather than a lie.
 
+The pair is ON at creation rather than by a press: `store.createTable` stamps both
+columns in the transaction that writes the row, so a table is on the directory the
+instant it exists and `setListed {on:false}` is the only act that takes it off. No
+`table.listed` row accompanies that - the creation is the row's own state, not a
+decision a seat made - which is why a log folded to seq 1 shows a listed table with
+no listing row in it.
+
 The `status` column is the same kind of index, and it is written the same way:
 `intermission` lands in the same guarded commit as the `intermission.started`
 row, `live` in the same one as a `game.started` row, `finished` with

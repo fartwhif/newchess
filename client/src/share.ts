@@ -175,7 +175,12 @@ export class SharePanel {
     }
     show("listStatus", may);
     if (may) {
-      setText("listStatus", on ? LISTED_LINE : "not on the list yet - only somebody's code can find it");
+      setText(
+        "listStatus",
+        on
+          ? LISTED_LINE
+          : "off the live list - only somebody with a code can find this table",
+      );
     }
   }
 

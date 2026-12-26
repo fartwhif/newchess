@@ -156,8 +156,10 @@ export interface TableInfo {
    */
   lastNudge: NudgeInfo | null;
   /**
-   * Whether this table is on the live list anybody can browse. Absent on a
-   * projection written before the column existed, which reads as not listed.
+   * Whether this table is on the live list anybody can browse. A table is listed
+   * from the moment it is made, so this is true unless the organizer took it off;
+   * absent on a projection written before the column existed, which reads as not
+   * listed.
    */
   listed: boolean;
 }
@@ -395,7 +397,7 @@ export function tableOf(p: Projection): TableInfo {
     sides: "alternate",
     clocks: null,
     start: null,
-    listed: false,
+    listed: true,
     lastNudge: null,
     gameNo: 0,
     games: [],
@@ -469,8 +471,8 @@ export function freeSeatOf(p: Projection): SeatOrNone {
 /**
  * Whether the table this projection describes is on the live list. An absent
  * `listed` (a projection from before the column existed, or a log folded to a
- * point before it) reads as NOT listed: the directory is an opt-in, and the
- * honest reading of "the server never said" is "nobody listed it".
+ * point before it) reads as NOT listed: a table the server never spoke about is
+ * not a table the checkbox may claim is on the list.
  */
 export function listedOf(p: Projection): boolean {
   return tableOf(p).listed === true;

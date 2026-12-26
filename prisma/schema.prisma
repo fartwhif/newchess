@@ -55,7 +55,12 @@ model Table {
   /// rows, and both are cleared by the same commit that writes `table.finished` and
   /// by the sweep that tombstones the row, so the directory cannot hold a finished
   /// or dead table.
-  listed   Boolean @default(false)
+  /// ON by default and stamped at creation: the directory is the only way onto a
+  /// table somebody has not handed you a code for, so a table that is not on it is
+  /// a table nobody can find. The organizer's checkbox takes a table OFF; the
+  /// `@default` is for rows written without the pair (a fixture, a hand insert),
+  /// and `store.createTable` stamps both columns in the same transaction.
+  listed   Boolean @default(true)
   listedAt BigInt?
   /// The table actor's series envelope, as JSON: `{v:1, colorSeed, gameNo, games,`
   /// `seriesOffset, intermission, seriesResult, offer, absentSince, lastNudge,`

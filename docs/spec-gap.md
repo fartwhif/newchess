@@ -533,6 +533,14 @@ One vocabulary decision rides along: there is no `table.unlisted` event type. `o
 false` is the same row and the same affordance, and a second type for the off state
 would double the catalog to name one boolean.
 
+The other half of the same decision is that the pair is ON at creation:
+`store.createTable` stamps `listed`/`listedAt` in the transaction that writes the
+row, the seats and the codes, so a table is findable the moment it exists and the
+organizer's checkbox takes it OFF rather than putting it on. An opt-in list is a
+list of the tables whose organizers remembered the checkbox, and on this box that
+was four fixtures from a week ago while every table made since was invisible - the
+directory answered "4 listed tables" to a player who had just finished a game.
+
 Anchor: `listListed` in `src/store.ts` (the one query), `finishSeries` in
 `src/actors.ts` (the commit that clears the pair), and `sweepExpired` in
 `src/store.ts` (the tombstone update that clears it too).

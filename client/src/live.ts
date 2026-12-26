@@ -64,7 +64,7 @@ const READ_FAIL_LINE = "the list of live tables could not be read - press refres
 const NO_ROWS_LINE = "the list of live tables answered with nothing to read";
 
 /** The empty list is an invitation, not a report: *make one* is a button on the same card. */
-const EMPTY_LINE = "nobody has a table listed right now. make one from the front door";
+const EMPTY_LINE = "nobody has a table listed right now. make one from the home page";
 
 /** What opening a row costs, which is the question a listing should answer. */
 const ROW_TITLE = "opens the board live - it asks for nothing, no code needed";

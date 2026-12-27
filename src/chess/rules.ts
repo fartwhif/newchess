@@ -44,8 +44,8 @@ export interface MoveRec {
   from2: string;
   /** "" | the castling rook's destination square. */
   to2: string;
-  /** Coordinate form: "e2e4", "e7e8Q", "e1g1", "e5d6". */
-  san: string;
+  /** UCI coordinate form: "e2e4", "e7e8q", "e1g1", "e5d6". */
+  uci: string;
   castle: boolean;
   ep: boolean;
   promotes: boolean;
@@ -383,7 +383,7 @@ function toMoveRec(p: Pending): MoveRec {
     type: p.type,
     from2: p.from2 >= 0 ? NAMES[p.from2] : "",
     to2: p.to2 >= 0 ? NAMES[p.to2] : "",
-    san: from + to + (p.promotes ? p.type.slice(0, 1).toUpperCase() : ""),
+    uci: from + to + (p.promotes ? (p.type.startsWith("knight-") ? "n" : p.type.slice(0, 1).toLowerCase()) : ""),
     castle: p.castle,
     ep: p.ep,
     promotes: p.promotes,

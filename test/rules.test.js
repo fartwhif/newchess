@@ -63,15 +63,15 @@ function pieceOn(state, square) {
   return state.board[squareIndex(square)];
 }
 
-/** The legal moves to which `side` may make, as `from-to` strings. */
+/** The legal moves to which `side` may make, as UCI strings. */
 function sanList(state, side) {
-  return rules.legalMoves(state, side).map((m) => m.san);
+  return rules.legalMoves(state, side).map((m) => m.uci);
 }
 
-/** Play one move by name (coordinate form), failing loudly if it is not legal. */
+/** Play one move by UCI coordinate, failing loudly if it is not legal. */
 function play(state, san) {
   const mover = state.turn;
-  const move = rules.legalMoves(state, mover).find((m) => m.san === san);
+  const move = rules.legalMoves(state, mover).find((m) => m.uci === san);
   if (!move) {
     throw new Error(
       `${san} is not legal for ${mover} in ${rules.positionString(state)}; ` +
@@ -82,7 +82,7 @@ function play(state, san) {
   return rules.applyMove(state, move);
 }
 
-/** Play a list of coordinate-form moves. */
+/** Play a list of UCI coordinate moves. */
 function playAll(state, sans) {
   let st = state;
   for (const san of sans) st = play(st, san);
@@ -98,7 +98,7 @@ function castles(state, side) {
   return rules
     .legalMoves(state, side)
     .filter((m) => m.castle)
-    .map((m) => ({ san: m.san, from2: m.from2, to2: m.to2, type: m.type }));
+    .map((m) => ({ uci: m.uci, from2: m.from2, to2: m.to2, type: m.type }));
 }
 
 /** Every square `attackedBy` reports for `by`, in order: a scanner's full map. */
@@ -121,7 +121,7 @@ function rec(from, to, type, extra) {
     type,
     from2: "",
     to2: "",
-    san: from + to,
+    uci: from + to,
     castle: false,
     ep: false,
     promotes: false,
@@ -310,8 +310,8 @@ test("the castling position is the one the published counts describe", () => {
   const first = rules.legalMoves(g, "white");
   assert.equal(first.length, 48);
   assert.deepEqual(castles(g, "white"), [
-    { san: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
-    { san: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
+    { uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
+    { uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
   ]);
   assert.equal(first.filter((m) => m.castle).length, 2);
   assert.equal(first.filter((m) => m.ep).length, 0, "no ep capture is legal on this first ply");
@@ -334,9 +334,9 @@ test("perft counts promotions as distinct moves, and a promotion is one ply", ()
   assert.equal(rules.perft(g, 1), 24);
   const promos = rules.legalMoves(g, "black").filter((m) => m.promotes);
   assert.equal(promos.length, 12);
-  assert.deepEqual(promos.map((m) => m.san).sort(), [
-    "g2f1B", "g2f1K", "g2f1Q", "g2f1R", "g2g1B", "g2g1K", "g2g1Q", "g2g1R",
-    "g2h1B", "g2h1K", "g2h1Q", "g2h1R",
+  assert.deepEqual(promos.map((m) => m.uci).sort(), [
+    "g2f1b", "g2f1n", "g2f1q", "g2f1r", "g2g1b", "g2g1n", "g2g1q", "g2g1r",
+    "g2h1b", "g2h1n", "g2h1q", "g2h1r",
   ]);
   assert.deepEqual(promos.map((m) => m.type).filter((t, i, a) => a.indexOf(t) === i).sort(), [
     "bishop-black", "knight-black", "queen-black", "rook-black",
@@ -347,16 +347,16 @@ test("perft counts promotions as distinct moves, and a promotion is one ply", ()
   );
   // Each promotion lands a different piece, which is what makes the four of
   // them four positions: depth 2 counts replies from four different boards.
-  const queen = rules.applyMove(g, promos.find((m) => m.san === "g2g1Q"));
-  const knight = rules.applyMove(g, promos.find((m) => m.san === "g2g1K"));
+  const queen = rules.applyMove(g, promos.find((m) => m.uci === "g2g1q"));
+  const knight = rules.applyMove(g, promos.find((m) => m.uci === "g2g1n"));
   assert.equal(pieceOn(queen, "g1"), "queen-black");
   assert.equal(pieceOn(knight, "g1"), "knight-black");
   assert.equal(pieceOn(queen, "g2"), "blank");
   assert.equal(queen.promotes ?? undefined, undefined, "the state carries no promotion flag");
   assert.equal(queen.captures ?? undefined, undefined);
   // The blocked pawns get nothing at all, so the 12 really do come from one pawn.
-  assert.deepEqual(rules.legalTargets(g, "f2").map((m) => m.san), []);
-  assert.deepEqual(rules.legalTargets(g, "h2").map((m) => m.san), []);
+  assert.deepEqual(rules.legalTargets(g, "f2").map((m) => m.uci), []);
+  assert.deepEqual(rules.legalTargets(g, "h2").map((m) => m.uci), []);
 });
 
 // ------------------------------------------------------------------ attack scanner
@@ -464,7 +464,7 @@ test("a pinned piece covers squares but defends nothing it could legally reach",
   // The legal moves it does have are the king's, and none of them is g7 anything.
   assert.deepEqual(sanList(pinned, "black").sort(), ["g8f7", "g8f8", "g8h7", "g8h8"]);
   for (const m of rules.legalMoves(pinned, "black")) {
-    assert.notEqual(m.from, "g7", `legalMoves offered the pinned ${m.san}`);
+    assert.notEqual(m.from, "g7", `legalMoves offered the pinned ${m.uci}`);
   }
   // A pinned piece that can stay ON the line still moves: same shape, pinned by
   // a bishop along the a1-h8 diagonal instead of a rook along a file.
@@ -473,7 +473,7 @@ test("a pinned piece covers squares but defends nothing it could legally reach",
     { turn: "black" },
   );
   assert.equal(rules.inCheck(alongLine, "black"), false);
-  assert.deepEqual(rules.legalTargets(alongLine, "g7").map((m) => m.san).sort(),
+  assert.deepEqual(rules.legalTargets(alongLine, "g7").map((m) => m.uci).sort(),
     ["g7a1", "g7b2", "g7c3", "g7d4", "g7e5", "g7f6"],
     "only the squares along the pin line");
   assert.equal(rules.isLegal(alongLine, rec("g7", "h6", "bishop-black")), false, "off the line is still illegal");
@@ -494,8 +494,8 @@ test("both castles generate, move both pieces, and the totals are honest", () =>
   const g = position(KINGS_ROOKS, { turn: "white", castling: "KQkq" });
   const all = rules.legalMoves(g, "white");
   assert.deepEqual(castles(g, "white"), [
-    { san: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
-    { san: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
+    { uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
+    { uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
   ]);
   assert.equal(all.filter((m) => m.castle).length, 2);
   // The honest total for this array is 26: 19 rook moves + 5 king moves + the
@@ -510,7 +510,7 @@ test("both castles generate, move both pieces, and the totals are honest", () =>
   assert.equal(rules.perft(g, 2), 568);
 
   // Both pieces land, the rights go, the turn passes.
-  const kingside = rules.applyMove(g, all.find((m) => m.san === "e1g1"));
+  const kingside = rules.applyMove(g, all.find((m) => m.uci === "e1g1"));
   assert.equal(pieceOn(kingside, "e1"), "blank");
   assert.equal(pieceOn(kingside, "f1"), "rook-white");
   assert.equal(pieceOn(kingside, "g1"), "king-white");
@@ -519,7 +519,7 @@ test("both castles generate, move both pieces, and the totals are honest", () =>
   assert.equal(kingside.turn, "black");
   assert.equal(kingside.halfmove, 1, "a castle is not a pawn move or a capture");
 
-  const queenside = rules.applyMove(g, all.find((m) => m.san === "e1c1"));
+  const queenside = rules.applyMove(g, all.find((m) => m.uci === "e1c1"));
   assert.equal(pieceOn(queenside, "e1"), "blank");
   assert.equal(pieceOn(queenside, "d1"), "rook-white");
   assert.equal(pieceOn(queenside, "c1"), "king-white");
@@ -531,10 +531,10 @@ test("both castles generate, move both pieces, and the totals are honest", () =>
   // other one stands: white's f1 rook covers f8, so only e8c8 survives.
   assert.equal(rules.attackedBy(kingside.board, "f8", "white"), true);
   assert.deepEqual(castles(kingside, "black"),
-    [{ san: "e8c8", from2: "a8", to2: "d8", type: "king-black" }]);
+    [{ uci: "e8c8", from2: "a8", to2: "d8", type: "king-black" }]);
   assert.equal(rules.attackedBy(queenside.board, "d8", "white"), true);
   assert.deepEqual(castles(queenside, "black"),
-    [{ san: "e8g8", from2: "h8", to2: "f8", type: "king-black" }]);
+    [{ uci: "e8g8", from2: "h8", to2: "f8", type: "king-black" }]);
 });
 
 test("castling needs the right: with none, neither castle appears", () => {
@@ -545,11 +545,11 @@ test("castling needs the right: with none, neither castle appears", () => {
   // One right only: the other castle is still refused, and black's rights are
   // untouched by white having only one.
   assert.deepEqual(castles(position(KINGS_ROOKS, { turn: "white", castling: "Q" }), "white"), [
-    { san: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
+    { uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
   ]);
   assert.deepEqual(castles(position(KINGS_ROOKS, { turn: "white", castling: "k" }), "white"), [], "a black right is not white's to use");
   assert.deepEqual(castles(position(KINGS_ROOKS, { turn: "black", castling: "KQk" }), "black"), [
-    { san: "e8g8", from2: "h8", to2: "f8", type: "king-black" },
+    { uci: "e8g8", from2: "h8", to2: "f8", type: "king-black" },
   ]);
   // A right with no rook on its home square is not a castle either.
   assert.deepEqual(castles(position(
@@ -568,16 +568,16 @@ test("castling needs an empty path between king and rook", () => {
   const base = KINGS_ROOKS;
   // f1 (a transit square and, for the kingside, a between-square) occupied.
   assert.deepEqual(castles(position({ ...base, f1: "bishop-white" }, { turn: "white", castling: "KQkq" }), "white"),
-    [{ san: "e1c1", from2: "a1", to2: "d1", type: "king-white" }]);
+    [{ uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" }]);
   // d1 (the queenside king-landing square) occupied.
   assert.deepEqual(castles(position({ ...base, d1: "queen-white" }, { turn: "white", castling: "KQkq" }), "white"),
-    [{ san: "e1g1", from2: "h1", to2: "f1", type: "king-white" }]);
+    [{ uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" }]);
   // b1 sits between the queenside rook and the king, and the king never steps
   // on it: the rook has to pass it, so a knight there stops that castle. This
   // is the case a table that lists only the king's path gets wrong.
   const b1Knight = position({ ...base, b1: "knight-white" }, { turn: "white", castling: "KQkq" });
   assert.deepEqual(castles(b1Knight, "white"),
-    [{ san: "e1g1", from2: "h1", to2: "f1", type: "king-white" }]);
+    [{ uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" }]);
   assert.equal(rules.legalMoves(b1Knight, "white").length, 25);
   // Being ATTACKED on b1 changes nothing, because only the king's path is
   // restricted: a black rook covering b1 leaves both castles legal, and the
@@ -588,8 +588,8 @@ test("castling needs an empty path between king and rook", () => {
   );
   assert.equal(rules.attackedBy(b1Attacked.board, "b1", "black"), true);
   assert.deepEqual(castles(b1Attacked, "white"), [
-    { san: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
-    { san: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
+    { uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
+    { uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
   ]);
   assert.equal(rules.legalMoves(b1Attacked, "white").filter((m) => m.from === "h1").length, 9);
 });
@@ -611,7 +611,7 @@ test("castling is refused in check and through an attacked transit or destinatio
   assert.equal(rules.attackedBy(transitF1.board, "f1", "black"), true);
   assert.equal(rules.attackedBy(transitF1.board, "g1", "black"), false);
   assert.deepEqual(castles(transitF1, "white"),
-    [{ san: "e1c1", from2: "a1", to2: "d1", type: "king-white" }]);
+    [{ uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" }]);
 
   // Destination g1 attacked (the same rook on g8): refused for the destination,
   // and the destination is the last square of the path, so no third test exists.
@@ -621,7 +621,7 @@ test("castling is refused in check and through an attacked transit or destinatio
   );
   assert.equal(rules.attackedBy(destG1.board, "g1", "black"), true);
   assert.deepEqual(castles(destG1, "white"),
-    [{ san: "e1c1", from2: "a1", to2: "d1", type: "king-white" }]);
+    [{ uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" }]);
 
   // Transit d1 attacked by a black bishop on h5: queenside refused, kingside
   // fine, and c1 unattacked so the refusal is about d1 alone.
@@ -632,7 +632,7 @@ test("castling is refused in check and through an attacked transit or destinatio
   assert.equal(rules.attackedBy(transitD1.board, "d1", "black"), true);
   assert.equal(rules.attackedBy(transitD1.board, "c1", "black"), false);
   assert.deepEqual(castles(transitD1, "white"),
-    [{ san: "e1g1", from2: "h1", to2: "f1", type: "king-white" }]);
+    [{ uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" }]);
 
   // A rook attacking BOTH rook homes leaves both castles legal.
   const homes = position(
@@ -645,8 +645,8 @@ test("castling is refused in check and through an attacked transit or destinatio
   assert.equal(rules.attackedBy(homes.board, "a1", "black"), true);
   assert.equal(rules.attackedBy(homes.board, "h1", "black"), true);
   assert.deepEqual(castles(homes, "white"), [
-    { san: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
-    { san: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
+    { uci: "e1g1", from2: "h1", to2: "f1", type: "king-white" },
+    { uci: "e1c1", from2: "a1", to2: "d1", type: "king-white" },
   ]);
 });
 
@@ -655,7 +655,7 @@ test("black castles on its own back rank, and loses rights the same ways white d
   // Only black's queenside right exists, and the king lands on e8's own rank:
   // e8c1 would be a move onto white's back rank and is not generated at all.
   assert.deepEqual(castles(black, "black"),
-    [{ san: "e8c8", from2: "a8", to2: "d8", type: "king-black" }]);
+    [{ uci: "e8c8", from2: "a8", to2: "d8", type: "king-black" }]);
   const after = rules.applyMove(black, rules.legalMoves(black, "black").find((m) => m.castle));
   assert.equal(pieceOn(after, "c8"), "king-black");
   assert.equal(pieceOn(after, "d8"), "rook-black");
@@ -668,14 +668,14 @@ test("black castles on its own back rank, and loses rights the same ways white d
     { a1: "rook-white", h1: "rook-white", e1: "king-white", a8: "king-black", h5: "rook-black" },
     { turn: "white", castling: "KQkq" },
   );
-  assert.equal(rules.applyMove(kingMoves, rules.legalTargets(kingMoves, "e1").find((m) => m.san === "e1e2")).castling, "kq");
+  assert.equal(rules.applyMove(kingMoves, rules.legalTargets(kingMoves, "e1").find((m) => m.uci === "e1e2")).castling, "kq");
   // A king that captures its own rook on the rook's home square loses both
   // rights too, and the captured rook is gone from the board.
   const kingTakesRook = position(
     { h8: "rook-white", g8: "king-black", e8: "rook-black", e1: "king-white" },
     { turn: "black", castling: "KQkq" },
   );
-  const taken = rules.applyMove(kingTakesRook, rules.legalTargets(kingTakesRook, "g8").find((m) => m.san === "g8h8"));
+  const taken = rules.applyMove(kingTakesRook, rules.legalTargets(kingTakesRook, "g8").find((m) => m.uci === "g8h8"));
   assert.equal(pieceOn(taken, "h8"), "king-black");
   assert.equal(taken.castling, "KQ", "black's pair goes with the king's move; white's is untouched");
   // A king's move costs its own side's rights whoever it lands on, so a black
@@ -685,7 +685,7 @@ test("black castles on its own back rank, and loses rights the same ways white d
     { turn: "black", castling: "KQkq" },
   );
   assert.equal(
-    rules.applyMove(kingBack, rules.legalTargets(kingBack, "e8").find((m) => m.san === "e8e7")).castling,
+    rules.applyMove(kingBack, rules.legalTargets(kingBack, "e8").find((m) => m.uci === "e8e7")).castling,
     "KQ",
   );
 
@@ -695,12 +695,12 @@ test("black castles on its own back rank, and loses rights the same ways white d
     { a1: "rook-white", h1: "rook-white", e1: "king-white", a8: "king-black", h5: "rook-black" },
     { turn: "white", castling: "KQkq" },
   );
-  assert.equal(rules.applyMove(rookMove, rules.legalTargets(rookMove, "a1").find((m) => m.san === "a1a3")).castling, "Kkq");
+  assert.equal(rules.applyMove(rookMove, rules.legalTargets(rookMove, "a1").find((m) => m.uci === "a1a3")).castling, "Kkq");
   const rookCaptured = position(
     { a1: "rook-white", h1: "rook-white", e1: "king-white", a8: "king-black", a2: "queen-black" },
     { turn: "black", castling: "KQkq" },
   );
-  assert.equal(rules.applyMove(rookCaptured, rules.legalTargets(rookCaptured, "a2").find((m) => m.san === "a2a1")).castling, "Kkq");
+  assert.equal(rules.applyMove(rookCaptured, rules.legalTargets(rookCaptured, "a2").find((m) => m.uci === "a2a1")).castling, "Kkq");
   // applyMove did not mutate the state it was handed: the input's ledger is as
   // it was, which is what makes the legality filter's copy-and-look safe.
   assert.equal(rookCaptured.castling, "KQkq");
@@ -718,9 +718,9 @@ test("en passant: the capture is generated and the captured pawn really goes", (
   );
   const pushed = play(before, "d2d4");
   assert.equal(pushed.epTarget, "d3", "the square the pawn skipped over");
-  const capture = rules.legalTargets(pushed, "e4").find((m) => m.san === "e4d3");
+  const capture = rules.legalTargets(pushed, "e4").find((m) => m.uci === "e4d3");
   assert.deepEqual(capture, {
-    from: "e4", to: "d3", type: "pawn-black", from2: "d4", to2: "", san: "e4d3",
+    from: "e4", to: "d3", type: "pawn-black", from2: "d4", to2: "", uci: "e4d3",
     castle: false, ep: true, promotes: false, captures: true, double: false,
   });
   const after = rules.applyMove(pushed, capture);
@@ -736,7 +736,7 @@ test("en passant: the capture is generated and the captured pawn really goes", (
     { a8: "king-black", e1: "king-white", d7: "pawn-black", e5: "pawn-white" },
     { turn: "black" },
   ), "d7d5");
-  const whiteCapture = rules.legalTargets(mirrored, "e5").find((m) => m.san === "e5d6");
+  const whiteCapture = rules.legalTargets(mirrored, "e5").find((m) => m.uci === "e5d6");
   assert.equal(whiteCapture.from2, "d5");
   const mirrorAfter = rules.applyMove(mirrored, whiteCapture);
   assert.equal(pieceOn(mirrorAfter, "d5"), "blank");
@@ -745,7 +745,7 @@ test("en passant: the capture is generated and the captured pawn really goes", (
 
   // A plain advance to the same rank is neither ep nor a capture and removes
   // nothing: the neighbour pawn stays where it is.
-  const quiet = rules.legalTargets(pushed, "e4").find((m) => m.san === "e4e3");
+  const quiet = rules.legalTargets(pushed, "e4").find((m) => m.uci === "e4e3");
   assert.equal(quiet.ep, false);
   assert.equal(quiet.captures, false);
   assert.equal(quiet.from2, "", "no pawn is removed, so no second square is named");
@@ -755,7 +755,7 @@ test("en passant: the capture is generated and the captured pawn really goes", (
 
   // The target expires with the turn: one quiet move later it is gone, and no
   // ep capture exists any more. This is why the position key includes it.
-  const oneQuietMove = rules.applyMove(mirrored, rules.legalTargets(mirrored, "e5").find((m) => m.san === "e5e6"));
+  const oneQuietMove = rules.applyMove(mirrored, rules.legalTargets(mirrored, "e5").find((m) => m.uci === "e5e6"));
   assert.equal(oneQuietMove.epTarget, null, "an ep right lives one ply");
   assert.deepEqual(rules.legalMoves(oneQuietMove, "black").filter((m) => m.ep), []);
 
@@ -769,7 +769,7 @@ test("en passant: the capture is generated and the captured pawn really goes", (
     { d5: "pawn-white", d7: "pawn-black", e7: "pawn-black", e1: "king-white", e8: "king-black" },
     { turn: "black", castling: "", epTarget: "d6" },
   );
-  const literalCapture = rules.legalMoves(literal, "black").find((m) => m.san === "e7d6");
+  const literalCapture = rules.legalMoves(literal, "black").find((m) => m.uci === "e7d6");
   assert.equal(literalCapture.ep, true);
   assert.equal(literalCapture.captures, true);
   assert.equal(literalCapture.from2, "d7");
@@ -788,7 +788,7 @@ test("en passant: the capture is generated and the captured pawn really goes", (
   );
   assert.deepEqual(sanList(discovered, "black").filter((s) => s === "e4d3"), []);
   assert.deepEqual(rules.legalMoves(discovered, "black").filter((m) => m.ep), []);
-  const forced = rec("e4", "d3", "pawn-black", { from2: "d4", ep: true, captures: true, san: "e4d3" });
+  const forced = rec("e4", "d3", "pawn-black", { from2: "d4", ep: true, captures: true, uci: "e4d3" });
   assert.equal(rules.isLegal(discovered, forced), false);
   assert.equal(rules.inCheck(rules.applyMove(discovered, forced), "black"), true, "the capture would have opened the queen's ray");
   assert.deepEqual([1, 2].map((d) => rules.perft(discovered, d)), [6, 136], "the published counts for that position");
@@ -799,40 +799,40 @@ test("applyMove sets epTarget only on a two-square pawn advance", () => {
     { d2: "pawn-white", e1: "king-white", a8: "king-black", h8: "rook-black" },
     { turn: "white" },
   );
-  const doublePush = rules.legalTargets(g, "d2").find((m) => m.san === "d2d4");
+  const doublePush = rules.legalTargets(g, "d2").find((m) => m.uci === "d2d4");
   assert.equal(doublePush.double, true, "a two-square advance sets `double`");
   assert.equal(doublePush.ep, false, "`double` and `ep` are different flags");
   const afterDouble = rules.applyMove(g, doublePush);
   assert.equal(afterDouble.epTarget, "d3", "the square the pawn skipped over");
   assert.equal(afterDouble.halfmove, 0);
 
-  const single = rules.legalTargets(g, "d2").find((m) => m.san === "d2d3");
+  const single = rules.legalTargets(g, "d2").find((m) => m.uci === "d2d3");
   assert.equal(single.double, false);
   assert.equal(rules.applyMove(g, single).epTarget, null);
 
   // A pawn on its fourth rank cannot double-push, and a blocked double push is
   // not generated at all: a pawn cannot jump.
   const fromFourth = position({ d4: "pawn-white", e1: "king-white", a8: "king-black", h8: "rook-black" }, { turn: "white" });
-  assert.deepEqual(rules.legalTargets(fromFourth, "d4").map((m) => m.san), ["d4d5"]);
+  assert.deepEqual(rules.legalTargets(fromFourth, "d4").map((m) => m.uci), ["d4d5"]);
   const blocked = position({ d2: "pawn-white", d3: "pawn-black", e1: "king-white", a8: "king-black", h8: "rook-black" }, { turn: "white" });
-  assert.deepEqual(rules.legalTargets(blocked, "d2").map((m) => m.san), []);
+  assert.deepEqual(rules.legalTargets(blocked, "d2").map((m) => m.uci), []);
   const farBlocked = position({ d2: "pawn-white", d4: "pawn-black", e1: "king-white", a8: "king-black", h8: "rook-black" }, { turn: "white" });
-  assert.deepEqual(rules.legalTargets(farBlocked, "d2").map((m) => m.san), ["d2d3"], "the far square being blocked kills only the double push");
+  assert.deepEqual(rules.legalTargets(farBlocked, "d2").map((m) => m.uci), ["d2d3"], "the far square being blocked kills only the double push");
   // Black mirrors it, downward: its pawns start on rank 7 and double-push to rank 5.
   const blackDouble = position({ d7: "pawn-black", e1: "king-white", a8: "king-black", h1: "rook-white" }, { turn: "black" });
-  assert.equal(rules.applyMove(blackDouble, rules.legalTargets(blackDouble, "d7").find((m) => m.san === "d7d5")).epTarget, "d6");
-  assert.deepEqual(rules.legalTargets(blackDouble, "d7").map((m) => m.san).sort(), ["d7d5", "d7d6"]);
+  assert.equal(rules.applyMove(blackDouble, rules.legalTargets(blackDouble, "d7").find((m) => m.uci === "d7d5")).epTarget, "d6");
+  assert.deepEqual(rules.legalTargets(blackDouble, "d7").map((m) => m.uci).sort(), ["d7d5", "d7d6"]);
   // A pawn one rank from promotion promotes instead of running off the board:
   // white's seventh rank, then black's second (which for black is the promotion
   // rank going the other way).
   const seventh = position({ e7: "pawn-white", e1: "king-white", a8: "king-black", h8: "rook-black" }, { turn: "white" });
   assert.deepEqual(sanList(seventh, "white").filter((s) => s.startsWith("e7")).sort(),
-    ["e7e8B", "e7e8K", "e7e8Q", "e7e8R"]);
+    ["e7e8b", "e7e8n", "e7e8q", "e7e8r"]);
   // Black's promotion rank is the FIRST rank, and the pawn promotes there when
   // it is empty: white's king sits on h5, out of reach of e1.
   const blackSecond = position({ e2: "pawn-black", a8: "king-black", h5: "king-white" }, { turn: "black" });
   assert.deepEqual(sanList(blackSecond, "black").filter((s) => s.startsWith("e2")).sort(),
-    ["e2e1B", "e2e1K", "e2e1Q", "e2e1R"]);
+    ["e2e1b", "e2e1n", "e2e1q", "e2e1r"]);
 });
 
 // ---------------------------------------------------------------------- promotion
@@ -845,8 +845,8 @@ test("promotion generates all four pieces, and the chosen one is what lands", ()
   const moves = rules.legalTargets(g, "e7");
   assert.equal(moves.length, 8, "four straight and four capturing promotions");
   assert.ok(moves.every((m) => m.promotes), "every one of them is a promotion");
-  assert.deepEqual(moves.map((m) => m.san).sort(), [
-    "e7d8B", "e7d8K", "e7d8Q", "e7d8R", "e7e8B", "e7e8K", "e7e8Q", "e7e8R",
+  assert.deepEqual(moves.map((m) => m.uci).sort(), [
+    "e7d8b", "e7d8n", "e7d8q", "e7d8r", "e7e8b", "e7e8n", "e7e8q", "e7e8r",
   ]);
   assert.deepEqual(
     moves.filter((m) => m.to === "e8").map((m) => m.type).sort(),
@@ -858,11 +858,11 @@ test("promotion generates all four pieces, and the chosen one is what lands", ()
     "a promotion along a diagonal onto an occupied square is a capture",
   );
   // `san` carries the chosen piece's letter, which is what the move list shows.
-  assert.equal(moves.find((m) => m.san === "e7e8Q").type, "queen-white");
-  const knighted = rules.applyMove(g, moves.find((m) => m.san === "e7e8K"));
+  assert.equal(moves.find((m) => m.uci === "e7e8q").type, "queen-white");
+  const knighted = rules.applyMove(g, moves.find((m) => m.uci === "e7e8n"));
   assert.equal(pieceOn(knighted, "e8"), "knight-white", "the chosen piece, not a default queen");
   assert.equal(pieceOn(knighted, "e7"), "blank");
-  const capturedPromotion = rules.applyMove(g, moves.find((m) => m.san === "e7d8K"));
+  const capturedPromotion = rules.applyMove(g, moves.find((m) => m.uci === "e7d8n"));
   assert.equal(pieceOn(capturedPromotion, "d8"), "knight-white");
   assert.equal(pieceOn(capturedPromotion, "e7"), "blank");
   assert.equal(capturedPromotion.turn, "black");
@@ -873,17 +873,17 @@ test("promotion generates all four pieces, and the chosen one is what lands", ()
   const knightedAfterReply = play(knighted, "a8a7");
   assert.equal(knightedAfterReply.turn, "white");
   assert.deepEqual(
-    rules.legalTargets(knightedAfterReply, "e8").map((m) => m.san).sort(),
+    rules.legalTargets(knightedAfterReply, "e8").map((m) => m.uci).sort(),
     ["e8c7", "e8d6", "e8f6", "e8g7"],
     "the knight on the eighth rank has exactly its four in-board hops",
   );
-  const queenedAfterReply = play(rules.applyMove(g, moves.find((m) => m.san === "e7e8Q")), "a8a7");
-  const queenTargets = rules.legalTargets(queenedAfterReply, "e8").map((m) => m.san);
+  const queenedAfterReply = play(rules.applyMove(g, moves.find((m) => m.uci === "e7e8q")), "a8a7");
+  const queenTargets = rules.legalTargets(queenedAfterReply, "e8").map((m) => m.uci);
   assert.equal(queenTargets.length, 17, "the queen on the same square reaches 17 squares");
   assert.ok(queenTargets.includes("e8d8"), "including the capture of the pawn that was blocking her");
   assert.ok(queenTargets.includes("e8a4"));
   // `isLegal` is promotion-aware: from/to alone is not enough to name a move.
-  const queenMove = moves.find((m) => m.san === "e7e8Q");
+  const queenMove = moves.find((m) => m.uci === "e7e8q");
   assert.equal(rules.isLegal(g, queenMove), true);
   assert.equal(rules.isLegal(g, { ...queenMove, type: "king-white" }), false, "the king is not a promotion choice");
   assert.equal(rules.isLegal(g, { ...queenMove, type: "pawn-white" }), false, "a pawn cannot stay a pawn on the eighth rank");
@@ -894,11 +894,11 @@ test("promotion generates all four pieces, and the chosen one is what lands", ()
     { turn: "black" },
   );
   assert.deepEqual(
-    rules.legalTargets(blackPromo, "e2").map((m) => `${m.san}/${m.type}/${m.captures}`).sort(),
-    ["e2d1B/bishop-black/true", "e2d1K/knight-black/true", "e2d1Q/queen-black/true",
-     "e2d1R/rook-black/true", "e2e1B/bishop-black/false", "e2e1K/knight-black/false",
-     "e2e1Q/queen-black/false", "e2e1R/rook-black/false", "e2f1B/bishop-black/true",
-     "e2f1K/knight-black/true", "e2f1Q/queen-black/true", "e2f1R/rook-black/true"],
+    rules.legalTargets(blackPromo, "e2").map((m) => `${m.uci}/${m.type}/${m.captures}`).sort(),
+    ["e2d1b/bishop-black/true", "e2d1n/knight-black/true", "e2d1q/queen-black/true",
+     "e2d1r/rook-black/true", "e2e1b/bishop-black/false", "e2e1n/knight-black/false",
+     "e2e1q/queen-black/false", "e2e1r/rook-black/false", "e2f1b/bishop-black/true",
+     "e2f1n/knight-black/true", "e2f1q/queen-black/true", "e2f1r/rook-black/true"],
   );
   assert.equal(rules.legalTargets(blackPromo, "e2").filter((m) => m.captures).length, 8);
 });
@@ -1009,18 +1009,18 @@ test("applyMove books halfmove, fullmove and turn; only captures and pawn moves 
     { e1: "king-white", e8: "king-black", a1: "rook-white", h8: "rook-black", a2: "pawn-white", d5: "pawn-white", e6: "pawn-black" },
     { turn: "white", halfmove: 5, fullmove: 10 },
   );
-  const quiet = rules.applyMove(base, rules.legalTargets(base, "e1").find((m) => m.san === "e1f1"));
+  const quiet = rules.applyMove(base, rules.legalTargets(base, "e1").find((m) => m.uci === "e1f1"));
   assert.equal(quiet.halfmove, 6, "a quiet move advances it");
   assert.equal(quiet.fullmove, 10, "white's move does not bump fullmove");
   assert.equal(quiet.turn, "black");
 
-  const pawnSingle = rules.applyMove(base, rules.legalTargets(base, "a2").find((m) => m.san === "a2a3"));
+  const pawnSingle = rules.applyMove(base, rules.legalTargets(base, "a2").find((m) => m.uci === "a2a3"));
   assert.equal(pawnSingle.halfmove, 0, "a pawn advance resets it");
-  const pawnDouble = rules.applyMove(base, rules.legalTargets(base, "a2").find((m) => m.san === "a2a4"));
+  const pawnDouble = rules.applyMove(base, rules.legalTargets(base, "a2").find((m) => m.uci === "a2a4"));
   assert.equal(pawnDouble.halfmove, 0);
   assert.equal(pawnDouble.epTarget, "a3");
 
-  const captureMove = rules.legalTargets(base, "d5").find((m) => m.san === "d5e6");
+  const captureMove = rules.legalTargets(base, "d5").find((m) => m.uci === "d5e6");
   assert.equal(captureMove.captures, true, "the record says a capture");
   assert.equal(captureMove.from2, "", "only an ep capture names a second square");
   const capture = rules.applyMove(base, captureMove);
@@ -1031,7 +1031,7 @@ test("applyMove books halfmove, fullmove and turn; only captures and pawn moves 
   assert.equal(pieceOn(capture, "d5"), "blank");
 
   const blackSide = { ...base, turn: "black" };
-  const blackMove = rules.applyMove(blackSide, rules.legalTargets(blackSide, "e8").find((m) => m.san === "e8e7"));
+  const blackMove = rules.applyMove(blackSide, rules.legalTargets(blackSide, "e8").find((m) => m.uci === "e8e7"));
   assert.equal(blackMove.fullmove, 11, "black's move bumps fullmove");
   assert.equal(blackMove.turn, "white");
 
@@ -1265,8 +1265,8 @@ test("boardToArray and arrayToBoardMap round-trip the projection's shapes", () =
 
 test("legalTargets drives the client's dots from the side to move only", () => {
   const start = rules.initialGameState();
-  assert.deepEqual(rules.legalTargets(start, "e2").map((m) => m.san).sort(), ["e2e3", "e2e4"]);
-  assert.deepEqual(rules.legalTargets(start, "b1").map((m) => m.san).sort(), ["b1a3", "b1c3"]);
+  assert.deepEqual(rules.legalTargets(start, "e2").map((m) => m.uci).sort(), ["e2e3", "e2e4"]);
+  assert.deepEqual(rules.legalTargets(start, "b1").map((m) => m.uci).sort(), ["b1a3", "b1c3"]);
   // An empty square, an enemy piece and a blocked own piece produce nothing, and
   // it is never the other side's move list.
   assert.deepEqual(rules.legalTargets(start, "e5"), []);
@@ -1275,7 +1275,7 @@ test("legalTargets drives the client's dots from the side to move only", () => {
   // The dots are the same objects legalMoves returns, so what the client renders
   // and what the server accepts cannot drift apart.
   const dots = rules.legalTargets(start, "g1");
-  assert.deepEqual(dots.map((m) => m.san).sort(), ["g1f3", "g1h3"]);
+  assert.deepEqual(dots.map((m) => m.uci).sort(), ["g1f3", "g1h3"]);
   for (const dot of dots) {
     assert.equal(rules.isLegal(start, dot), true);
   }
@@ -1290,7 +1290,7 @@ test("legalTargets drives the client's dots from the side to move only", () => {
   assert.deepEqual(rules.legalTargets(pinned, "g1"), []);
   // `isLegal` agrees with the list, including for a promotion it cannot name
   // from from/to alone.
-  assert.equal(rules.isLegal(start, rec("e2", "e4", "pawn-white", { double: true, san: "e2e4" })), true);
+  assert.equal(rules.isLegal(start, rec("e2", "e4", "pawn-white", { double: true, uci: "e2e4" })), true);
   assert.equal(rules.isLegal(start, rec("e2", "e5", "pawn-white")), false);
   assert.equal(rules.isLegal(start, rec("b1", "c3", "knight-white")), true);
   // `isLegal` consults `type` only for a promotion, which is where from/to
@@ -1298,7 +1298,7 @@ test("legalTargets drives the client's dots from the side to move only", () => {
   // because the move its from/to name is legal whoever the label names.
   assert.equal(rules.isLegal(start, rec("b1", "c3", "bishop-white")), true);
   const promoteOnly = position({ e7: "pawn-white", e1: "king-white", a8: "king-black", h8: "rook-black" }, { turn: "white" });
-  assert.equal(rules.isLegal(promoteOnly, rec("e7", "e8", "queen-white", { promotes: true, san: "e7e8" })), true);
-  assert.equal(rules.isLegal(promoteOnly, rec("e7", "e8", "king-white", { promotes: true, san: "e7e8" })), false,
+  assert.equal(rules.isLegal(promoteOnly, rec("e7", "e8", "queen-white", { promotes: true, uci: "e7e8" })), true);
+  assert.equal(rules.isLegal(promoteOnly, rec("e7", "e8", "king-white", { promotes: true, uci: "e7e8" })), false,
     "a promotion must name a piece the generator offered");
 });

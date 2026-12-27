@@ -28,6 +28,12 @@ import {
   type Seat,
   type SeatOrNone,
 } from "../games/index.js";
+import {
+  moveNotation,
+  notationForMove,
+  parseMoveText,
+  type NotationMove,
+} from "./notation.js";
 
 /**
  * The chess module: `rules.ts` (which knows colours, squares and legality)
@@ -93,6 +99,7 @@ const BANK_MS_MAX = 2 ** 53 - 1;
 const HIDDEN_LOG_FIELDS = [
   "piece",
   "san",
+  "fide",
   "captures",
   "ep",
   "castle",
@@ -161,7 +168,14 @@ export interface ChessState {
   /** Set once the game is over; `null` while play continues. */
   result: { reason: string; winnerSeat: SeatOrNone; detail?: Record<string, unknown> } | null;
   /** The last committed move, so a projection can highlight it. */
-  lastMove: { from: string; to: string; san: string; ply: number } | null;
+  lastMove: ({
+    from: string;
+    to: string;
+    san: string | null;
+    fide: string | null;
+    uci: string;
+    ply: number;
+  }) | null;
 }
 
 const SEATS: Seat[] = [0, 1];
@@ -382,17 +396,148 @@ function asState(v: GameStateLike): ChessState {
   return s;
 }
 
+type MoveCommand = Extract<MoveCmd, { type: "move" }>;
+
+function textValue(value: unknown): string {
+  return typeof value === "string" && value !== "" && value !== "null" ? value : "";
+}
+
+function isCoordinateText(value: string): boolean {
+  return /^[a-h][1-8][a-h][1-8][A-Za-z]?$/.test(value);
+}
+
+function storedNotation(p: { san?: unknown; fide?: unknown; uci?: unknown }): NotationMove | null {
+  const san = textValue(p.san);
+  const fide = textValue(p.fide);
+  const uci = textValue(p.uci);
+  if (san === "" || fide === "" || uci === "" || isCoordinateText(san)) {
+    return null;
+  }
+  return { san, fide, uci };
+}
+
+function coordinateUci(p: Record<string, unknown>): string {
+  const piece = String(p.piece ?? "").split("-")[0];
+  const suffix = piece === "knight" ? "n" : piece === "queen" ? "q" : piece === "rook" ? "r" : piece === "bishop" ? "b" : "";
+  return `${String(p.from ?? "")}${String(p.to ?? "")}${p.promotes === true ? suffix : ""}`;
+}
+
+function moveFromPayload(p: Record<string, unknown>): MoveRec {
+  return {
+    from: String(p.from),
+    to: String(p.to),
+    type: String(p.piece),
+    from2: String(p.from2 ?? ""),
+    to2: String(p.to2 ?? ""),
+    uci: typeof p.uci === "string" ? p.uci : coordinateUci(p),
+    castle: Boolean(p.castle),
+    ep: Boolean(p.ep),
+    promotes: Boolean(p.promotes),
+    captures: Boolean(p.captures),
+    double: Boolean(p.double),
+  };
+}
+
+function notationFromPayload(
+  before: GameState,
+  p: Record<string, unknown>,
+  move: MoveRec,
+): NotationMove {
+  return storedNotation(p) ?? notationForMove(before, move);
+}
+
+function legacyUci(last: NonNullable<ChessState["lastMove"]>): string {
+  if (typeof last.uci === "string" && last.uci !== "") {
+    return last.uci;
+  }
+  const coordinate = /^[a-h][1-8][a-h][1-8]([QRBNKqrbnk])?$/.exec(last.san ?? "");
+  const letter = coordinate?.[1]?.toLowerCase();
+  const suffix = letter === "k" ? "n" : letter === "q" || letter === "r" || letter === "b" || letter === "n" ? letter : "";
+  return `${last.from}${last.to}${suffix}`;
+}
+
+/** Upgrade the old v1 lastMove shape when the position before that ply is available. */
+function completeLastMove(s: ChessState): ChessState["lastMove"] {
+  const last = s.lastMove;
+  if (last === null) {
+    return null;
+  }
+  const stored = storedNotation(last);
+  if (stored !== null) {
+    return { ...last, ...stored };
+  }
+  const fallback = {
+    ...last,
+    san: typeof last.san === "string" ? last.san : null,
+    fide: typeof last.fide === "string" ? last.fide : null,
+    uci: legacyUci(last),
+  };
+  const previous = s.past[s.past.length - 1];
+  if (!previous) {
+    return fallback;
+  }
+  const before = reparse(previous.fen);
+  if (!before) {
+    return fallback;
+  }
+  const candidates = legalMoves(before, before.turn).filter((move) => move.from === last.from && move.to === last.to);
+  if (candidates.length === 0) {
+    return fallback;
+  }
+  let move = candidates[0];
+  if (candidates.length > 1) {
+    if (typeof last.san !== "string") {
+      return fallback;
+    }
+    const parsed = parseMoveText(before, last.san, "auto");
+    if (!("move" in parsed) || !candidates.some((candidate) =>
+      candidate.from === parsed.move.from && candidate.to === parsed.move.to && candidate.type === parsed.move.type
+    )) {
+      return fallback;
+    }
+    move = parsed.move;
+  }
+  const notation = notationForMove(before, move);
+  return { ...last, san: notation.san, fide: notation.fide, uci: notation.uci };
+}
+
+function legacySanToSan(legacy: string, p: Record<string, unknown>): string {
+  let base = legacy;
+  if (p.castle === true) {
+    base = String(p.to) === "g1" || String(p.to) === "g8" ? "O-O" : "O-O-O";
+  }
+  if (base === "undefined" || base === "") {
+    base = `${String(p.from ?? "")}${String(p.to ?? "")}`;
+  }
+  if (p.mate === true) {
+    return `${base}#`;
+  }
+  return p.check === true ? `${base}+` : base;
+}
+
 // -------------------------------------------------------------------- apply
 
-/**
- * Find the legal move a command names. `promoteTo` is required exactly when the
- * move is a one-to-many promotion, and it names the piece rather than trusting
- * the client's choice of wire name: a promotion is one ply and one version
- * because the choice arrives with the command, not in a second round-trip.
- */
-function resolveMove(s: ChessState, cmd: { from: unknown; to: unknown; promoteTo?: unknown }):
-  | { move: MoveRec }
+/** Resolve square commands and textual SAN/FIDE/UCI commands against one legal list. */
+function resolveMove(s: ChessState, cmd: MoveCommand):
+  | { move: MoveRec; notation: NotationMove }
   | ModuleError {
+  const textFields = [cmd.san, cmd.fide, cmd.uci].filter((value) => value !== undefined);
+  const hasSquares = cmd.from !== undefined || cmd.to !== undefined;
+  if (textFields.length > 1 || (textFields.length === 1 && (hasSquares || cmd.promoteTo !== undefined))) {
+    return moduleError("bad_command", "a move needs exactly one of from/to, san, fide, or uci");
+  }
+  if (textFields.length === 1) {
+    const format = cmd.san !== undefined ? "san" : cmd.fide !== undefined ? "fide" : "uci";
+    const parsed = parseMoveText(s.st, textFields[0], format);
+    if ("error" in parsed) {
+      return moduleError(parsed.code, parsed.error);
+    }
+    return parsed;
+  }
+  const hasSquarePair = cmd.from !== undefined && cmd.to !== undefined;
+  if (!hasSquarePair) {
+    return moduleError("bad_command", "a move needs exactly one of from/to, san, fide, or uci");
+  }
   const from = cmd.from;
   const to = cmd.to;
   if (typeof from !== "string" || typeof to !== "string") {
@@ -410,10 +555,8 @@ function resolveMove(s: ChessState, cmd: { from: unknown; to: unknown; promoteTo
     if (cmd.promoteTo !== undefined && cmd.promoteTo !== null && cmd.promoteTo !== "") {
       return moduleError("bad_promotion", `${from}${to} is not a promotion, so promoteTo is wrong`);
     }
-    return { move: matches[0] };
+    return { move: matches[0], notation: moveNotation(s.st, legal, matches[0]) };
   }
-  // More than one move with the same from/to: by the rules that is only ever a
-  // promotion (4 pieces), so the command has to say which one.
   const want = typeof cmd.promoteTo === "string" ? cmd.promoteTo.toLowerCase() : "";
   if (!["q", "r", "b", "n"].includes(want)) {
     return moduleError("bad_promotion", "a promotion needs promoteTo of q, r, b or n");
@@ -423,22 +566,14 @@ function resolveMove(s: ChessState, cmd: { from: unknown; to: unknown; promoteTo
   if (!chosen) {
     return moduleError("bad_promotion", `${from}${to} cannot promote to ${piece}`);
   }
-  return { move: chosen };
+  return { move: chosen, notation: moveNotation(s.st, legal, chosen) };
 }
 
-/**
- * The event body every viewer needs to render one ply without folding.
- *
- * `at` is the instant the payload's `clocks` were true, so a fold can set the
- * accrual base exactly as `apply` did: clocks alone say how much time is left but
- * not from when, and a fold that left `clockAtMs` at the snapshot's time would
- * charge the next `tick` the whole gap between the checkpoint and the last move a
- * second time. `mate`/`stalemate` come from the verdict this move produced, so a
- * move list can show the badge without a second pass over the position.
- */
+/** Build the complete event payload for a committed ply. */
 function movePayload(
   s: ChessState,
   m: MoveRec,
+  notation: NotationMove,
   after: GameState,
   seat: Seat,
   at: number,
@@ -447,7 +582,9 @@ function movePayload(
   return {
     ply: s.ply + 1,
     seat,
-    san: m.san,
+    san: notation.san,
+    fide: notation.fide,
+    uci: notation.uci,
     from: m.from,
     to: m.to,
     from2: m.from2,
@@ -471,7 +608,6 @@ function movePayload(
   };
 }
 
-/** Drop every open proposal: a resolved one, or one the next move supersedes. */
 function clearProposals(s: ChessState, reason: string, events: ModuleEvent[]): void {
   for (const p of s.proposals) {
     events.push({
@@ -813,11 +949,12 @@ function apply(
       // outcome from the event alone. `classifyEnd` is the expensive part of a
       // move (it enumerates the replies) and it runs exactly once per move.
       const end = classifyEnd(after);
-      const payload = movePayload(s, m, after, seat, at, end);
+      const notation = resolved.notation;
+      const payload = movePayload(s, m, notation, after, seat, at, end);
       const ply = s.ply + 1;
       s.st = after;
       s.ply = ply;
-      s.lastMove = { from: m.from, to: m.to, san: m.san, ply };
+      s.lastMove = { from: m.from, to: m.to, san: notation.san, fide: notation.fide, uci: notation.uci, ply };
       bumpPosition(s, before);
       // Accrual rides on the move's own clocks, so the fold never needs a
       // separate clock event to reproduce a state after a move.
@@ -1028,23 +1165,19 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
       // The payload carries everything needed to re-derive the position, so a
       // fold never re-runs legality: it replays the move the server already
       // judged. `piece` is the wire name that lands on `to`.
-      const m: MoveRec = {
-        from: String(p.from),
-        to: String(p.to),
-        type: String(p.piece),
-        from2: String(p.from2 ?? ""),
-        to2: String(p.to2 ?? ""),
-        san: String(p.san),
-        castle: Boolean(p.castle),
-        ep: Boolean(p.ep),
-        promotes: Boolean(p.promotes),
-        captures: Boolean(p.captures),
-        double: Boolean(p.double),
-      };
+      const m = moveFromPayload(p);
       const before = s.st;
+      const notation = notationFromPayload(before, p, m);
       s.st = applyMove(before, m);
       s.ply = Number(p.ply) || s.ply + 1;
-      s.lastMove = { from: m.from, to: m.to, san: m.san, ply: s.ply };
+      s.lastMove = {
+        from: m.from,
+        to: m.to,
+        san: notation.san,
+        fide: notation.fide,
+        uci: notation.uci,
+        ply: s.ply,
+      };
       s.proposals = [];
       // A committed clock accrual is absolute (ms left, plus the ms it was true
       // at), so replaying it cannot drift with wall-clock gaps between events -
@@ -1324,6 +1457,7 @@ function view(
 ): Projection {
   const s = asState(state);
   const mover = s.st.turn;
+  const previousMover = mover === "white" ? "black" : "white";
   const hidden = hidesInformation(s.variant);
   const eyes = eyesOf(s, role, seat);
   const lit = hidden ? litSquares(s.st.board, eyes) : null;
@@ -1334,21 +1468,26 @@ function view(
   // spectator sees exactly what the player to move sees, never the union of both.
   const maySeeTargets =
     !s.result && (role === "watcher" ? true : seat !== null && sideOf(seat, s) === mover);
-  const targets = maySeeTargets
-    ? legalMoves(s.st, mover).map((m) => ({
-        from: m.from,
-        to: m.to,
-        san: m.san,
-        // A capture claims an occupant, and an unlit square is one the viewer has no
-        // evidence about: the answer there is "the server is not telling you", not
-        // `false`. `promotes` and `castle` stay - they name the mover's own pieces,
-        // which the mover always knows where they stand.
-        captures: lit && !lit[SQUARES.indexOf(m.to as Square)] ? null : m.captures,
-        ep: m.ep,
-        castle: m.castle,
-        promotes: m.promotes,
-      }))
-    : [];
+  const legal = maySeeTargets ? legalMoves(s.st, mover) : [];
+  const targets = legal.map((m) => {
+    const notation = moveNotation(s.st, legal, m);
+    const revealText = !hidden || eyes === mover;
+    return {
+      from: m.from,
+      to: m.to,
+      san: revealText ? notation.san : null,
+      fide: revealText ? notation.fide : null,
+      uci: notation.uci,
+      // A capture claims an occupant, and an unlit square is one the viewer has no
+      // evidence about: the answer there is "the server is not telling you", not
+      // `false`. `promotes` and `castle` stay - they name the mover's own pieces,
+      // which the mover always knows where they stand.
+      captures: lit && !lit[SQUARES.indexOf(m.to as Square)] ? null : m.captures,
+      ep: m.ep,
+      castle: m.castle,
+      promotes: m.promotes,
+    };
+  });
 
   return {
     game: "chess",
@@ -1408,7 +1547,15 @@ function view(
       mine: seat !== null && p.bySeat === seat,
     })),
     result: s.result,
-    lastMove: s.lastMove,
+    lastMove: (() => {
+      const last = completeLastMove(s);
+      return last === null
+        ? null
+        : {
+            ...last,
+            ...(hidden && eyes !== previousMover ? { san: null, fide: null } : {}),
+          };
+    })(),
   };
 }
 
@@ -1427,8 +1574,8 @@ function hidesInformation(variant: string): boolean {
  * `halfmove`, `fullmove`, `clocks`) plus the ply counter: enough to follow a game,
  * never enough to reconstruct a board. Everything here either names a piece, states
  * whether something was taken, or lets a spectator compute repetition and check from
- * the truth - including `san`, because this server's own `san` spelling is
- * `from`+`to`+a promotion letter, and the letter is the promoted piece.
+ * the truth. SAN and FIDE name the moving piece; UCI retains only coordinates and the
+ * promotion piece, so it remains public.
  */
 function hiddenLogFields(variant: string): string[] {
   return hidesInformation(variant) ? [...HIDDEN_LOG_FIELDS] : [];
@@ -1491,41 +1638,52 @@ function resultOf(p: Record<string, unknown> | null): string {
  *
  * Castling is named from `castle` and the KING's own landing square rather than from
  * the `san` string because the flags are in the row and the file should read like
- * chess: `O-O` is what a stranger's PGN reader expects and `e1g1` is what this
- * server's own generator writes. The king's destination is the square the two
+ * chess: `O-O` is what a stranger's PGN reader expects and `e1g1` is the UCI form.
+ * The king's destination is the square the two
  * notations actually distinguish - `g1`/`g8` is the kingside, `c1`/`c8` the queenside
  * - while `to2` names the ROOK's hop (`f1` on a kingside castle, `d1` on a queenside
  * one), so keying the name off `to2` spells BOTH castles `O-O-O`: that is what the
  * first cut did, and `verify.sh` §13 now measures a castle in each direction so the
  * two spellings cannot be swapped again by an edit that reads plausible.
  *
- * The `+`/`#` comes from the row's `check`/`mate` flags - the same two numbers the
- * board's badge is drawn from, so the text and the badge cannot disagree.
+ * New rows already carry the same check/mate suffix in `san`. If replay cannot
+ * reconstruct a legacy row, its stored coordinate text is retained and decorated
+ * only with the row's `check`/`mate` flags; no SAN is invented without context.
  */
-function moveText(p: Record<string, unknown>): string {
-  const base =
-    p.castle === true
-      ? String(p.to) === "g1" || String(p.to) === "g8"
-        ? "O-O"
-        : "O-O-O"
-      : String(p.san);
-  if (p.mate === true) {
-    return `${base}#`;
+function moveText(p: Record<string, unknown>, notation?: NotationMove): string {
+  if (notation) {
+    return notation.san;
   }
-  return p.check === true ? `${base}+` : base;
+  const san = textValue(p.san);
+  const fide = textValue(p.fide);
+  const uci = textValue(p.uci);
+  if (san !== "" && !isCoordinateText(san)) {
+    return san;
+  }
+  if (fide !== "") {
+    return fide;
+  }
+  if (san !== "") {
+    return legacySanToSan(san, p);
+  }
+  if (uci !== "") {
+    return uci;
+  }
+  return legacySanToSan("", p);
 }
 
 /**
  * Render one game's rows as a file a stranger can open.
  *
  * A rendering of the log and nothing else: every byte comes from a row or from the
- * table facts handed in, the move text is this server's own spelling (coordinates, with
- * castling named `O-O`/`O-O-O` from the king's own landing square), and the file says so
- * in its own body rather than letting a reader assume a full SAN.
+ * table facts handed in, and the move text is canonical SAN. Old coordinate rows are
+ * reconstructed from the replay position when possible; without that context,
+ * legacy stored text is retained with its check/mate decoration.
  * An undone ply is simply not in the move text - the rows a takeback erased are not
  * in the stream, and the log grows, it never shrinks - so the text is the move list
  * that remains, with the undo rendered as a comment naming how many plies went back.
  */
+
 /**
  * One identifier-section value, escaped the way PGN's standard says: a quote
  * and a brace are written with a backslash, because the value sits inside
@@ -1578,7 +1736,7 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
   // move WHITE is about to play, so after white's move the counter stands still
   // and black's own row therefore carries the NEXT number (black's reply to move
   // 2 is written after a position whose `fullmove` is already 3). Naming a line
-  // from the raw field decorated every ply with its own number - `1.f2f3 2.e7e5` -
+  // from the raw field decorated every ply with its own number - `1.f3 2.e5` -
   // which is not PGN and not what the numbered ply counter means.
   //
   // Whose ply a row is comes from `ply` and the start position's own side to move:
@@ -1589,7 +1747,7 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
   // point in the surviving list where it happened. The JSON export of the same rows keeps every
   // row, which is the split the spec asks for - the log is the history, this file is the outcome.
   // Dropping the plies here rather than letting them stay is what keeps the file playable: PGN
-  // readers replay the move text, and a replay of `1.e2e4 e7e5 2.g2g4 {takeback...}` lands on a
+  // readers replay the move text, and a replay of `1.e4 e5 2.g4 {takeback...}` lands on a
   // board the server no longer has.
   // Which side a given ply belongs to comes from the start position, not from a rule: a game from a
   // position whose side-to-move is black alternates the other way, and `ply` counts from that
@@ -1598,6 +1756,7 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
 
   const played: { ply: number; moveNo: number; text: string }[] = [];
   const marks: { after: number; text: string }[] = [];
+  let replay = reparse(ctx.start ?? STANDARD_START_FEN);
   for (const e of rows) {
     if (e.type === "game.undone") {
       const p = e.payload as Record<string, unknown>;
@@ -1607,6 +1766,18 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
       const standing = Math.max(0, Number(p.ply) || 0);
       while (played.length > 0 && played[played.length - 1].ply > standing) played.pop();
       marks.push({ after: standing, text: `{takeback: ${Number(p.taken) || 0} plies taken back}` });
+      const restored = p.restored as Record<string, unknown> | null;
+      replay = null;
+      if (restored && typeof restored === "object") {
+        replay = stateFromParts({
+          board: restored.board as Record<string, string>,
+          turn: restored.turn === "black" ? "black" : "white",
+          castling: typeof restored.castling === "string" ? restored.castling : "",
+          epTarget: restored.epTarget === null || restored.epTarget === undefined ? null : String(restored.epTarget) as Square,
+          halfmove: Number(restored.halfmove) || 0,
+          fullmove: Math.max(1, Number(restored.fullmove) || 1),
+        });
+      }
       continue;
     }
     if (e.type !== "game.move") {
@@ -1619,7 +1790,15 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
     // A game numbered from its own position: white's ply N of move M leaves
     // `fullmove` at M, black's leaves it at M+1, so black's line is one lower.
     const moveNo = Math.max(1, byWhite ? fullmove : fullmove - 1);
-    played.push({ ply, moveNo, text: moveText(p) });
+    let notation = storedNotation(p) ?? undefined;
+    if (replay) {
+      const move = moveFromPayload(p);
+      if (notation === undefined || isCoordinateText(textValue(p.san))) {
+        notation = notationForMove(replay, move);
+      }
+      replay = applyMove(replay, move);
+    }
+    played.push({ ply, moveNo, text: moveText(p, notation) });
   }
   const moves: string[] = [];
   let line: string[] = [];
@@ -1657,7 +1836,7 @@ function exportFile(ctx: ExportContext): { text: string; mediaType: string } | M
   const body = [
     ...headers,
     "",
-    "{move text is this server's own spelling: coordinates plus the promotion letter, castling named O-O or O-O-O; the JSON export carries the authoritative fields}",
+    "{move text is Standard Algebraic Notation (SAN); the JSON export carries the authoritative fields}",
     ...(moves.length > 0 ? [moves.join(" "), resultOf(endPayload)] : [resultOf(endPayload)]),
     "",
   ];

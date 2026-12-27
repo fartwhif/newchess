@@ -2,15 +2,14 @@
 //
 // The board's click path stays the only judge of legality - this module reads
 // the server's OWN list (`targetsOf(projection)`) and matches typed text
-// against it. The target `san` is coordinate form (`e2e4`, `e7e8q` - the
-// promotion letter rides the last square, `src/chess/rules.ts`), so the match
-// is case-insensitive against that string and nothing here works out a second
+// against it. Each target carries SAN, FIDE algebraic and UCI forms from the
+// server, so the match is case-insensitive and nothing here works out a second
 // chess brain. A suggestion's gloss comes from the target's own flags.
 //
 // The bar registers as an overlay on the focus cursor, so Escape/B close it,
 // and a send routes through `BoardController.playTyped` - the same resolver
-// `click()` uses - which means a promotion answered by the letter opens the
-// picker exactly as a click does, and a watcher's refusal is the same sentence.
+// `click()` uses - which means a promotion without a piece opens the picker
+// exactly as a click does, and a watcher's refusal is the same sentence.
 
 import { FocusCursor } from "./a11y.js";
 import { byId, clear, make, show } from "./display.js";
@@ -53,12 +52,12 @@ function matches(text: string, targets: LegalTarget[]): Suggestion[] {
   const prefix: Suggestion[] = [];
   const rest: Suggestion[] = [];
   for (const t of targets) {
-    const san = t.san.toLowerCase();
-    if (san === needle) {
+    const forms = [t.san, t.fide, t.uci].filter((form): form is string => typeof form === "string").map((form) => form.toLowerCase());
+    if (forms.includes(needle)) {
       exact.push({ target: t, gloss: glossOf(t) });
-    } else if (san.startsWith(needle)) {
+    } else if (forms.some((form) => form.startsWith(needle))) {
       prefix.push({ target: t, gloss: glossOf(t) });
-    } else if (needle.length >= 2 && san.includes(needle)) {
+    } else if (needle.length >= 2 && forms.some((form) => form.includes(needle))) {
       rest.push({ target: t, gloss: glossOf(t) });
     }
   }
@@ -165,10 +164,11 @@ export class MoveBar {
     }
     this.matches = matches(typed, targetsOf(p));
     for (const m of this.matches) {
-      const btn = make("button", "moveHint", m.target.san + (m.gloss !== "" ? ` - ${m.gloss}` : ""));
+      const label = m.target.san ?? m.target.uci;
+      const btn = make("button", "moveHint", label + (m.gloss !== "" ? ` - ${m.gloss}` : ""));
       btn.type = "button";
       btn.addEventListener("click", () => {
-        this.input.value = m.target.san;
+        this.input.value = label;
         void this.send();
       });
       this.hints.appendChild(btn);
@@ -192,13 +192,13 @@ export class MoveBar {
     }
     // The bar's own match first (so `e4` with suggestions up sends the
     // suggestion the player can see), then the controller's resolver.
-    const direct = this.matches.find((m) => m.target.san.toLowerCase() === typed.toLowerCase());
-    const san = direct !== undefined ? direct.target.san : typed;
-    const ok = await this.board.playTyped(san);
+    const direct = this.matches.find((m) => [m.target.san, m.target.fide, m.target.uci].some((form) => form?.toLowerCase() === typed.toLowerCase()));
+    const text = direct !== undefined ? (direct.target.san ?? direct.target.uci) : typed;
+    const ok = await this.board.playTyped(text);
     if (!ok) {
       // The board reported no match: the sentence a refused click earns, and
       // the bar closes so the player is not typing into a refusal.
-      this.note(`that move is not in the legal list - try ${san.toLowerCase()}`, "error");
+      this.note(`that move is not in the legal list - try ${text.toLowerCase()}`, "error");
       this.close();
     }
   }

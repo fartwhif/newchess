@@ -194,14 +194,12 @@ export class BoardController {
     await this.send(from, name, null);
   }
 
-  /**
-   * The typed-move path: resolve `san` against the server's own target list
-   * exactly the way `click()` resolves a second click - same list, same
-   * promotion rule (a from+to with several targets IS a promotion, and the
-   * letter the typed form carries names the piece), same watcher refusal. No
-   * second chess brain: the list is the server's.
-   */
-  async playTyped(san: string): Promise<boolean> {
+   /**
+    * Resolve typed SAN/FIDE/UCI text against the server's own target list. A
+    * base-form promotion without a piece opens the picker only when its origin is
+    * unambiguous; explicit forms and ambiguous origins go to the server.
+    */
+  async playTyped(text: string): Promise<boolean> {
     const p = this.client.projection();
     if (!p) {
       return false;
@@ -210,47 +208,71 @@ export class BoardController {
       this.client.note("this is a replay - press Live to play on the real board", "info");
       return false;
     }
-    const needle = san.trim().toLowerCase();
+    const needle = text.trim().toLowerCase();
     if (needle === "") {
       return false;
     }
-    const targets = targetsOf(p).filter((t) => t.san.toLowerCase() === needle);
-    if (targets.length === 0) {
+    const allTargets = targetsOf(p);
+    const targets = allTargets.filter((t) =>
+      [t.san, t.fide, t.uci].some((form) => form?.toLowerCase() === needle),
+    );
+    if (p.myRole !== "player" || p.mySeat === null) {
+      if (targets.length > 0) {
+        this.render(p);
+      }
+      this.client.note("you are watching: only the two seated players can move pieces", "info");
       return false;
+    }
+    if (targets.length === 0) {
+      const normalize = (value: string | null | undefined): string =>
+        value?.trim().toLowerCase().replace(/\s+/g, "").replace(/[+#]+$/, "").replace(/=/g, "").replace(/x/g, "") ?? "";
+      const promotionTargets = allTargets.filter((t) => {
+        if (!t.promotes) {
+          return false;
+        }
+        const bases = [
+          t.to,
+          `${t.from}${t.to}`,
+          `${t.from[0]}${t.to}`,
+          `${t.from[0]}x${t.to}`,
+          t.san?.replace(/=[QRBN](?:[+#])?$/i, ""),
+          t.fide?.replace(/[QRBN](?: e\.p\.)?(?:[+#])?$/i, ""),
+          t.uci.slice(0, 4),
+        ];
+        return bases.some((base) => normalize(base) === normalize(needle));
+      });
+      const origins = new Set(promotionTargets.map((target) => `${target.from}${target.to}`));
+      if (promotionTargets.length > 0 && origins.size === 1) {
+        const from = promotionTargets[0].from;
+        const to = promotionTargets[0].to;
+        this.render(p);
+        this.picker.open(p.turn ?? p.myColor ?? "white", (to2) => {
+          if (to2 === null) {
+            this.client.note("promotion cancelled", "info");
+          } else {
+            void this.send(from, to, to2);
+          }
+        });
+        return true;
+      }
+      const out = await this.client.command("move", { san: text });
+      if (!out.ok) {
+        this.client.note(out.message, "error");
+      }
+      return true;
+    }
+    if (targets.length > 1) {
+      const out = await this.client.command("move", { san: text });
+      if (!out.ok) {
+        this.client.note(out.message, "error");
+      }
+      return true;
     }
     const target = targets[0];
     const from = target.from;
     const to = target.to;
-    if (p.myRole !== "player" || p.mySeat === null) {
-      this.render(p);
-      this.client.note("you are watching: only the two seated players can move pieces", "info");
-      return false;
-    }
-    // A promotion: the typed letter names the piece when it is there; when it
-    // is not, the picker answers before the command goes, exactly as a click
-    // onto a promotion square does.
-    if (target.promotes) {
-      const letter = needle.length > 4 ? needle.charAt(4) : "";
-      const promoteTo = (["q", "r", "b", "n"] as const).includes(letter as "q" | "r" | "b" | "n")
-        ? letter
-        : null;
-      if (promoteTo !== null) {
-        this.render(p);
-        await this.send(from, to, promoteTo);
-        return true;
-      }
-      this.render(p);
-      this.picker.open(p.turn ?? p.myColor ?? "white", (to2) => {
-        if (to2 === null) {
-          this.client.note("promotion cancelled", "info");
-        } else {
-          void this.send(from, to, to2);
-        }
-      });
-      return true;
-    }
     this.render(p);
-    await this.send(from, to, null);
+    await this.send(from, to, target.promotes ? target.uci.slice(4).toLowerCase() as "q" | "r" | "b" | "n" : null);
     return true;
   }
 

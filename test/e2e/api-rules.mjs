@@ -46,14 +46,14 @@ const cmd = (table, token, body) => post(`/api/cmd/${table.tableId}`, body, toke
 {
   const t = await mkTable({ start: "k7/4P3/8/8/8/8/8/4K3 w - -" });
   await join(t);
-  const mv = await cmd(t, t.token, { type: "move", from: "e7", to: "e8", promoteTo: "q", cmdId: nextCmdId() });
-  check(mv.status === 200 && mv.json?.ok === true, `promotion e7e8=q accepted (${mv.status} ${mv.json?.code || ""})`);
+  const mv = await cmd(t, t.token, { type: "move", uci: "e7e8q", cmdId: nextCmdId() });
+  check(mv.status === 200 && mv.json?.ok === true, `promotion e7e8q accepted (${mv.status} ${mv.json?.code || ""})`);
   check(mv.json?.projection?.board?.e8 === "queen-white", `e8 holds queen-white (${mv.json?.projection?.board?.e8})`);
   // promote to a knight, explicitly
   const t2 = await mkTable({ start: "k7/4P3/8/8/8/8/8/4K3 w - -" });
   await join(t2);
-  const mv2 = await cmd(t2, t2.token, { type: "move", from: "e7", to: "e8", promoteTo: "n", cmdId: nextCmdId() });
-  check(mv2.json?.projection?.board?.e8 === "knight-white", `promoteTo n honoured (${mv2.json?.projection?.board?.e8})`);
+  const mv2 = await cmd(t2, t2.token, { type: "move", san: "e8=N", cmdId: nextCmdId() });
+  check(mv2.json?.projection?.board?.e8 === "knight-white", `SAN knight promotion honoured (${mv2.json?.projection?.board?.e8})`);
   // a promotion WITHOUT promoteTo must be refused (the letter is required)
   const t3 = await mkTable({ start: "k7/4P3/8/8/8/8/8/4K3 w - -" });
   await join(t3);

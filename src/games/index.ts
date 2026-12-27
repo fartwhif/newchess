@@ -65,7 +65,15 @@ export function isModuleError(v: unknown): v is ModuleError {
 /** The commands a module handles. Table-level verbs (rotateCode, presence) are
  *  the actor's business and never reach here. */
 export type MoveCmd =
-  | { type: "move"; from: string; to: string; promoteTo?: string }
+  | {
+      type: "move";
+      from?: string;
+      to?: string;
+      promoteTo?: string;
+      san?: string;
+      fide?: string;
+      uci?: string;
+    }
   | { type: "resign" }
   | { type: "propose"; kind: string; arg?: unknown }
   | { type: "respond"; proposalId: string; accept: boolean }

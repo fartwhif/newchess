@@ -390,15 +390,15 @@ export class Bot {
     const fields: Record<string, unknown> = { from: chosen.from, to: chosen.to };
     if (chosen.promotes === true) {
       // Four targets share one from/to and differ only in the piece that arrives,
-      // which each one's own SAN names (`a7a8Q`, with no `=` - see `promotionLetter`
+      // which each one's UCI names (`a7a8q` - see `promotionLetter`
       // in `personality.ts`). The piece sent here must be the piece the CHOSEN
       // target named, or the ply played is not the ply picked. Under `blind` all four
       // score equal, so this is a uniform pick over the four pieces; a ranked style
       // prices the arriving piece (`materialGain`), so `greedy` and `flashy` promote
       // to a queen, which is the personality doing its job rather than a bug. The
-      // old code looked for an `=` the server's SAN never contains, so it answered
-      // queen whatever was chosen.
-      fields.promoteTo = promotionLetter(chosen.san);
+      // old code misread coordinate promotion letters, so it answered queen
+      // whatever was chosen.
+      fields.promoteTo = promotionLetter(chosen.uci);
     }
     this.later(() => {
       if (!this.stopped && !this.pendingMove) {

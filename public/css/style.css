@@ -576,24 +576,36 @@ form {
   border-radius: 6px;
 }
 
-/* The controls are one wrapping row: a find box, two selects, and the verbs.
-   `flex-wrap` drops the last control to a new line in a narrow column instead
-   of pushing it out of the card, the same shape `.hintRow` already uses. */
+/* The controls use a compact two-column grid: a find box, two selects, and the
+   verbs. Each field fills its cell; the final verb row spans both columns and
+   drops to one column on a phone instead of pushing out of the card. */
 .liveControls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
   gap: 8px 14px;
   margin-bottom: 8px;
 }
 
 .liveControls > .field {
   margin: 0;
+  min-width: 0;
 }
 
 .liveControls .field > .inp {
-  width: auto;
-  min-width: 160px;
+  width: 100%;
+  min-width: 0;
+}
+
+.liveControls > .field:last-child {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.liveControls > .field:last-child .btn {
+  margin: 0;
 }
 
 /* The page's rows carry more than the strip's, so each is three lines: the
@@ -633,11 +645,26 @@ form {
 
 /* ------------------------------------------------------------------ the board */
 
+#appPane {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: max-content minmax(280px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
 #boardWrap {
   position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  grid-column: 1;
+  min-width: 0;
+}
+
+#sideColumn {
+  grid-column: 2;
+  min-width: 0;
 }
 
 /* The board and its coordinate labels. `#boardLabels` is an absolutely
@@ -1127,12 +1154,12 @@ body.watching #sidePanel {
 
 /* --------------------------------------------------- the simple interface */
 
-/* The door's three big verbs: one grid of cards, each an icon, a label and a
-   one-line hint. A visitor meets the three things a door can do before the
-   code box, which is what the code box is FOR. */
+/* The door's four big verbs: a balanced two-column grid of cards, each an icon,
+   a label and a one-line hint. A visitor meets the things a door can do before
+   the code box, which is what the code box is FOR. */
 .verbRow {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin: 0 0 16px;
 }
@@ -1141,6 +1168,7 @@ body.watching #sidePanel {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  height: 100%;
   padding: 14px 12px;
   font: inherit;
   text-align: left;
@@ -1166,6 +1194,7 @@ body.watching #sidePanel {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .verbLabel {
@@ -1467,12 +1496,51 @@ body[data-input="pad"] .sq.sq-check[data-focus] {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  #appPane {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #boardWrap,
+  #sideColumn {
+    grid-column: 1;
+  }
+
   :root {
-    --tile: min(11vw, 56px);
+    --tile: min(calc((100vw - 64px) / 8), 56px);
   }
 
   :root {
     --gutter: 16px;
+  }
+}
+
+@media (max-width: 640px) {
+  #doorPane,
+  #newPane,
+  #tablesPane,
+  #lobbyPane {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nameRow {
+    flex-wrap: wrap;
+  }
+
+  .nameRow > .inp {
+    flex: 1 1 100%;
+  }
+
+  .nameRow > .btn {
+    flex: 0 0 auto;
+  }
+
+  .liveControls {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

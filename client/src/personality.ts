@@ -9,7 +9,7 @@
 //
 // What a personality is allowed to know is the point of the file, so here it is
 // spelled out. A target arrives with four flags the server stated about it
-// (`captures`, `ep`, `castle`, `promotes`), its own coordinate spelling, and the
+// (`captures`, `ep`, `castle`, `promotes`), its UCI coordinates, and the
 // piece names the PUBLIC board states at its two squares. That is the whole
 // vocabulary. In a variant that hides information part of it is not stated: `captures`
 // arrives `null` for a target square this viewer cannot see, and the board names
@@ -38,7 +38,9 @@ export type BotStyle = (typeof STYLE_IDS)[number];
 export interface TargetFacts {
   from: string;
   to: string;
-  san: string;
+  san: string | null;
+  fide: string | null;
+  uci: string;
   /** Stated by the server; `null` means the target square is unlit, i.e. unknown. */
   captures: boolean | null;
   ep: boolean;
@@ -80,8 +82,8 @@ function valueAt(board: Record<string, string | null>, square: string): number {
  * Taken piece: what the server's `captures` flag says is being removed, which is
  * the piece standing on the destination - except for en passant, where the target
  * square is empty by definition and the flag itself names a pawn. The arriving
- * piece of a promotion is read out of the SAN suffix, the server's own spelling
- * (`a7a8Q`), because that is what distinguishes the four targets that share one
+ * piece of a promotion is read out of the UCI suffix (`a7a8q`), because that is
+ * what distinguishes the four targets that share one
  * from/to. Then subtract the piece that moved: `Rxd5` with a rook is not the same
  * deal as `Pxd5` with a pawn, and only the board says which was which.
  *
@@ -96,40 +98,33 @@ function materialGain(t: TargetFacts, board: Record<string, string | null>): num
     return 0;
   }
   const taken = t.ep ? PIECE_VALUE.pawn : valueAt(board, t.to);
-  const arriving = t.promotes ? PIECE_VALUE[promotedPiece(t.san)] ?? 0 : 0;
+  const arriving = t.promotes ? PIECE_VALUE[promotedPiece(t.uci)] ?? 0 : 0;
   return taken + arriving - valueAt(board, t.from);
 }
 
 /**
- * The piece a promotion SAN names, in the wire vocabulary a `move` command wants
- * (`q`/`r`/`b`/`n`, the spelling `pickPromotionMatch` in `src/chess/module.ts` reads).
- *
- * The letters are NOT standard SAN. This server spells a promotion with the FIRST
- * LETTER OF THE ARRIVING PIECE'S WIRE NAME (`toMoveRec` in `src/chess/rules.ts`):
- * `a7a8Q` queen, `e7e8R` rook, `a7a8B` bishop and - the one that catches a reader
- * who assumed SAN - `e7e8K` for a KNIGHT, not `N`. A king never promotes, so `K` is
- * never ambiguous here, but the mapping has to be the server's or a knight promotion
- * is sent as something else. A spelling with `=` (`e8=Q`, `e8=N` - what a SAN
- * recording of the same game would carry) resolves too, by the character after the
- * `=`, so a knight promotion read out of a log lands on the knight instead of
- * defaulting. Anything unrecognised reads as `q`, the piece every promotion picker in
- * this repo falls back to.
+ * Read a promotion from canonical UCI (`e7e8n`), PGN SAN (`e8=N`), or a legacy
+ * coordinate suffix (`e7e8K`). Unknown text falls back to queen, matching the picker.
  */
-export function promotionLetter(san: string): "q" | "r" | "b" | "n" {
-  if (typeof san !== "string") {
+export function promotionLetter(text: string): "q" | "r" | "b" | "n" {
+  if (typeof text !== "string") {
     return "q";
   }
-  const eq = san.indexOf("=");
-  const letter = (eq >= 0 ? san.slice(eq + 1, eq + 2) : san.length >= 5 ? san.slice(4, 5) : "").toLowerCase();
-  if (letter === "k" || letter === "n") {
-    return "n";
+  const coordinate = /^[a-h][1-8][a-h][1-8]([qrbnk])$/i.exec(text.trim());
+  if (coordinate) {
+    const letter = coordinate[1].toLowerCase();
+    return letter === "k" ? "n" : letter as "q" | "r" | "b" | "n";
   }
-  return letter === "r" || letter === "b" ? letter : "q";
+  const san = /(?:=|x)?([QRBN])(?:[+#])?$/i.exec(text.trim());
+  if (san) {
+    return san[1].toLowerCase() as "q" | "r" | "b" | "n";
+  }
+  return "q";
 }
 
-/** The piece a promotion SAN names, as a wire-name prefix: `a7a8Q` -> `queen`. */
-function promotedPiece(san: string): string {
-  return { q: "queen", r: "rook", b: "bishop", n: "knight" }[promotionLetter(san)];
+/** The piece a promotion names, as a wire-name prefix: `a7a8q` -> `queen`. */
+function promotedPiece(text: string): string {
+  return { q: "queen", r: "rook", b: "bishop", n: "knight" }[promotionLetter(text)];
 }
 
 /**

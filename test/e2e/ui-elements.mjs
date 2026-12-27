@@ -337,7 +337,7 @@ try {
   const hintsUp = await waitFn(B, () => document.querySelectorAll("#moveHints .moveHint").length >= 1, 5000);
   const hints = await B.evaluate(() => document.querySelectorAll("#moveHints .moveHint").length);
   check(hintsUp && hints >= 1, `the bar suggests from the legal list (${hints} hint(s))`);
-  await B.fill("#inpMove", "e7e5");
+  await B.fill("#inpMove", "e5");
   await B.click("#btnMoveSend");
   await waitFn(A, () => document.querySelector("#e5")?.className.includes("pawn-black"), 10000);
   check(true, "the typed move sends and lands");

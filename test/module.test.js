@@ -264,6 +264,7 @@ test("apply refuses a seat that may not move, and emits nothing", () => {
 
 test("apply refuses an illegal move with illegal_move, and a non-square with the same code", () => {
   const st = state({}, { position: false });
+  refuse(st, 0, { type: "move" }, "bad_command");
   const cases = [
     [{ type: "move", from: "e2", to: "e6" }, "e2 to e6 is not a legal target"],
     [{ type: "move", from: "b1", to: "c5" }, "b1 to c5 is not a legal target"],
@@ -305,12 +306,14 @@ test("a legal move returns game.move carrying everything a viewer needs", () => 
   // repetition key. Asserted as a set, so a rename cannot slip through.
   assert.deepEqual(Object.keys(p).sort(), [
     "at", "captures", "castle", "castling", "check", "clocks", "double", "ep",
-    "epTarget", "from", "from2", "fullmove", "halfmove", "mate", "piece",
-    "ply", "posKey", "promotes", "san", "seat", "stalemate", "to", "to2",
+    "epTarget", "fide", "from", "from2", "fullmove", "halfmove", "mate", "piece",
+    "ply", "posKey", "promotes", "san", "seat", "stalemate", "to", "to2", "uci",
   ]);
   assert.equal(p.ply, 1);
   assert.equal(p.seat, 0, "the seat, not the colour: the platform does not know colours");
-  assert.equal(p.san, "e2e4");
+  assert.equal(p.san, "e4");
+  assert.equal(p.fide, "e2e4");
+  assert.equal(p.uci, "e2e4");
   assert.equal(p.piece, "pawn-white");
   assert.equal(p.double, true);
   assert.equal(p.check, false, "no one is in check after 1.e4");
@@ -329,7 +332,39 @@ test("a legal move returns game.move carrying everything a viewer needs", () => 
   assert.equal(p.posKey, rules.positionString(st.st), "the key the repetition counter uses");
   assert.equal(p.from2, "");
   assert.equal(p.to2, "");
-  assert.equal(JSON.parse(JSON.stringify(p)).san, "e2e4", "the payload is plain JSON");
+  assert.equal(JSON.parse(JSON.stringify(p)).san, "e4", "the payload is plain JSON");
+});
+
+test("move commands accept SAN, FIDE and UCI as distinct input forms", () => {
+  const cases = [
+    [{ type: "move", san: "Nf3" }, "g1", "f3", "knight-white"],
+    [{ type: "move", san: "Ng1f3" }, "g1", "f3", "knight-white"],
+    [{ type: "move", fide: "Ng1f3" }, "g1", "f3", "knight-white"],
+    [{ type: "move", fide: "g1f3" }, "g1", "f3", "knight-white"],
+    [{ type: "move", uci: "g1f3" }, "g1", "f3", "knight-white"],
+  ];
+  for (const [cmd, from, to, piece] of cases) {
+    const st = state({}, { position: false });
+    const p = run(st, 0, cmd, 0)[0].payload;
+    assert.equal(p.from, from);
+    assert.equal(p.to, to);
+    assert.equal(p.piece, piece);
+  }
+  const mixed = state({}, { position: false });
+  refuse(mixed, 0, { type: "move", san: "Nf3", uci: "g1f3" }, "bad_command");
+  refuse(mixed, 0, { type: "move", from: "g1", to: "f3", san: "Nf3" }, "bad_command");
+});
+
+test("text promotion commands preserve the chosen piece", () => {
+  for (const [field, text] of [["san", "e8=N"], ["fide", "e7e8N"], ["uci", "e7e8n"]]) {
+    const p = run(freshPromo(), 0, { type: "move", [field]: text }, 0)[0].payload;
+    assert.equal(p.piece, "knight-white", `${field}:${text}`);
+    assert.equal(p.san, "e8=N");
+    assert.equal(p.fide, "e7e8N");
+    assert.equal(p.uci, "e7e8n");
+  }
+  refuse(freshPromo(), 0, { type: "move", uci: "e8=N" }, "illegal_move");
+  refuse(freshPromo(), 0, { type: "move", uci: "e7e8" }, "bad_promotion");
 });
 
 test("castle, en passant and promotion payloads name both pieces and both squares", () => {
@@ -339,7 +374,9 @@ test("castle, en passant and promotion payloads name both pieces and both square
   );
   const cs = run(castle, 0, { type: "move", from: "e1", to: "g1" }, 0)[0].payload;
   assert.equal(cs.castle, true);
-  assert.equal(cs.san, "e1g1");
+  assert.equal(cs.san, "O-O");
+  assert.equal(cs.fide, "0-0");
+  assert.equal(cs.uci, "e1g1");
   assert.equal(cs.piece, "king-white");
   assert.equal(cs.from2, "h1", "the rook that moved, so a viewer can animate it");
   assert.equal(cs.to2, "f1");
@@ -364,7 +401,9 @@ test("castle, en passant and promotion payloads name both pieces and both square
   const pp = run(freshPromo(), 0, { type: "move", from: "e7", to: "e8", promoteTo: "n" }, 0)[0].payload;
   assert.equal(pp.promotes, true);
   assert.equal(pp.piece, "knight-white", "the piece the command chose, in the payload");
-  assert.equal(pp.san, "e7e8K");
+  assert.equal(pp.san, "e8=N");
+  assert.equal(pp.fide, "e7e8N");
+  assert.equal(pp.uci, "e7e8n");
   assert.equal(pp.captures, false);
   // A black pawn promotes on rank 1, which is also the capture-promotion case:
   // the captured piece sits ON the promotion square, and `piece` names what
@@ -374,10 +413,10 @@ test("castle, en passant and promotion payloads name both pieces and both square
   assert.equal(cp.piece, "knight-black", "the command chose a knight, so a knight is what lands");
   assert.equal(cp.promotes, true);
   assert.equal(cp.captures, true);
-  // The san suffix is the first letter of the arriving piece's wire name, so a
-  // knight promotion reads `K` (src/chess/rules.ts:310); no promotion delivers a
-  // king, so nothing collides with it.
-  assert.equal(cp.san, "e2d1K");
+  // SAN names the arriving piece: knight promotion is `N`, never a king.
+  assert.equal(cp.san, "exd1=N");
+  assert.equal(cp.fide, "e2xd1N");
+  assert.equal(cp.uci, "e2d1n");
   assert.equal(cp.halfmove, 0, "and a capture resets the fifty-move clock");
 });
 
@@ -398,17 +437,14 @@ test("bad_promotion covers missing, unknown and unnecessary promoteTo", () => {
   }
   // The letter may be upper or lower case; the module normalises it, because the
   // client's picker and the wire use different spellings. Each accepted
-  // promotion needs its own state, because the next ply belongs to black. The
-  // san suffix is the first letter of the ARRIVING piece's wire name, so a
-  // knight promotion reads `K` (src/chess/rules.ts:310) - unambiguous, because
-  // the rules never promote to a king.
-  const letters = { Q: ["queen-white", "Q"], r: ["rook-white", "R"], B: ["bishop-white", "B"], n: ["knight-white", "K"] };
+  // promotion needs its own state, because the next ply belongs to black.
+  const letters = { Q: ["queen-white", "e8=Q"], r: ["rook-white", "e8=R"], B: ["bishop-white", "e8=B"], n: ["knight-white", "e8=N"] };
   for (const [letter, [want, sanSuffix]] of Object.entries(letters)) {
     const promo = freshPromo();
     const pl = run(promo, 0, { type: "move", from: "e7", to: "e8", promoteTo: letter }, 0)[0].payload;
     assert.equal(pl.piece, want, `promoteTo ${JSON.stringify(letter)}`);
     assert.equal(pl.promotes, true);
-    assert.equal(pl.san, `e7e8${sanSuffix}`);
+    assert.equal(pl.san, sanSuffix);
   }
 
   // A promoteTo on a move that is not a one-to-many promotion is a mistake about
@@ -627,9 +663,9 @@ test("view redacts: the side not to move gets no dots, the watcher gets the move
 
   // A target record is a dot, not a whole move: no board, no fold needed.
   assert.deepEqual(Object.keys(mover.legalTargets[0]).sort(),
-    ["captures", "castle", "ep", "from", "promotes", "san", "to"]);
-  assert.deepEqual(mover.legalTargets.find((t) => t.san === "e2e4"), {
-    from: "e2", to: "e4", san: "e2e4", captures: false, ep: false, castle: false, promotes: false,
+    ["captures", "castle", "ep", "fide", "from", "promotes", "san", "to", "uci"]);
+  assert.deepEqual(mover.legalTargets.find((t) => t.uci === "e2e4"), {
+    from: "e2", to: "e4", san: "e4", fide: "e2e4", uci: "e2e4", captures: false, ep: false, castle: false, promotes: false,
   });
 
   // Status lines, verbatim from the carried-over list, and seat-scoped.
@@ -665,10 +701,10 @@ test("the projection marks the mover in check and shows the last move", () => {
   assert.equal(m.view(alive, "player", 0).status, "black to move", "the other seat sees no badge");
   assert.equal(m.view(alive, "watcher", null).status, "spectator");
   assert.equal(m.view(alive, "player", 1).check, true);
-  assert.deepEqual(m.view(alive, "player", 1).lastMove, { from: "a5", to: "e5", san: "a5e5", ply: 1 });
+  assert.deepEqual(m.view(alive, "player", 1).lastMove, { from: "a5", to: "e5", san: "Re5+", fide: "Ra5e5+", uci: "a5e5", ply: 1 });
   assert.equal(m.view(alive, "player", 1).legalTargets.length,
     rules.legalMoves(alive.st, "black").length, "checked: the king's steps plus the rook's block");
-  assert.equal(m.view(alive, "player", 1).legalTargets.every((t) => t.san.startsWith("e8") || t.san.startsWith("a8")),
+  assert.equal(m.view(alive, "player", 1).legalTargets.every((t) => t.uci.startsWith("e8") || t.uci.startsWith("a8")),
     true, "every reply is a king step or the rook's block on e8");
   assert.equal(m.view(alive, "player", 0).legalTargets.length, 0, "and white has nothing to aim until black answers");
 });
@@ -959,6 +995,20 @@ test("fold reproduces apply exactly from committed payloads, clocks included", (
                    { type: "table.created", payload: { tableId: "ABCDEFGH" } }]) {
     assert.equal(stateDigest(m.fold(m.init(TIMED_CONFIG), ev)), fresh, ev.type);
   }
+});
+
+test("fold derives notation from legacy coordinate rows", () => {
+  const live = m.init(START_CONFIG);
+  const [event] = asStored(run(live, 0, { type: "move", from: "g1", to: "f3" }, 0));
+  const { fide, uci, ...payload } = event.payload;
+  const folded = m.fold(m.init(START_CONFIG), {
+    ...event,
+    payload: { ...payload, san: event.payload.uci },
+  });
+  assert.deepEqual(folded.lastMove, {
+    from: "g1", to: "f3", san: "Nf3", fide: "Ng1f3", uci: "g1f3", ply: 1,
+  });
+  assert.deepEqual(folded.st.board, live.st.board);
 });
 
 test("fold replays every end reason to the verdict and board the live state holds", () => {
@@ -1404,6 +1454,39 @@ test("a dark watcher sees exactly the side to move, and follows it", () => {
   assert.deepEqual(unclaimed.lit, after.mover.lit, "a seat nobody sits in sees the mover's board");
 });
 
+test("an old v1 snapshot upgrades lastMove when replay context exists", () => {
+  const st = state({}, { position: false });
+  run(st, 0, { type: "move", from: "g1", to: "f3" }, 100);
+  st.lastMove = { from: "g1", to: "f3", san: "g1f3", ply: 1 };
+  const view = m.view(st, "watcher", null);
+  assert.deepEqual(view.lastMove, {
+    from: "g1", to: "f3", san: "Nf3", fide: "Ng1f3", uci: "g1f3", ply: 1,
+  });
+});
+
+test("dark lastMove keeps SAN/FIDE with the player who made the move", () => {
+  const st = darkState({}, { position: false });
+  run(st, 0, { type: "move", from: "g1", to: "f3" }, 100);
+  const white = m.view(st, "player", 0);
+  const black = m.view(st, "player", 1);
+  const watcher = m.view(st, "watcher", null);
+  assert.equal(white.lastMove?.san, "Nf3");
+  assert.equal(white.lastMove?.fide, "Ng1f3");
+  for (const view of [black, watcher]) {
+    assert.equal(view.lastMove?.san, null);
+    assert.equal(view.lastMove?.fide, null);
+    assert.equal(view.lastMove?.uci, "g1f3");
+  }
+
+  run(st, 1, { type: "resign" }, 200);
+  assert.equal(m.view(st, "player", 0).lastMove?.san, "Nf3", "the mover keeps the notation after the end");
+  for (const view of [m.view(st, "player", 1), m.view(st, "watcher", null)]) {
+    assert.equal(view.lastMove?.san, null, "the projection's existing dark boundary is unchanged");
+    assert.equal(view.lastMove?.fide, null);
+    assert.equal(view.lastMove?.uci, "g1f3");
+  }
+});
+
 test("dark tells check only to the mover and to watchers", () => {
   // A player told their OPPONENT is in check has been told where an attacker stands,
   // which is the information dark chess exists to withhold. `null` is the house's
@@ -1517,7 +1600,7 @@ test("the module declares which variant hides information, and which fields it h
   // keeping the other would still hand a reader every position the game passed
   // through, each one named - so a one-key fix here would be a leak, not a tightening.
   assert.deepEqual(m.hiddenLogFields("dark"), [
-    "piece", "san", "captures", "ep", "castle", "promotes", "double", "check", "mate",
+    "piece", "san", "fide", "captures", "ep", "castle", "promotes", "double", "check", "mate",
     "stalemate", "posKey", "castling", "epTarget", "restored", "pos",
   ]);
   assert.deepEqual(m.hiddenLogFields("standard"), [], "a standard game's log is redacted by nothing");
@@ -1759,7 +1842,9 @@ test("a game played from a pasted mate-in-one reaches mate on ply 1", () => {
   assert.equal(events[0].payload.ply, 1);
   assert.equal(events[0].payload.check, true);
   assert.equal(events[0].payload.mate, true);
-  assert.equal(events[0].payload.san, "a1a8", "this server's own coordinate spelling");
+  assert.equal(events[0].payload.san, "Ra8#");
+  assert.equal(events[0].payload.fide, "Ra1a8#");
+  assert.equal(events[0].payload.uci, "a1a8");
   assert.equal(events[1].payload.reason, "mate");
   assert.equal(events[1].payload.winnerSeat, 0);
   assert.deepEqual(m.result(st), { reason: "mate", winnerSeat: 0, detail: { winner: "white" } });
@@ -2227,6 +2312,59 @@ function moveTextOf(file) {
   return body[body.indexOf("") + 2];
 }
 
+test("the text file derives SAN for a legacy coordinate row", () => {
+  const live = m.init(START_CONFIG);
+  const [event] = asStored(run(live, 0, { type: "move", from: "g1", to: "f3" }, 0));
+  const { fide, uci, ...payload } = event.payload;
+  const file = m.exportFile(exportCtx([{
+    ...event,
+    seq: 1,
+    ts: 0,
+    payload: { ...payload, san: event.payload.uci },
+  }]));
+  assert.ok(!Array.isArray(file), JSON.stringify(file));
+  assert.equal(moveTextOf(file), "1.Nf3");
+});
+
+test("legacy export keeps coordinate text when no replay position is available", () => {
+  const live = m.init({ ...START_CONFIG, start: "k7/4P3/8/8/8/8/8/4K3 w - - 0 1" });
+  const [event] = asStored(run(live, 0, { type: "move", from: "e7", to: "e8", promoteTo: "n" }, 0));
+  const { fide, uci, ...payload } = event.payload;
+  const file = m.exportFile(exportCtx([{
+    ...event,
+    seq: 1,
+    ts: 0,
+    payload: { ...payload, san: "e7e8K" },
+  }], { start: "not-a-fen" }));
+  assert.ok(!Array.isArray(file), JSON.stringify(file));
+  assert.equal(moveTextOf(file), "1.e7e8K");
+});
+
+test("export derives SAN for a coordinate row that already carries FIDE and UCI", () => {
+  const live = m.init(START_CONFIG);
+  const [event] = asStored(run(live, 0, { type: "move", from: "g1", to: "f3" }, 0));
+  const file = m.exportFile(exportCtx([{
+    ...event,
+    seq: 1,
+    ts: 0,
+    payload: { ...event.payload, san: "g1f3", fide: "Ng1f3", uci: "g1f3" },
+  }]));
+  assert.ok(!Array.isArray(file), JSON.stringify(file));
+  assert.equal(moveTextOf(file), "1.Nf3");
+});
+
+test("legacy export uses stored FIDE and UCI when SAN is absent", () => {
+  const live = m.init(START_CONFIG);
+  const [event] = asStored(run(live, 0, { type: "move", from: "g1", to: "f3" }, 0));
+  const file = m.exportFile(exportCtx([{
+    ...event,
+    seq: 1,
+    ts: 0,
+    payload: { ...event.payload, san: null, fide: null, uci: "g1f3" },
+  }], { start: "not-a-fen" }));
+  assert.ok(!Array.isArray(file), JSON.stringify(file));
+  assert.equal(moveTextOf(file), "1.g1f3");
+});
 test("the text file renders an undo as a comment at the position it restored, with the undone plies gone", () => {
   // F5xF4, the split docs/feature-specs.md asks to be recorded: the JSON export is the history and
   // this file is the outcome. A PGN reader REPLAYS the move text, so a file that still named the
@@ -2247,9 +2385,9 @@ test("the text file renders an undo as a comment at the position it restored, wi
 
   const file = m.exportFile(exportCtx(rows, { clock: { wMs: 120000, bMs: 120000, perMoveMs: null } }));
   assert.ok(!Array.isArray(file), JSON.stringify(file));
-  assert.equal(moveTextOf(file), "1.e2e4 {takeback: 2 plies taken back}",
+  assert.equal(moveTextOf(file), "1.e4 {takeback: 2 plies taken back}",
     "the undone plies leave the move text, and the comment sits with the ply that survived");
-  assert.equal(file.text.includes("e7e5"), false, "the ply the undo erased is not in the file");
+  assert.equal(file.text.includes("e5"), false, "the ply the undo erased is not in the file");
   const live = m.view(st, "watcher", null).board;
   assert.equal(live.g2, "pawn-white", "which is the board the live state holds: the pawn is home");
   assert.equal(live.g4, "blank");
@@ -2259,7 +2397,7 @@ test("the text file renders an undo as a comment at the position it restored, wi
   // The other half of the split, in the same fixture: the JSON export of these very rows keeps every
   // row, in order, including the two plies the file no longer names.
   assert.deepEqual(rows.filter((r) => r.type === "game.move").map((r) => r.payload.san),
-    ["e2e4", "e7e5", "g2g4"], "the log keeps what the file drops");
+    ["e4", "e5", "g4"], "the log keeps what the file drops");
   assert.deepEqual(rows.map((r) => r.type),
     ["game.move", "game.move", "game.move", "proposal.opened", "proposal.resolved", "game.undone"],
     "and nothing was rewritten or removed to make the file");
@@ -2289,14 +2427,14 @@ test("two undos in one game each land where their checkpoint put the game, and a
 
   const mid = m.exportFile(exportCtx(rows.slice(0, 7)));
   assert.ok(!Array.isArray(mid));
-  assert.equal(moveTextOf(mid), "1.e2e4 e7e5 {takeback: 2 plies taken back}",
+  assert.equal(moveTextOf(mid), "1.e4 e5 {takeback: 2 plies taken back}",
     "one undo leaves the pair it did not erase, with the comment inside that pair, where PGN puts a comment");
 
   const both = m.exportFile(exportCtx(rows));
   assert.ok(!Array.isArray(both));
-  assert.equal(moveTextOf(both), "1.e2e4 {takeback: 2 plies taken back} {takeback: 3 plies taken back}",
+  assert.equal(moveTextOf(both), "1.e4 {takeback: 2 plies taken back} {takeback: 3 plies taken back}",
     "the 3-ply undo wound back past the pair the 2-ply undo had left standing, and the comments keep the order the undos happened in - no comment renumbers a line and none becomes 0.{...}");
-  assert.equal(both.text.includes("d2d4"), false, "the 3-ply undo erased the d-pair the file had gained");
+  assert.equal(both.text.includes("d4"), false, "the 3-ply undo erased the d-pair the file had gained");
   const liveD = m.view(st, "watcher", null).board;
   assert.equal(liveD.d2, "pawn-white", "and the live board agrees with the file");
   assert.equal(liveD.d4, "blank");

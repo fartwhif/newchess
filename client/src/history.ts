@@ -239,6 +239,18 @@ export function boardFromLog(events: StreamEvent[], start?: string | null): Reco
   return board;
 }
 
+/** UCI for a move row, including legacy promotion fields when `uci` is absent. */
+function moveUci(payload: Record<string, unknown>): string {
+  if (typeof payload.uci === "string" && payload.uci !== "" && payload.uci !== "null") {
+    return payload.uci;
+  }
+  const kind = typeof payload.piece === "string" ? payload.piece.split("-")[0] : "";
+  const suffix = payload.promotes === true
+    ? ({ queen: "q", rook: "r", bishop: "b", knight: "n" } as Record<string, string>)[kind] ?? ""
+    : "";
+  return `${String(payload.from ?? "")}${String(payload.to ?? "")}${suffix}`;
+}
+
 /**
  * Fold a `game.move` into the projection this client already believes, so the
  * board repaints the moment the event lands instead of waiting for a refresh
@@ -274,7 +286,9 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
       lastMove: {
         from: String(payload.from),
         to: String(payload.to),
-        san: String(payload.san ?? ""),
+        san: typeof payload.san === "string" ? payload.san : null,
+        fide: typeof payload.fide === "string" ? payload.fide : null,
+        uci: moveUci(payload),
         ply: Number(payload.ply ?? 0),
       },
       // A redacted row states `check: null`, and null is not false: the file is not
@@ -653,7 +667,9 @@ export class HistoryPanel {
         ? {
             from: String(last.payload.from),
             to: String(last.payload.to),
-            san: String(last.payload.san ?? ""),
+            san: typeof last.payload.san === "string" ? last.payload.san : null,
+            fide: typeof last.payload.fide === "string" ? last.payload.fide : null,
+            uci: moveUci(last.payload),
             ply: Number(last.payload.ply ?? 0),
           }
         : null,
@@ -702,7 +718,7 @@ export class HistoryPanel {
     // A file read while its game was still hiding information names the squares every
     // move touched but not the pieces that moved, and this board was folded from those
     // rows: the reader has to know the board is the file's best answer, not the truth.
-    if (plies.some((e) => e.type === "game.move" && typeof e.payload.san !== "string")) {
+    if (plies.some((e) => e.type === "game.move" && typeof e.payload.piece !== "string")) {
       el.appendChild(
         make(
           "p",
@@ -777,18 +793,23 @@ export class HistoryPanel {
 /**
  * What one ply's cell says.
  *
- * The server's own spelling first (`san`, which is `from` + `to` plus a promotion
- * letter - no piece letter, no disambiguation), because that is what the log stores.
- * When the file nulls it - a read of a game that hides information - the two squares
- * are still named, so the cell shows them joined by a hyphen rather than pretending to
- * be the server's spelling: the hyphen is the mark that says "this is not a san, this
- * is what the read was allowed to keep". Scrubbing still works, because it follows
- * `seq`, not the text.
+ * New rows carry canonical SAN. When a file nulls it - a read of a game that hides
+ * information - UCI retains the public coordinates and promotion piece. An old
+ * coordinate-only row retains its stored text here: this renderer has no position
+ * context from which to derive SAN without guessing.
  */
 function plyText(ev: StreamEvent): string {
   const san = ev.payload.san;
-  if (typeof san === "string" && san !== "") {
+  if (typeof san === "string" && san !== "" && san !== "null") {
     return san;
+  }
+  const fide = ev.payload.fide;
+  if (typeof fide === "string" && fide !== "" && fide !== "null") {
+    return fide;
+  }
+  const uci = ev.payload.uci;
+  if (typeof uci === "string" && uci !== "" && uci !== "null") {
+    return uci;
   }
   const from = ev.payload.from;
   const to = ev.payload.to;

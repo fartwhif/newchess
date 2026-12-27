@@ -174,7 +174,7 @@ that lost the ack can resend safely.
 
 |verb|fields|effect|
 |---|---|---|
-|`move`|`from`, `to`, `promoteTo?`, `gameNo?`|one ply; the module owns legality|
+|`move`|`from`, `to`, `promoteTo?`, `san?`, `fide?`, `uci?`, `gameNo?`|one ply; exactly one input form; the module owns legality|
 |`resign`|none|ends the game; the other seat wins|
 |`propose`|`kind`, `arg?`|opens an offer; lapses at 60 s or on the next move|
 |`respond`|`proposalId`, `accept`|answers an open offer|
@@ -498,7 +498,7 @@ the `.sq-row` row structure - not a flat `row * 8 + col` index, which answers th
 wrong square after a flip re-lays the elements - and steps visually with a wrap
 inside the same plane), and `npm run check:bot` (the auto player's four
 personalities: each style's ranking and promotion read against this server's own
-coordinate-SAN spellings, the seeded pick being uniform and consuming exactly one
+SAN/FIDE/UCI spellings, the seeded pick being uniform and consuming exactly one
 number per turn so a recorded seed still replays, and every dropdown label in
 `index.html` compared with the blurb in `personality.ts` it is built from - the
 last comparison reading the SHIPPED bundle, which is what ties these checks to the

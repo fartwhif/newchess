@@ -5,16 +5,12 @@
 // a given legal-target list, and that is answerable from the list alone - no socket,
 // no DOM, no wall clock. The claims that would rot silently are:
 //
-//   1. `promotionLetter` maps THIS SERVER's promotion spellings, not standard SAN.
-//      `toMoveRec` in `src/chess/rules.ts` names the arriving piece by the first
-//      letter of its wire name, so a knight promotion is `e7e8K`. Read as SAN that
-//      letter is a knight in nobody's alphabet, and the piece the picker chose gets
-//      thrown away on the way out. `bot.ts` used to look for an `=` this server never
-//      emits, so every bot promoted to a queen no matter which of the four targets it
-//      had picked.
-//   2. The four promotion targets differ ONLY in their SAN (same from, same to), so
-//      the price on the arriving piece and the piece the bot sends as `promoteTo` are
-//      the same read of the same string. A ranked style that prefers a queen must
+//   1. `promotionLetter` reads SAN/FIDE/UCI promotion spellings. In particular
+//      knight promotion is `e8=N`/`e7e8N`/`e7e8n`, not the legacy `e7e8K` alias.
+//      The chosen target's piece must survive into `promoteTo`.
+//   2. The four promotion targets differ ONLY in their arriving piece (same from,
+//      same to), so the price on the arriving piece and the piece the bot sends as
+//      `promoteTo` are the same read of the same string. A ranked style that prefers a queen must
 //      both pick the queen target and send `q`; a style with no opinion must spread
 //      its picks over all four letters, or it is secretly ranked.
 //   3. `blind` must still consume exactly one number and pick uniformly over the
@@ -65,19 +61,26 @@ function countingRng(start) {
   return rng;
 }
 
-const T = (from, to, san, flags = {}) => ({
-  from,
-  to,
-  san,
-  // `null` is not `false`: a dark seat's per-target `captures` is null when the target
-  // square is one this viewer cannot see. The helper passes it through, because a check
-  // that coerced it to false could not assert the thing that matters - that a null is
-  // neither rewarded nor punished.
-  captures: flags.captures === null ? null : flags.captures === true,
-  ep: flags.ep === true,
-  castle: flags.castle === true,
-  promotes: flags.promotes === true,
-});
+const T = (from, to, san, flags = {}) => {
+  const promotion = flags.promotes === true
+    ? ({ Q: "q", R: "r", B: "b", N: "n", K: "n", q: "q", r: "r", b: "b", n: "n" }[san.slice(-1)] ?? "q")
+    : "";
+  return {
+    from,
+    to,
+    san,
+    fide: san,
+    uci: `${from}${to}${promotion}`,
+    // `null` is not `false`: a dark seat's per-target `captures` is null when the target
+    // square is one this viewer cannot see. The helper passes it through, because a check
+    // that coerced it to false could not assert the thing that matters - that a null is
+    // neither rewarded nor punished.
+    captures: flags.captures === null ? null : flags.captures === true,
+    ep: flags.ep === true,
+    castle: flags.castle === true,
+    promotes: flags.promotes === true,
+  };
+};
 
 const empty = {};
 const boardWith = (specs) => {
@@ -92,11 +95,11 @@ const boardWith = (specs) => {
 };
 
 // ------------------------------------------------ promotionLetter (this server's alphabet)
-check("queen", promotionLetter("a7a8Q"), "q");
-check("rook", promotionLetter("e7e8R"), "r");
-check("bishop", promotionLetter("a7a8B"), "b");
-check("knight is spelled K here", promotionLetter("e7e8K"), "n");
-check("lowercase knight", promotionLetter("e7e8k"), "n");
+check("queen UCI", promotionLetter("a7a8q"), "q");
+check("rook UCI", promotionLetter("e7e8r"), "r");
+check("bishop UCI", promotionLetter("a7a8b"), "b");
+check("knight UCI", promotionLetter("e7e8n"), "n");
+check("legacy knight K", promotionLetter("e7e8K"), "n");
 check("SAN with = still reads", promotionLetter("e8=Q"), "q");
 check("SAN knight with =", promotionLetter("e8=N"), "n");
 check("short san falls back", promotionLetter("e7e8"), "q");
@@ -105,14 +108,13 @@ check("empty falls back", promotionLetter(""), "q");
 check("non-string falls back", promotionLetter(undefined), "q");
 
 // The four promotion targets exactly as `legalTargets` ships them: one from/to, four
-// SANs, the knight spelled `K` (`src/chess/rules.ts` `toMoveRec`, pinned by
-// `test/api.test.js` asserting `san === "a7a8Q"`).
+// SANs with their UCI promotion letters (`src/chess/rules.ts` `toMoveRec`).
 const PROMO_SQ = { a7: "pawn-white", h8: "queen-black", g1: "king-white" };
 const PROMOS = [
-  T("a7", "a8", "a7a8Q", { promotes: true, captures: true }),
-  T("a7", "a8", "a7a8R", { promotes: true, captures: true }),
-  T("a7", "a8", "a7a8B", { promotes: true, captures: true }),
-  T("a7", "a8", "a7a8K", { promotes: true, captures: true }),
+  T("a7", "a8", "a8=Q", { promotes: true, captures: true }),
+  T("a7", "a8", "a8=R", { promotes: true, captures: true }),
+  T("a7", "a8", "a8=B", { promotes: true, captures: true }),
+  T("a7", "a8", "a8=N", { promotes: true, captures: true }),
 ];
 const PROMO_BOARD = boardWith(PROMO_SQ);
 check("four promotion targets", PROMOS.length, 4);
@@ -122,12 +124,12 @@ check("the four sans name the four letters", PROMOS.map((t) => promotionLetter(t
 check(
   "greedy ranks the four by the arriving piece",
   PROMOS.map((t) => chooseTarget(PROMOS, countingRng(1), "greedy", PROMO_BOARD).san).join(" "),
-  "a7a8Q a7a8Q a7a8Q a7a8Q",
+  "a8=Q a8=Q a8=Q a8=Q",
 );
 check(
   "flashy ranks the four by the arriving piece",
   PROMOS.map((t) => chooseTarget(PROMOS, countingRng(1), "flashy", PROMO_BOARD).san).join(" "),
-  "a7a8Q a7a8Q a7a8Q a7a8Q",
+  "a8=Q a8=Q a8=Q a8=Q",
 );
 {
   // `blind` is uniform over targets, and the targets ARE the four pieces: the piece
@@ -307,14 +309,9 @@ for (const id of STYLE_IDS) {
 bundleCheck("the bundle reads the dropdown", bundle.includes("inpBotStyle"));
 bundleCheck("the dropdown preselects blind in the page", html.includes('value="blind" selected'));
 
-// The promotion parse the bot ships: the fifth letter of the SAN, not an `=` this
-// server never emits. Checked against the compiled bundle because the bug was one:
-// a picker that ranked the arriving piece while the wire said "queen" whatever it
-// had picked.
-// Which of the two spellings the shipped picker reads is worth naming in the
-// minified artifact: the bug this build fixed was a picker that looked only for an
-// `=` this server never emits, so the fifth-character read has to survive minification.
-bundleCheck("the shipped bundle reads the fifth character of a promotion san", bundle.includes("slice(4,5)"));
+// The bot reads the promotion piece from UCI and sends that same piece as
+// `promoteTo`. The bundle check guards the suffix read against minification.
+bundleCheck("the shipped bundle reads a UCI promotion suffix", bundle.includes("slice(4)"));
 
 console.log(
   `\n${checks} checks, ${failures} failures${skipped ? `, ${skipped} bundle checks skipped (no shipped bundle yet)` : ""}`,

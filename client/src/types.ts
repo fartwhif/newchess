@@ -19,7 +19,9 @@ export type Side = "white" | "black";
 export interface LegalTarget {
   from: string;
   to: string;
-  san: string;
+  san: string | null;
+  fide: string | null;
+  uci: string;
   /**
    * Whether this target takes something. `null` is not `false`: a variant that hides
    * information answers `null` when the target square is one this viewer cannot see,
@@ -222,7 +224,7 @@ export interface Projection {
   status?: string;
   proposals?: GameProposal[];
   result?: SeriesResult | null;
-  lastMove?: { from: string; to: string; san: string; ply: number } | null;
+  lastMove?: { from: string; to: string; san: string | null; fide: string | null; uci: string; ply: number } | null;
   seq?: number;
   myRole?: Role;
   table?: TableInfo;

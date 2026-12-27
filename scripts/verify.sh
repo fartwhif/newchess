@@ -114,6 +114,9 @@ SCR=$(mktemp -d); trap 'rm -rf "$SCR"' EXIT
 # ids from a file rather than from shell variables because most of this script's fixtures are made
 # inside `$( )` subshells whose variables die with the substitution.
 FIXTURES="$SCR/fixtures"
+# The sweep is idempotent: a table that is already off the list answers a refusal, and the sweep
+# never judges, so a table can be recorded more than once without the second pass failing.
+swept(){ :; }
 : > "$FIXTURES"
 # `note <tableId> <organizerCode>` records a fixture for the sweep. The organizer code is the only
 # credential `setListed` accepts and it is the one create mints, so a create that handed one back is

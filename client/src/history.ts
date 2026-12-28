@@ -41,12 +41,12 @@
 import { downloadUrl, fetchEvents, pgnDownloadUrl, viewAt } from "./cmd.js";
 import { byId, clear, make, replaceText, setText, show } from "./display.js";
 import { appPaneUp } from "./keys.js";
+import { applyGameEnd } from "./results.js";
 import {
   boardOf,
   type Client,
   type LegalTarget,
   type Projection,
-  type Seat,
   type StreamEvent,
 } from "./types.js";
 
@@ -305,7 +305,7 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
         mate || stalemate
           ? {
               reason: mate ? "mate" : "stalemate",
-              winnerSeat: mate && (moverSeat === 0 || moverSeat === 1) ? (1 - moverSeat) as Seat : null,
+              winnerSeat: mate && (moverSeat === 0 || moverSeat === 1) ? moverSeat : null,
             }
           : p.result ?? null,
       status:
@@ -315,6 +315,9 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
             : "stalemate - draw"
           : p.status,
     };
+  }
+  if (ev.type === "game.ended") {
+    return applyGameEnd(p, payload);
   }
   if (ev.type === "game.undone") {
     // A takeback row is a checkpoint: the board is ASSIGNED from the row rather than

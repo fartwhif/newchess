@@ -8,16 +8,11 @@ import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
  * What actually serializes a commit is Prisma's BEGIN IMMEDIATE at transaction
  * start (SQLite has no `SELECT … FOR UPDATE` to reach for); an INSERT from
  * another connection while a transaction was open measured 4 136 ms of waiting,
- * released only when that transaction rolled back. `connection_limit=1` is the
- * belt to that brace: this process owns a single connection, so no request can
- * pick up a second writer mid-transaction, and the in-memory table actors are
- * then the whole concurrency story. Measured directly - under WAL (where a read
- * needs no write lock) a read issued while a 700 ms transaction was open waited
- * 551 ms on the capped pool, and 0 ms on a client without the limit.
- *
- * Enforcing it in code rather than relying on the env string also means a
- * DATABASE_URL that simply omits the query parameter cannot silently downgrade
- * to Prisma's default pool.
+ * released only when that transaction rolled back. Prisma 7's
+ * PrismaBetterSqlite3 adapter owns one better-sqlite3 handle, which serializes
+ * statements through that handle. The in-memory table actors and the store's
+ * guarded seq update remain the concurrency story; there is no Prisma 6
+ * `connection_limit` pool knob to configure here.
  */
 function sqliteUrl(): string {
   const raw = process.env.DATABASE_URL;

@@ -27,7 +27,7 @@ deviations from the design specs.
 ```bash
 cp .env.example .env
 npm run build:client       # after client changes
-npm run build && npm test
+npm run build:client:test && npm test
 docker compose up -d --build
 bash scripts/verify.sh
 ```
@@ -60,10 +60,10 @@ without its configuration, the app runs directly on port 80.
 | `NUDGE_COOLDOWN_SECONDS` | Delay between nudges; default `120` |
 
 `entrypoint.sh` generates missing code keys onto the data volume and reuses
-them. Changing either key retires previously issued codes. Table expiry slides
-only when a player acts; watchers cannot keep a table alive. Expired tables
-retain their codes during the tombstone period so old links report `expired`
-rather than `unknown`.
+them; externally supplied keys are also persisted. Changing either key can make
+previously issued codes unavailable. Table expiry slides only when a player acts;
+watchers cannot keep a table alive. Expired tables retain their codes during the
+tombstone period so old links report `expired` rather than `unknown`.
 
 ## Architecture
 
@@ -83,9 +83,10 @@ A replayed `cmdId` returns its original acknowledgement without writing again.
 | `codes` | HMAC-indexed, encrypted credentials |
 | `sessions` | Token hashes, roles, seats, and idle windows |
 
-Prisma schema changes are applied with `prisma db push`; there is no migration
-directory. Startup checks verify the expected schema, indexes, primary keys,
-WAL mode, and SQLite busy timeout before serving requests.
+Prisma schema changes are applied with `prisma db push`. Files under
+`prisma/migrations/` are historical records, not the deploy mechanism. Startup
+checks verify the expected schema, indexes, primary keys, WAL mode, and SQLite
+busy timeout before serving requests.
 
 ### API summary
 
@@ -118,7 +119,8 @@ After changing `client/`, rebuild the bundle, update its script reference in
 the container image.
 
 Framework-free client checks are available through `npm run check:codes`,
-`check:names`, `check:bot`, `check:watch`, `check:focus`, and `check:session`.
+`check:names`, `check:bot`, `check:watch`, `check:focus`, `check:structure`, and
+`check:session`.
 
 ## Deployment and verification
 
@@ -126,7 +128,10 @@ Deploy with:
 
 ```bash
 npm run build:client
-npm run build && npm test
+npm ci --no-audit --no-fund
+npm --prefix client ci --no-audit --no-fund
+npx prisma generate
+npm run build:client:test && npm test
 docker compose up -d --build
 bash scripts/verify.sh
 ```

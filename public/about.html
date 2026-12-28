@@ -120,10 +120,12 @@ multi-stage formats (a group stage then a knockout)
 				old one and the sessions that used it. A fourth code, the organizer's (13),
 				is issued with the table: it opens the same chair a resume opens, and it is
 				the one that puts a table on the live-now list.</p>
-			<p>Your browser keeps exactly one thing: this tab's session token. No
-				cookies, no local storage, no analytics identifier. A code you type is
-				posted in a request body, never put in a URL, so it does not end up in
-				browser history or in the server's access log.</p>
+			<p>Your browser keeps per-tab session records in <code>sessionStorage</code>: the session
+				token and its table/code, the auto-player record, and the watcher delay. No
+				cookies, <code>localStorage</code>, <code>IndexedDB</code>, or analytics identifier. A code you type is
+				posted in a request body. Private share links use <code>#code=</code> fragments, which
+				are stripped after the client reads them and never sent in HTTP requests or
+				access logs; only the public watch code appears in a URL path.</p>
 
 			<h2>Read more</h2>
 			<p>The design and the wire protocol live in the repository: <a href="./docs/protocol.md">the protocol</a>,

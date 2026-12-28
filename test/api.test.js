@@ -248,11 +248,20 @@ async function seededGame(opts) {
       seriesResult: { reason: "seriesComplete", winnerSeat },
       offer: null, absentSince: [null, null],
     });
-    await store.setTableStatus(id, "finished");
-    await store.appendEvents(id, store.tableStream(id), 1, [
-      { actor: "server", type: "game.ended", payload: { gameNo: 1, reason: over.reason, winnerSeat } },
-      { actor: "server", type: "table.finished", payload: { reason: "seriesComplete", winnerSeat, wins: [], games: [] } },
-    ]);
+    await store.commitCommand({
+      tableId: id,
+      streamId: store.tableStream(id),
+      cmdId: null,
+      expectedSeq: 1,
+      events: [
+        { actor: "server", type: "game.ended", payload: { gameNo: 1, reason: over.reason, winnerSeat } },
+        { actor: "server", type: "table.finished", payload: { reason: "seriesComplete", winnerSeat, wins: [], games: [] } },
+      ],
+      ack: null,
+      pending: { v: 1, colorSeed: "", gameNo: 1, games: [{ gameNo: 1, reason: over.reason, winnerSeat }], seriesOffset: 0, intermission: false, seriesResult: { reason: "seriesComplete", winnerSeat }, offer: null, absentSince: [null, null], organizerTokens: [] },
+      listed: { on: false, at: Date.now() },
+      status: "finished",
+    });
   }
   // The seats' bearer tokens come from real `enter` calls, so every fixture is
   // driven through the same credential path a browser uses: a code in the body,
@@ -805,10 +814,51 @@ test("a spent invite is claimed and a rotated link is rotated, not expired", asy
   // Reissue the watch link: the old URL is a retired credential, and `rotated`
   // is a different answer from `expired` because the fix is a new link, not a
   // new table.
-  const rotated = await send(s.tableId, s.token, { type: "rotateCode", kind: "watch" }, { label: "rotate" });
+  const rotateId = newCmdId("rotate");
+  const rotated = await send(s.tableId, s.token, { type: "rotateCode", kind: "watch" }, { cmdId: rotateId });
   assert.equal(rotated.status, 200, rotated.text);
   assert.equal(rotated.json.projection.rotated.kind, "watch");
   assert.match(rotated.json.projection.rotated.grouped, /^[0-9A-Z]{4}-[0-9A-Z]{3}$/, "the new link arrives readable");
+  const replay = await send(s.tableId, s.token, { type: "rotateCode", kind: "watch" }, { cmdId: rotateId });
+  assert.equal(replay.json.replayed, true, "the rotation retry returns the same replacement");
+  assert.deepEqual(replay.json.projection.rotated, rotated.json.projection.rotated);
+  const privateRotations = [];
+  let seatZeroToken = (await enterAs(codeOf(s.projection, "resume"), "Matt")).json.token;
+  for (const kind of ["invite", "organizer", "resume"]) {
+    const token = kind === "invite" ? seatZeroToken : seatZeroToken;
+    const rotationId = newCmdId(`rotate-${kind}`);
+    const result = await send(s.tableId, token, { type: "rotateCode", kind }, { cmdId: rotationId });
+    assert.equal(result.status, 200, result.text);
+    assert.ok(result.json.projection.rotated.code, `${kind} replacement remains in its ack`);
+    const row = result.json.events.find((e) => e.type === "code.rotated");
+    assert.equal("grouped" in row.payload, false, `${kind} rotation does not publish its replacement`);
+    privateRotations.push(result.json.projection.rotated.code);
+    const retryToken = kind === "invite" ? seatZeroToken : (await enterAs(result.json.projection.rotated.code, "Matt")).json.token;
+    const retry = await send(s.tableId, retryToken, {
+      type: "move",
+      kind: kind === "invite" ? "watch" : "invite",
+    }, { cmdId: rotationId });
+    assert.equal(retry.json.replayed, true, `${kind} rotation replay returns the stored answer even when the retry names another verb`);
+    assert.deepEqual(retry.json.projection.rotated, result.json.projection.rotated);
+    if (kind === "invite") {
+      const otherSeatRetry = await send(s.tableId, first.json.token, { type: "move" }, { cmdId: rotationId });
+      assert.equal(otherSeatRetry.json.replayed, true, "the other seat replays the command, not its rotation");
+      assert.equal("rotated" in otherSeatRetry.json.projection, false, "the private replacement is not replayed to the other seat");
+      assert.equal(otherSeatRetry.text.includes(result.json.projection.rotated.code), false, "the private replacement is absent from the other seat's replay");
+    }
+    if (kind !== "invite") {
+      assert.equal(retryToken !== token, true, `${kind} rotation issued a fresh session for the retry`);
+      const stored = await store.listCodes(s.tableId);
+      const replacement = stored.find((row) => store.revealCode(row.sealedCode) === result.json.projection.rotated.code);
+      assert.equal(replacement.maxUses, 0, `${kind} rotation stays unbounded`);
+      seatZeroToken = retryToken;
+    }
+  }
+  const publicLog = await api("GET", `/w/${rotated.json.projection.rotated.code}/events`);
+  assert.equal(publicLog.status, 200, publicLog.text);
+  for (const code of privateRotations) {
+    assert.equal(publicLog.text.includes(code), false, "private replacement codes stay out of the public log");
+  }
   const old = await api("POST", "/api/resolve", { body: { code: watchOf(s) } });
   assert.equal(old.status, 404, "the retired link is not a door");
   assert.equal(failureOf(old), "rotated");
@@ -1172,17 +1222,19 @@ test("an unanswered draw offer lapses on the server's own tick, and is then unan
   assert.notEqual(again.json.projection.proposals[0].proposalId, g.proposalId, "as a new offer with a new deadline");
 });
 
-test("a watcher may ping, and a watcher never slides a table's TTL", async () => {
+test("a watcher may ping without cmdId over HTTP, and never slides a table's TTL", async () => {
   const g = await seededGame();
   const before = (await store.loadTable(g.id)).table;
   const watcher = await enterAs(g.watch);
-  const ping = await send(g.id, watcher.json.token, { type: "ping" }, { label: "ping" });
+  const ping = await api("POST", `/api/cmd/${g.id}`, { body: { type: "ping" }, token: watcher.json.token });
   assert.equal(ping.status, 200, ping.text);
   assert.deepEqual(ping.json.events, [], "a heartbeat writes nothing");
   assert.ok(ping.json.projection.table, "and answers with the current head");
   const after = (await store.loadTable(g.id)).table;
   assert.equal(Number(after.lastPlayerAt), Number(before.lastPlayerAt), "a watcher is not activity");
   assert.equal(Number(after.expiresAt), Number(before.expiresAt), "and never extends a table");
+  const withoutId = await api("POST", `/api/cmd/${g.id}`, { body: { type: "move", from: "e2", to: "e4" }, token: watcher.json.token });
+  assert.equal(failureOf(withoutId), "bad_command", "non-ping commands still require cmdId");
   // A player's command does slide it.
   await send(g.id, g.tokens.Matt, { type: "move", gameNo: 1, from: "a2", to: "a4" }, { label: "slide" });
   const slid = (await store.loadTable(g.id)).table;
@@ -1257,6 +1309,7 @@ test("an events range below the head is immutable, one that reaches it is not", 
   assert.equal(below.json.events.length, head - 1, "a closed range returns exactly that range");
   assert.deepEqual(below.json.events.map((e) => e.seq), [1, 2]);
   assert.deepEqual(below.json.events.map((e) => e.type), ["game.started", "game.move"]);
+  assert.equal(below.json.head, head - 1, "a sealed range reports its own stable end");
   const reaching = await api("GET", `/w/${p.watch}/events?g=1&from=1&to=${head}`);
   assert.equal(reaching.headers["cache-control"], "no-cache", "a range that touches the head can grow");
   const open = await api("GET", `/w/${p.watch}/events?g=1`);
@@ -1288,7 +1341,27 @@ test("an events range below the head is immutable, one that reaches it is not", 
   assert.equal(table.json.head, table.json.events.length, "the table stream reports its own length");
   assert.ok(!table.json.events.some((e) => e.type === "game.move"), "and no ply of the game's");
   assert.notEqual(table.json.stream, game, "two streams, two heads");
-});
+  await send(p.id, p.matt, { type: "move", from: "g1", to: "f3" }, { label: "after-sealed" });
+  const sealedAgain = await api("GET", `/w/${p.watch}/events?g=1&from=1&to=${head - 1}`);
+  assert.equal(sealedAgain.text, below.text, "a new event does not change an immutable response's bytes");
+ });
+
+ test("a finished game in intermission is not immutable while seat names can change", async () => {
+   const s = await newTable({ format: "bestOf", seriesLen: 3, sides: "fixed" });
+   const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
+   assert.equal(dana.status, 200, dana.text);
+   const over = await send(s.tableId, s.token, { type: "resign" }, { label: "intermission-pgn" });
+   assert.equal(over.status, 200, over.text);
+   const watch = codeOf(s.projection, "watch");
+   const file = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+   assert.equal(file.status, 200, file.text);
+   assert.equal(file.headers["cache-control"], "no-cache", "the next game can change seat names");
+   const left = await send(s.tableId, s.token, { type: "leave" }, { label: "leave-after-game" });
+   assert.equal(left.status, 200, left.text);
+   const changed = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
+   assert.equal(changed.status, 200, changed.text);
+   assert.notEqual(changed.text, file.text, "the export follows current seat names during intermission");
+ });
 
 test("the view route folds to a past seq, and a torn checkpoint is bad_state", async () => {
   const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]] });
@@ -2330,12 +2403,49 @@ test("a nudge is a row on the table stream, in cooldown, and never a credential"
   const logged = logRes.json;
   assert.equal(logged.events.filter((e) => e.type === "presence.nudged").length, 1, "the refusal wrote no second row");
 
+  const otherSeat = await send(p.id, p.dana, { type: "nudge" }, { label: "nudgedana1" });
+  assert.equal(otherSeat.status, 200, otherSeat.text);
+  const seatZeroAgain = await send(p.id, p.matt, { type: "nudge" }, { label: "nudge3" });
+  assert.equal(failureOf(seatZeroAgain), "bad_command", "seat 0 keeps its own cooldown after seat 1 nudges");
+  assert.match(seatZeroAgain.json.message, /a new nudge waits 120 s/, seatZeroAgain.text);
+
   // The whole point of a row rather than a frame: the seat that was away still
   // finds the ask when it comes back, through its own resume code.
   const back = await enterAs(p.resume1, "Dana");
   assert.equal(back.status, 200, back.text);
   assert.ok(JSON.stringify(back.json).includes("presence.nudged"), "the catch-up carries the nudge");
-  assert.equal(back.json.projection.table.lastNudge.from, 0, "and the projection says who asked");
+  assert.equal(back.json.projection.table.lastNudge.from, 1, "and the projection says who asked most recently");
+  // The HTTP server has its own actor registry. Load a fresh actor in this
+  // process, with the newer envelope field removed to exercise the legacy
+  // fallback. The dynamic imports must stay after the database environment is
+  // initialized above because db.js captures PrismaClient at module load.
+  const legacy = JSON.parse((await store.loadTable(p.id)).table.pending);
+  delete legacy.nudgesBySeat;
+  await store.setTablePending(p.id, legacy);
+  await import("../dist/games/chess.js");
+  const { actorForTable } = await import("../dist/actors.js");
+  const reloaded = await actorForTable(p.id);
+  const reloadedSeat = await reloaded.enter({ code: p.resume1, name: "Dana" });
+  await assert.rejects(
+    () => reloaded.command(reloadedSeat.token, "nudge", { cmdId: "nudgedana-reload" }),
+    (error) => error.code === "bad_command" && /a new nudge waits 120 s/.test(error.message),
+    "seat 1 cooldown is reconstructed from the log",
+  );
+  const reloadedMatt = await reloaded.enter({ code: p.resume0, name: "Matt" });
+  await assert.rejects(
+    () => reloaded.command(reloadedMatt.token, "nudge", { cmdId: "nudgeMatt-reload" }),
+    (error) => error.code === "bad_command" && /a new nudge waits 120 s/.test(error.message),
+    "seat 0 cooldown is reconstructed independently",
+  );
+  legacy.lastNudge.at = "not-a-number";
+  await store.setTablePending(p.id, legacy);
+  const malformedLegacy = new (await import("../dist/actors.js")).TableActor(p.id);
+  const malformedSeat = await malformedLegacy.enter({ code: p.resume1, name: "Dana" });
+  await assert.rejects(
+    () => malformedLegacy.command(malformedSeat.token, "nudge", { cmdId: "nudgeMalformedReload" }),
+    (error) => error.code === "bad_command" && /a new nudge waits 120 s/.test(error.message),
+    "an invalid legacy timestamp falls back to the log instead of bypassing cooldown",
+  );
 
   // A watcher may read the nudge and may not send one, and the row leaks no code.
   const watcher = await enterAs(p.watch);
@@ -2368,7 +2478,7 @@ test("?format=pgn renders the log as a file, and format=json is byte-for-byte to
   const file = await api("GET", `/w/${p.watch}/events?g=1&format=pgn`);
   assert.equal(file.status, 200, file.text);
   assert.equal(file.headers["content-type"], "text/plain; charset=utf-8");
-  assert.equal(file.headers["cache-control"], "public, max-age=31536000, immutable", "this game has its game.ended row, so these bytes are final");
+  assert.equal(file.headers["cache-control"], "no-cache", "a finished table can rematch back to live");
   const lines = file.text.split("\n");
   assert.equal(lines[0], '[Event "Matt vs Dana"]', "the table's own name");
   assert.match(lines[1], /^\[Site "http:\/\/127\.0\.0\.1:\d+\/w\/[0-9A-Z]{7}"\]$/, `the door this was read on: ${lines[1]}`);
@@ -2748,7 +2858,7 @@ test("a dark game's log is redacted while it runs and whole the moment it ends",
   assert.equal(afterPinned.headers["cache-control"], "public, max-age=31536000, immutable", "and now the range is pinnable");
   const afterFile = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
   assert.equal(afterFile.status, 200, afterFile.text);
-  assert.equal(afterFile.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.equal(afterFile.headers["cache-control"], "no-cache", "a finished table can rematch back to live");
   assert.ok(afterFile.text.includes("1.e4"), "the file is whole too");
   assert.ok(afterFile.text.includes('[Result "1-0"]'), "black resigned, so white wins");
   assert.equal((await api("GET", `/w/${watch}/events?g=1`, { token: s.token })).json.redacted, undefined, "including to the seat that played the game");
@@ -3104,6 +3214,9 @@ test("a decided series can be run back: rematch reaches its verdict", async () =
   assert.equal(offer.status, 200, `rematch propose on a decided series was refused: ${offer.status} ${offer.text.slice(0, 160)}`);
   const offerId = offer.json.projection.table.offer?.id;
   assert.ok(offerId, "the offer is open");
+  const watch = codeOf(s.projection, "watch");
+  const finishedPgn = await api("GET", `/w/${watch}/events?g=2&format=pgn`);
+  assert.equal(finishedPgn.headers["cache-control"], "no-cache", "the decided table can still rematch");
   const accepted = await send(s.tableId, dana.json.token, { type: "respond", proposalId: offerId, accept: true }, { label: "rm-accept" });
   assert.equal(accepted.status, 200, `rematch accept failed: ${accepted.status} ${accepted.text.slice(0, 160)}`);
   assert.equal(accepted.json.projection.table.seriesResult, null, "the series result is cleared");
@@ -3111,6 +3224,12 @@ test("a decided series can be run back: rematch reaches its verdict", async () =
   // And a move on the new game works: the table is live again.
   const moved = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e4" }, { label: "rm-move" });
   assert.equal(moved.status, 200, `a move after the rematch failed: ${moved.status} ${moved.text.slice(0, 160)}`);
+  const livePgn = await api("GET", `/w/${watch}/events?g=2&format=pgn`);
+  assert.equal(livePgn.headers["cache-control"], "no-cache", "rematch made the table live again");
+  const left = await send(s.tableId, dana.json.token, { type: "leave" }, { label: "rm-leave" });
+  assert.equal(left.status, 200, left.text);
+  const changedPgn = await api("GET", `/w/${watch}/events?g=2&format=pgn`);
+  assert.notEqual(changedPgn.text, livePgn.text, "seat names can change after the old PGN was read");
 });
 
 test("a seriesLen beyond the column is clamped, not a 500", async () => {

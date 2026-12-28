@@ -323,9 +323,11 @@ Anchor: `hiddenLogFields` and `hidesInformation` in `src/chess/module.ts` (the f
 list, and `[]` for a variant that hides nothing), both declared as optional members in
 `src/games/index.ts`; and in `src/hiding.ts` the handle (`hidingFor`), the two
 per-stream answers (`keysForGame`, `keysForTable`), the render (`redactRows`) and the
-freshness answer a cache header is judged from (`gameIsFinal`), which `src/actors.ts`
-applies on the fan-out, the tails, the acks and the projection and `src/api.ts`
-applies on the read that answers `GET /w/:code/events`, whose rows also serve
+freshness answer a cache header is judged from (`gameIsFinal`), which the row-level
+hiding rules use for fan-out, tails, acks and projections. `src/api.ts` now applies a
+separate table-status rule to PGN: only `expired`/`cancelled` is immutable because an
+accepted rematch can return a finished table to `live`; it applies on the read that
+answers `GET /w/:code/events`, whose rows also serve
 `GET /w/:code/stream`'s catch-up tail. `store.gameEndedAt` / `store.hasEndedGame` are
 the two indexed reads the verdicts are built from; they read the `series.endedAt`
 that the transaction writing a game's `game.ended` row stamps, so "this game has had
@@ -412,14 +414,15 @@ one player made. `shorten` is refused outright when it would flag someone on the
 spot (`that would leave black with -40 s`), because an offer cannot take a win away
 from a seat that already had it.
 
-`swapSides` is refused for a reason that is not a missing feature, and the reason is
-the deliverable. A table's colours are *derived* - `colorsForGame` in `src/actors.ts`
-computes them from the sides rule, the seed and the game number, and the comment on
-that function says why it is never `Math.random`: replaying the log must put the
-same colour behind the same seat. A mid-series swap is therefore a change to the
-derivation, and a log whose replay no longer reproduces the colours is a log that
-has started lying. If `swapSides` ever ships it is a `sidesSwapped` row that the
-derivation reads, not a config edit.
+`swapSides` is refused with the explicit message `swapSides would change the colour
+derivation used by replay; seat colours are derived from the table's sides policy,
+seed, and game number`. A table's colours are *derived* - `colorsForGame` in
+`src/actors.ts` computes them from the sides rule, the seed and the game number,
+and the comment on that function says why it is never `Math.random`: replaying the
+log must put the same colour behind the same seat. A mid-series swap is therefore
+a change to the derivation, and a log whose replay no longer reproduces the colours
+is a log that has started lying. If `swapSides` ever ships it is a `sidesSwapped`
+row that the derivation reads, not a config edit.
 
 Anchor: `colorsForGame` in `src/actors.ts`, the accepted-offer path of `apply` in
 `src/chess/module.ts`, and `TableActor.propose` in `src/actors.ts` (the gate the

@@ -161,10 +161,8 @@ export class Door {
     // alike). Wiring them a second time here would put TWO listeners on every
     // tip button, and one press would toggle the pin on and straight back off.
 
-    // The door's three big verbs. Each is a plain button: the first opens the
-    // new-table card, the second focuses the code box the verbs sit above, and
-    // the third re-reads the live strip and walks the focus ring to its first
-    // row.
+    // The door's four big verbs. The first three are wired here; main.ts wires
+    // quick match. Each is a plain button with its own pane or navigation.
     on("btnPlayFriend", () => {
       this.show("new");
       focusField("inpMyName");

@@ -11,7 +11,7 @@ import { defaultLobbyConfig, initLobby } from "./lobby.js";
 // request is served: the registry itself (`games/index.ts`) holds nothing until
 // a leaf like this one runs.
 import "./games/chess.js";
-import { startHeartbeat } from "./actors.js";
+import { startHeartbeat, stopHeartbeat } from "./actors.js";
 
 import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,9 +78,8 @@ async function main(): Promise<void> {
 
   const { app, close, upgrade } = createApp(publicDir);
 
-  // The clock driver (1 s, so a flag lands within a second of the wall clock)
-  // and the expiry sweep (60 s). Both are unref'd: they keep nothing alive that
-  // a shutdown is waiting for.
+  // The clock driver (1 s, so a flag lands within a second of the wall clock).
+  // It is unref'd; createApp owns the separate 60 s expiry-sweep timer.
   startHeartbeat();
 
   // `upgrade` is an http.Server event: Express is not a server and never sees
@@ -102,6 +101,7 @@ async function main(): Promise<void> {
     // Sockets first, then the listener, then the pool. A long-lived SSE or WS
     // would otherwise hold the listener open until its idle timeout.
     close();
+    stopHeartbeat();
     server.close(() => {
       void prisma.$disconnect().finally(() => process.exit(0));
     });

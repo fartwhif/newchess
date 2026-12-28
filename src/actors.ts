@@ -162,11 +162,10 @@ interface Envelope {
   offer: { id: string; kind: string; bySeat: Seat; openedAt: number } | null;
   /** When each seat's last player connection dropped; null while present. */
   absentSince: (number | null)[];
-  /** The last nudge on this table: who asked, who was asked, and when. It is the
-   *  cooldown's own record, which is why it lives in the envelope beside the offer
-   *  rather than in a column of its own; an unanswered nudge is still a nudge somebody
-   *  sent, so nothing clears it but a newer one. */
+  /** The latest nudge on this table, retained for the existing projection field. */
   lastNudge: { to: Seat; from: Seat; at: number } | null;
+  /** The latest nudge written by EACH seat, used for that seat's cooldown. */
+  nudgesBySeat: { 0: number | null; 1: number | null };
   /** The session-token hashes this table admitted through an `organizer` code, newest
    *  last. Listing a table is the organizer authority's, and that authority arrives on
    *  a code, so the record of which sessions carried one has to outlive a restart -
@@ -188,6 +187,7 @@ function freshEnvelope(): Envelope {
     offer: null,
     absentSince: [null, null],
     lastNudge: null,
+    nudgesBySeat: { 0: null, 1: null },
     organizerTokens: [],
   };
 }
@@ -642,6 +642,7 @@ export class TableActor {
         // read defensively because the envelope is a JSON column a hand-edit can
         // reach, and a wrong SHAPE here must not become a crash inside a command.
         lastNudge: nudgeOf(parsed.lastNudge),
+        nudgesBySeat: await this.nudgesBySeatFromLog(parsed),
         organizerTokens: Array.isArray(parsed.organizerTokens)
           ? parsed.organizerTokens.filter((t): t is string => typeof t === "string")
           : [],
@@ -689,6 +690,39 @@ export class TableActor {
     }
     this.state = st;
     return st;
+  }
+
+  /** Rebuild cooldown timestamps from persisted rows for older envelopes. */
+  private async nudgesBySeatFromLog(parsed: Partial<Envelope>): Promise<{ 0: number | null; 1: number | null }> {
+    const fallback: { 0: number | null; 1: number | null } = { 0: null, 1: null };
+    const legacyNudge = nudgeOf(parsed.lastNudge);
+    for (const seat of [0, 1] as Seat[]) {
+      const saved = parsed.nudgesBySeat?.[seat];
+      if (typeof saved === "number" && Number.isFinite(saved)) {
+        fallback[seat] = saved;
+      } else if (legacyNudge?.from === seat) {
+        fallback[seat] = legacyNudge.at;
+      }
+    }
+    const saved = parsed.nudgesBySeat;
+    const complete =
+      (saved?.[0] === null || (typeof saved?.[0] === "number" && Number.isFinite(saved[0]))) &&
+      (saved?.[1] === null || (typeof saved?.[1] === "number" && Number.isFinite(saved[1])));
+    if (complete) {
+      return fallback;
+    }
+    const rows = await store.readEventsFrom(store.tableStream(this.tableId), 1);
+    for (const row of rows) {
+      if (row.type !== "presence.nudged" || !row.payload || typeof row.payload !== "object") {
+        continue;
+      }
+      const payload = row.payload as { bySeat?: unknown; seat?: unknown };
+      const from = asSeat(typeof payload.bySeat === "number" ? payload.bySeat : null);
+      if (from !== null) {
+        fallback[from] = row.ts;
+      }
+    }
+    return fallback;
   }
 
   /**
@@ -1302,17 +1336,18 @@ export class TableActor {
     return this.enqueue("cmd", async () => {
       const session = await this.sessionFor(token);
       const st = await this.load();
+      // `ping` is the one verb that needs no seat and writes nothing, so it is
+      // answered before the seat gate: a watcher heartbeats too. It is answered
+      // before the expiry refresh as well, on purpose - a spectator's ping must
+      // not keep a table alive the way a player's activity does. HTTP ping needs
+      // no cmdId; every other command below does.
+      if (type === "ping") {
+        return await this.pingNow(token);
+      }
       const cmdId =
         typeof body.cmdId === "string" && /^[0-9A-Za-z_-]{8,64}$/.test(body.cmdId) ? body.cmdId : "";
       if (!cmdId) {
         throw new CommandError("bad_command", "every command needs a cmdId of 8-64 id characters");
-      }
-      // `ping` is the one verb that needs no seat and writes nothing, so it is
-      // answered before the seat gate: a watcher heartbeats too. It is answered
-      // before the expiry refresh as well, on purpose - a spectator's ping must
-      // not keep a table alive the way a player's activity does.
-      if (type === "ping") {
-        return await this.pingNow(token);
       }
       // `setListed` is the one verb whose authority is a CREDENTIAL and not a seat, so
       // it is judged before the seat gate below. A session that came in through a watch
@@ -1342,11 +1377,15 @@ export class TableActor {
         // Freezing whichever rendering was current when the command first landed
         // is what made a retry disagree with that read about one seq.
         const stored = eventsFromAck(replayed.ack);
+        const projection = await this.projection(st, "player", seat);
+        if (stored.rotated && (stored.rotated.kind === "watch" || stored.rotatedBy === seat)) {
+          projection.rotated = stored.rotated;
+        }
         return {
           ok: true,
           seq: replayed.seq,
           events: redactRows(stored.events as { payload: unknown }[], await this.ackKeys(st, stored.gameNo)),
-          projection: await this.projection(st, "player", seat),
+          projection,
           replayed: true,
         };
       }
@@ -1595,7 +1634,7 @@ export class TableActor {
     // `intermission` is a phase the DIRECTORY can read, and a table whose column
     // still said `live` while its own log said `intermission.started` would read
     // as a game in play to every reader of `/api/live`. The actor's belief follows
-    // the write, which is what `finishSeries`' own `setTableStatus` pair does.
+    // the same guarded write.
     st.table.status = "intermission";
     return {
       seq: onTable.seq,
@@ -1638,8 +1677,7 @@ export class TableActor {
       type: "table.finished",
       payload: { reason: st.env.seriesResult.reason, winnerSeat: leader, wins: w, games: st.env.games },
     });
-    const res = await this.commitTable(tail, null, { on: false, at: nowMs() });
-    await store.setTableStatus(this.tableId, "finished");
+    const res = await this.commitTable(tail, null, { on: false, at: nowMs() }, "finished");
     st.table.status = "finished";
     return { seq: res.seq, events: res.events, projection: await this.projection(st, "watcher", null) };
   }
@@ -1753,12 +1791,14 @@ export class TableActor {
     if (kind === "endSeries" && st.env.gameNo === 0) {
       throw new CommandError("bad_command", "nothing has been played yet, so there is nothing to end");
     }
-    // `swapSides` is the one vocabulary verb left refused here, and it is refused
-    // because no module implements it: a colour swap is a fact about whose clock is
-    // running, and only the module knows that. `extend`/`shorten` passed through to it
-    // above.
+    // `swapSides` changes the derivation that makes replay deterministic: colours
+    // come from the sides policy, colour seed, and game number, not from a mutable
+    // per-series field. `extend`/`shorten` pass through to the module above.
     if (kind === "swapSides") {
-      throw new CommandError("bad_command", `"${kind}" is not available in this build`);
+      throw new CommandError(
+        "bad_command",
+        "swapSides would change the colour derivation used by replay; seat colours are derived from the table's sides policy, seed, and game number",
+      );
     }
     st.env.offer = { id: hashId(`${cmdId}:${seat}:${kind}`), kind, bySeat: seat, openedAt: nowMs() };
     const res = await this.commitTable(
@@ -1827,8 +1867,7 @@ export class TableActor {
       st.env.absentSince = [null, null];
       const second = await this.commitTable([
         { actor: "server", type: "series.restarted", payload: { fromGameNo: st.env.gameNo + 1, wins: winsOf(st.env) } },
-      ]);
-      await store.setTableStatus(this.tableId, "live");
+      ], null, null, "live");
       st.table.status = "live";
       await this.maybeStartGame(st);
       const later = await store.readEvents(store.tableStream(this.tableId), second.seq + 1, st.seq - 1);
@@ -1850,8 +1889,8 @@ export class TableActor {
       [{ actor: "server", type: "table.finished", payload: { reason, winnerSeat: leader, wins: w, games: st.env.games } }],
       null,
       { on: false, at: nowMs() },
+      "finished",
     );
-    await store.setTableStatus(this.tableId, "finished");
     st.table.status = "finished";
     return { seq: last.seq, events: last.events, projection: await this.projection(st, "player", seat) };
   }
@@ -1940,7 +1979,13 @@ export class TableActor {
           // button: a replay has to be able to tell who a new invite is a door
           // to, and a rotated watch link is nobody's. `bySeat` names the presser.
           type: "code.rotated",
-          payload: { kind, seat: targetSeat, bySeat: seat, generation, grouped: groupCode(canon) },
+          payload: {
+            kind,
+            seat: targetSeat,
+            bySeat: seat,
+            generation,
+            ...(kind === "watch" ? { grouped: groupCode(canon) } : {}),
+          },
         },
       ],
       cmdId,
@@ -2003,7 +2048,7 @@ export class TableActor {
    * row asks nothing to outlive anything).
    *
    * The cooldown is per seat and judged from the row that seat already wrote
-   * (`env.lastNudge`), never from a per-IP counter: whoever holds the public watch link
+   * (`env.nudgesBySeat`), never from a per-IP counter: whoever holds the public watch link
    * must not be able to freeze a player out of their own game, which docs/protocol.md
    * §7 refuses outright. The request rate is already bounded by the `cmd` bucket, and
    * the two bound different things - the bucket bounds what a barrage costs, the
@@ -2015,10 +2060,10 @@ export class TableActor {
       throw new CommandError("bad_command", "nobody is seated in the other chair to nudge");
     }
     const at = nowMs();
-    const last = st.env.lastNudge;
-    if (last !== null && last.from === seat) {
+    const lastAt = st.env.nudgesBySeat[seat];
+    if (lastAt !== null) {
       const waitMs = NUDGE_COOLDOWN_SECONDS * 1000;
-      const spent = at - last.at;
+      const spent = at - lastAt;
       if (spent < waitMs) {
         throw new CommandError(
           "bad_command",
@@ -2027,6 +2072,7 @@ export class TableActor {
       }
     }
     st.env.lastNudge = { to: other, from: seat, at };
+    st.env.nudgesBySeat[seat] = at;
     const res = await this.commitTable(
       [{ actor: `seat${seat}`, type: "presence.nudged", payload: { seat: other, bySeat: seat } }],
       cmdId,
@@ -2100,7 +2146,7 @@ export class TableActor {
     // The table stream's row, and the STATUS the table is in now: `live` whether
     // this came from a lobby or out of an intermission, written in the same guarded
     // commit as the row that says a game started. The old shape wrote the row
-    // first and then `setTableStatus` only when the status happened to be `lobby`,
+    // first and then a separate status update only when the status happened to be `lobby`,
     // so a table whose second game opened left its column saying `intermission`
     // after its own log said `game.started` - and the directory, which reads the
     // column and never the log, published that.
@@ -2204,6 +2250,9 @@ export class TableActor {
         seq: ack.seq,
         gameNo,
         events: ack.events,
+        ...(ack.projection && typeof ack.projection === "object" && "rotated" in ack.projection
+          ? { rotated: ack.projection.rotated }
+          : {}),
       });
     } catch (e) {
       console.error(`settle ${this.tableId}/${cmdId}: ${(e as Error).message}`);
@@ -2603,7 +2652,7 @@ export class TableActor {
    * directory reads (`listListed` filters on it) and a log row cannot answer for
    * itself without a per-row read of the stream's tail, so the write that KNOWS
    * (`afterGameEnd` writing `intermission`, `maybeStartGame` writing `live`) says
-   * so here rather than through `setTableStatus` after the fact - the same
+   * so here rather than through a separate status update - the same
    * reasoning `pending` and `listed` already ride on for. Null leaves the column
    * alone, which is every commit that decides nothing about it.
    */
@@ -2883,8 +2932,15 @@ function seatToMoveFrom(module: GameModule, state: unknown): SeatOrNone {
  * number they were answered against (`null` for a record written before an ack named one,
  * which `ackKeys` reads as "hide as much as this table currently hides").
  */
-function eventsFromAck(ack: string): { events: unknown[]; gameNo: number | null } {
-  const none = { events: [] as unknown[], gameNo: null };
+function eventsFromAck(
+  ack: string,
+): {
+  events: unknown[];
+  gameNo: number | null;
+  rotated?: { kind: string; code: string; grouped: string };
+  rotatedBy?: Seat;
+} {
+  const none: { events: unknown[]; gameNo: number | null; rotatedBy?: Seat } = { events: [], gameNo: null };
   let parsed: unknown;
   try {
     parsed = JSON.parse(ack);
@@ -2897,8 +2953,29 @@ function eventsFromAck(ack: string): { events: unknown[]; gameNo: number | null 
   const rec = parsed as Record<string, unknown>;
   const at = typeof rec.gameNo === "number" && Number.isFinite(rec.gameNo) ? Math.trunc(rec.gameNo) : null;
   const events = rec.events;
-  return { events: Array.isArray(events) ? events : [], gameNo: at === null || at < 1 ? null : at };
-}
+  const rotated = rec.rotated;
+  const validRotated = rotated && typeof rotated === "object" &&
+    typeof (rotated as Record<string, unknown>).kind === "string" &&
+    typeof (rotated as Record<string, unknown>).code === "string" &&
+    typeof (rotated as Record<string, unknown>).grouped === "string"
+    ? rotated as { kind: string; code: string; grouped: string }
+    : undefined;
+  const rows = Array.isArray(events) ? events : [];
+  let rotatedBy: Seat | undefined;
+  if (validRotated) {
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const event = row as { type?: unknown; payload?: unknown };
+      if (event.type !== "code.rotated" || !event.payload || typeof event.payload !== "object") continue;
+      const payload = event.payload as Record<string, unknown>;
+      if (payload.kind === validRotated.kind && (payload.bySeat === 0 || payload.bySeat === 1)) {
+        rotatedBy = payload.bySeat;
+        break;
+      }
+    }
+  }
+  return { events: rows, gameNo: at === null || at < 1 ? null : at, rotated: validRotated, rotatedBy };
+ }
 
 /**
  * `revokedAt` is one write with two meanings, and a holder needs the right one:
@@ -3087,9 +3164,8 @@ export async function createActor(input: CreateInput): Promise<{ actor: TableAct
 // -------------------------------------------------------------- housekeeping
 
 let tickTimer: ReturnType<typeof setInterval> | null = null;
-let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
-/** The clock driver (1 s) and the expiry sweep (60 s), on this process's clock. */
+/** The clock driver (1 s), on this process's clock. The expiry sweep belongs to createApp. */
 export function startHeartbeat(periodMs = TICK_PERIOD_MS): void {
   if (tickTimer) {
     return;
@@ -3106,20 +3182,12 @@ export function startHeartbeat(periodMs = TICK_PERIOD_MS): void {
     void import("./lobby.js").then((m) => m.tickLobby()).catch(() => undefined);
   }, periodMs);
   tickTimer.unref?.();
-  sweepTimer = setInterval(() => {
-    void sweep();
-  }, 60_000);
-  sweepTimer.unref?.();
 }
 
 export function stopHeartbeat(): void {
   if (tickTimer !== null) {
     clearInterval(tickTimer);
     tickTimer = null;
-  }
-  if (sweepTimer !== null) {
-    clearInterval(sweepTimer);
-    sweepTimer = null;
   }
 }
 

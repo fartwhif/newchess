@@ -12,6 +12,9 @@ set -e
 gen_key() { # <env-name> <volume-file>
   local name="$1" file="$2"
   if [ -n "${!name}" ]; then
+    printf '%s="%s"\n' "${name}" "${!name}" > "${file}.tmp"
+    mv "${file}.tmp" "${file}"
+    export "${name}"
     return 0
   fi
   if [ ! -s "${file}" ]; then

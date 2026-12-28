@@ -6,8 +6,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "build:client": "cd client && npx tsc -p tsconfig.json && npx webpack --config webpack.config.js --mode production",
+    "build:client:test": "cd client && npx tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "test": "tsc -p tsconfig.json && node --test test/*.test.js",
+    "test": "npm run build && npm run build:client:test && node --test test/*.test.js",
     "verify": "bash scripts/verify.sh"
   },
   "dependencies": {

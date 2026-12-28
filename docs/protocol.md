@@ -169,9 +169,11 @@ inside its own output, so a leaked row cannot be reversed into its code.
 `CODE_LOOKUPS_KEY` and `CODE_SEAL_KEY` are 32-byte hex, read once at startup by
 `loadCodeKeys`; a missing key stops the process rather than becoming a
 per-process random key, because codes minted before a restart would otherwise
-stop resolving. `entrypoint.sh` generates each one onto the data volume on
-first boot and reuses it after. Rotating either value is a link-destroying
-event, not a config tweak.
+stop resolving. `entrypoint.sh` generates each missing key onto the data volume
+on first boot and reuses it after. An externally supplied key is also persisted
+to its volume file, so a later container can reuse it. Rotating the lookup key
+makes old codes unresolvable. Rotating only the seal key leaves lookup
+resolvable but makes stored display copies unreadable.
 
 A live session can re-reveal its own code: the server decrypts `sealedCode` on
 request, for the principal that holds it, and only in that principal's
@@ -193,6 +195,12 @@ same kind, retires the old row, and bumps a `generation`:
   purpose, because the credential at risk was the link and a token never
   travels in a URL. The old door, its log, its view and its stream all answer
   `rotated` (404) from then on, so a bookmarked old link stops being read.
+
+Resume and organizer rotations are reusable (`maxUses: 0`), as is watch rotation;
+invite and join replacements remain single-use (`maxUses: 1`). A rotation's
+replacement is returned in `.projection.rotated` and stored in the settled ack for
+idempotent replay. Only watch rotation includes `grouped` in the public
+`code.rotated` event; private replacements do not leak into that payload.
 
 A retired row admits nobody: a spend-once row that used up its claim answers
 `claimed`, a rotated `join`/`invite` answers `revoked`, a rotated
@@ -373,14 +381,14 @@ requires `type` to sit flat too (it does, in the flat spelling).
 |`leave`|`{cmdId}`|vacates the seat, keeps the table|
 |`nudge`|`{cmdId}`|player-only; asks the other seat to come back|
 |`setListed`|`{on,cmdId}`|only a session admitted by an organizer code|
-|`ping`|socket `{}`, HTTP `{cmdId}`|presence heartbeat; writes nothing|
+|`ping`|socket `{}`, HTTP `{}`|presence heartbeat; writes nothing; no `cmdId` required|
 
 `gameNo` on `move` defaults to the game in play. `ready` is pressed in an
 intermission, and both seats must press it, so neither side starts a game the
 other is not in. `resign` is unilateral. `ping` refreshes the session's idle
 window, writes nothing, and never slides the table's TTL - and it needs no
-`cmdId` over the socket (it is answered before the command path) but does over
-HTTP, where a body without one is 400 `bad_command`.
+`cmdId` on either transport (it is answered before the command path). Other
+commands still require a valid `cmdId`; a missing one is 400 `bad_command`.
 
 `propose` kinds, by who answers them: `draw`, `takeback`, `extend` and `shorten`
 are answered by the **game module**, because what they change is this game's state
@@ -424,11 +432,14 @@ row the derivation reads, not a config edit.
 refused `not_your_seat` like any other verb. It refuses when nobody is seated in
 the other chair (`nobody is seated in the other chair to nudge`) and inside its
 cooldown: `you nudged them 40 s ago - a new nudge waits 120 s`. The cooldown is
-`NUDGE_COOLDOWN_SECONDS` (default 120) and is judged from the row that seat
-already wrote, not from a per-IP counter - a per-table or per-IP lockout would let
-anybody holding the public watch link freeze a player out of their own game (§7
-refuses that shape), and the nudge is per seat for the same reason. It rides the
-`cmd` bucket as well: the bucket bounds the request, the cooldown bounds the ask.
+`NUDGE_COOLDOWN_SECONDS` (default 120) and is judged independently for each seat,
+not from a per-IP counter or from the most recent nudge by the other seat. The
+latest timestamp per seat is stored in the table envelope as `nudgesBySeat`; when
+loading an older envelope, missing values fall back to `lastNudge` and then to the
+timestamp of each seat's `presence.nudged` log rows. A per-table or per-IP lockout
+would let anybody holding the public watch link freeze a player out of their own
+game (§7 refuses that shape). The request also rides the `cmd` bucket: the bucket
+bounds the request rate, and the cooldown bounds the ask.
 
 `setListed` is `{on:true|false}`. The finished-table gate answers first for free;
 past it, only a session admitted by an **organizer** code may use it - a session
@@ -485,8 +496,8 @@ browser history, and in anything that logs the page. Measured: an oversize body
 large", malformed JSON 400 "that body is not JSON", and a mistyped code in an
 `enter` body prints no trace of the code it was given.
 
-`code` names and the HTTP status each carries, exactly as `src/api.ts`'s
-`STATUS` map has them:
+CommandError codes use `src/api.ts`'s `STATUS` map. Direct route handlers also
+return `rate_limited` (429), `unknown_path` (404), and unexpected 500 `bad_state`:
 
 |status|codes|
 |---|---|
@@ -498,6 +509,8 @@ large", malformed JSON 400 "that body is not JSON", and a mistyped code in an
 ||`unknown_variant`|
 |404|`unknown`, `unknown_table`, `expired`, `rotated`, `revoked`,|
 ||`unknown_path` (the no-route handler)|
+|429|`rate_limited` (the per-IP bucket handler)|
+|500|`bad_state` (unexpected uncaught server errors)|
 
 `not_your_turn` is 409 rather than 400 on purpose: it is what the nineteen
 losing commands of a race get, so a client that retries on 409 is right about
@@ -587,8 +600,8 @@ are `(streamId, seq, ts, actor, type, payload)`; `actor` is `server` or
 ||||`reason:"expired", scope, kind`|
 |`series.restarted`|table|server|`fromGameNo, wins`|
 |`table.finished`|table|server|`reason, winnerSeat, wins, games`|
-|`code.rotated`|table|seat N|`kind, seat, bySeat, generation,`|
-||||`grouped`|
+|`code.rotated`|table|seat N|`kind, seat, bySeat, generation`|
+||||plus `grouped` only for watch rotation|
 
 `table.created`'s `clocks` is `{w,b,perMove}` (`perMove` null when the table set
 no deadline) and its `start` is the normalized FEN string, or null for the
@@ -663,8 +676,10 @@ rights and the ep square or `-`), and it is what lets the server - not a client
 all three. Older coordinate rows are rendered with derived notation when the
 position can be replayed, and otherwise retain their stored text. `code.rotated`'s
 `seat` names the row that was replaced (null for a watch link, the other seat for
-an invite) and `bySeat` the player who pressed it; only `grouped` is logged,
-because a new code is not public to watchers.
+an invite) and `bySeat` the player who pressed it. Only watch rotation publishes
+`grouped` in the log row. A replacement's canonical code and grouped form remain
+in the rotating principal's acknowledgement and its settled replay; private
+replacements are not copied into the public log.
 
 A game-ending command writes the game's rows on the game stream and the
 table's tail (`game.ended` with `gameNo`, then `intermission.started` or
@@ -884,17 +899,16 @@ which is also the server's evidence that a seat is present (see section 8).
 
 |path|`Cache-Control`|
 |---|---|
-|anything under `/api/`|`no-store`, set before the handler|
-||runs, so failures carry it too|
-|`GET /api/live`|`no-cache`, and **no** `Vary`: one|
-||url, one byte sequence, for every reader|
+|`/api/`|`no-store`, set before the handler|
+||runs, so successes and failures carry it too|
+|`GET /api/live` successful response|`no-cache`, and **no** `Vary`: one|
+||url, one byte sequence, for every reader; errors keep `no-store`|
 |the door and `/events` at or above the head|`no-cache`|
 |`/events` with `to` below the head|`public, max-age=31536000,`|
 ||`immutable` - **except** on a range whose|
-||read withheld anything, which is `no-cache`|
-|`/events?format=pgn` of a game whose rows|`public, max-age=31536000, immutable`|
-|can no longer change (see below), while its|while its game runs on a table that is|
-|game runs|still playing|
+||read withheld anything, which is `no-cache`. A sealed response|
+||reports the requested `to` as its stable `head`.|
+|`/events?format=pgn` when the table is `expired` or `cancelled`|`public, max-age=31536000, immutable`; otherwise `no-cache`|
 |`/w/<watch>/view?seq=` (a replay read)|`no-cache` plus `Vary: Authorization`|
 |`/main.<content-hash>.js`|`public, max-age=31536000, immutable`|
 |other static|`public, max-age=0` (express's default, measured)|
@@ -923,17 +937,16 @@ has had its last word. `format=json` is
 today's JSON, and an absent `format` is byte-for-byte what it is today. A format
 the game does not answer is 400 `bad_command`.
 
-The render's cache rule is the export's seal, and it is asked of the STORED rows
-(`hiding.gameIsFinal`, which reads the `series.endedAt` the same transaction that
-writes a game's `game.ended` row stamps, or answers "this table has stopped
-playing"), never of an actor's live belief - an actor's cache would have to guess,
-and "this file never changes again" is exactly the kind of claim that must not be
-a guess. A sealed game gets a year with `immutable`; a running game gets
-`no-cache`, and so does a below-head JSON range whose game is still hiding
-information, because the day that game ends the same url answers whole rows and an
-immutable copy taken that morning would otherwise serve a finished game as still
-hidden. `?format=pgn` is the only route on this server that consults the store
-before answering about a game, and that is the point of the question.
+The render's cache rule follows the stored table status. PGN is immutable only
+when the table is `expired` or `cancelled`; otherwise it is `no-cache`. A finished
+table can accept a rematch and return to `live`, and seat names can change during
+intermission, so neither a finished game nor a finished table makes its file immutable.
+A below-head
+JSON range whose game is still hiding information is also `no-cache`, because the
+day that game ends the same URL answers whole rows and an immutable copy taken
+that morning would otherwise serve a finished game as still hidden. For a sealed
+JSON range, `head` is the requested range end rather than the stream's current
+head; for an open or head-reaching read it remains the current head.
 
 `Vary` on the replay read is not decoration: ONE url now has two answers. Seat 0
 sees white below and seat 1 sees black below, because `myColor` (and the status
@@ -959,8 +972,9 @@ link lock the real player out of their own game.
 |---|---|---|---|
 |`resolve`|`POST /api/resolve`|10/min|5|
 |`enter`|`POST /api/enter`, `POST /api/create`|20/min|5|
-|`cmd`|`POST /api/cmd/<tableId>`, `POST /api/hello`|60/min|20|
-|`list`|`GET /api/live`|30/min|10|
+|`cmd`|`POST /api/cmd/<tableId>`, `POST /api/hello`, quick-match ready/leave/wait|60/min|20|
+|`list`|`GET /api/live`, `GET /api/lobby/status`|30/min|10|
+|`lobby`|`POST /api/lobby/join`|20/min|5|
 
 Measured from a fresh IP on a scratch server: 5 `resolve` calls, then 429; 5
 `enter` calls, then 429; 20 `cmd` calls, then 429. Every miss is the same
@@ -996,15 +1010,15 @@ forever, and every miss is the same shape, size and timing as every other miss:
 `{"ok":false,"code":"rate_limited","message":"too many attempts from here, slow down"}`.
 
 Guess odds, from the entropy table and the bucket above them, and not from any
-count of live tables (which nobody has measured): a `resume` code is a 60-bit
-space, so a random guess is about 1 in 10^18 per attempt, and the specs'
-"roughly 1 in 10^12" is the same space once a million live tables make a hit
-10^6 times likelier. A 40-bit `invite` behind 20/min is about 1 in 10^12 per
+count of live tables (which nobody has measured): a `resume` or `organizer` code
+is a 60-bit space, so a random guess is about 1 in 10^18 per attempt, and the
+specs' "roughly 1 in 10^12" is the same space once a million live tables make a
+hit 10^6 times likelier. A 40-bit `invite` behind 20/min is about 1 in 10^12 per
 guess for a single target, and the Tournament Spec's own figure for that class
 - about 1 in 10^7 per guess against 100 000 open codes - is the same arithmetic
 seen through many targets. `src/api.ts` states the single-target pair:
 60-bit resume against 20/min, about 1 in 10^18; 40-bit invite against 20/min,
-about 1 in 10^12. A `watch` code is the 48-bit public one, and no odds are quoted
+about 1 in 10^12. A `watch` code is the 30-bit public one, and no odds are quoted
 for it because it guards nothing secret: guessing one buys a read of a table whose
 link was already meant to be shared.
 
@@ -1098,7 +1112,9 @@ when the table has no clocks (the module now drops due offers before its early
 what this build says. What follows are the deviations that still hold in this
 build.
 
-1. **`rematch` is reachable; `swapSides` is refused on purpose.**
+1. **`rematch` is reachable; `swapSides` is refused on purpose with the explicit
+   message** `swapSides would change the colour derivation used by replay; seat
+   colours are derived from the table's sides policy, seed, and game number`.
    `propose {kind:"rematch"}` is only meaningful once a series is decided, and
    the finished-table gate used to refuse it before the rematch logic was
    reached - measured `403 game_over`, "this table is finished

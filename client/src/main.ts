@@ -43,6 +43,7 @@ import { wireKeys } from "./keys.js";
 import { MoveBar } from "./movebar.js";
 import { TablesView } from "./live.js";
 import { HistoryPanel, foldEventInto } from "./history.js";
+import { foldTableEvent } from "./results.js";
 import { PromotionPicker } from "./promotion.js";
 import { SharePanel } from "./share.js";
 import { wireScanner } from "./scanner.js";
@@ -678,27 +679,7 @@ class Page implements Client {
    * then replaces the whole thing with what the server actually believes.
    */
   private foldTable(p: Projection, ev: StreamEvent): Projection {
-    switch (ev.type) {
-      case "table.created":
-      case "seat.claimed":
-      case "seat.left":
-      case "seat.ready":
-      case "presence.joined":
-      case "presence.left":
-      case "presence.nudged":
-      case "game.started":
-      case "game.ended":
-      case "intermission.started":
-      case "table.finished":
-      case "proposal.opened":
-      case "proposal.resolved":
-      case "code.rotated":
-      case "table.listed":
-      case "table.expired":
-        return p;
-      default:
-        return p;
-    }
+    return foldTableEvent(p, ev);
   }
 
   /**

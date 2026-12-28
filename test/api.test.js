@@ -917,15 +917,17 @@ test("a move lands as an ack with its seq, its events and a fresh projection", a
   assert.ok(moved, `no game.move in ${res.text}`);
   assert.equal(moved.seq, res.json.seq, "the ack's seq is the seq of its last event");
   for (const field of [
-    "ply", "san", "from", "to", "from2", "to2", "piece", "captures", "ep", "castle",
+    "ply", "san", "fide", "uci", "from", "to", "from2", "to2", "piece", "captures", "ep", "castle",
     "promotes", "check", "mate", "stalemate", "at", "halfmove", "fullmove",
     "clocks", "castling", "epTarget", "posKey",
   ]) {
     assert.ok(field in moved.payload, `game.move payload has no ${field}`);
   }
-  // The `san` this server emits is the coordinate pair (ASCII, unambiguous, and
-  // reconstructible from from/to/promotes without a disambiguation pass).
-  assert.equal(moved.payload.san, "e2e4");
+  assert.equal(moved.payload.san, "e4");
+  assert.equal(moved.payload.fide, "e2e4");
+  assert.equal(moved.payload.uci, "e2e4");
+  assert.equal(moved.payload.check, false);
+  assert.equal(moved.payload.mate, false);
   assert.equal(moved.payload.ply, 1);
   assert.equal(moved.payload.piece, "pawn-white");
   assert.equal(moved.payload.check, false);
@@ -958,7 +960,7 @@ test("the same cmdId twice is the same ack and writes nothing the second time", 
   // commit's seq: the same lost ack produced two different retries.
   assert.deepEqual(again.json.events, first.json.events, "and the same rows, envelope included");
   const log = await api("GET", `/w/${g.watch}/events?g=1`);
-  const moves = log.json.events.filter((e) => e.type === "game.move" && e.payload.san === "d2d4");
+  const moves = log.json.events.filter((e) => e.type === "game.move" && e.payload.uci === "d2d4");
   assert.equal(moves.length, 1, "the retry added no row to the log");
   // A fresh cmdId naming the same move is a fresh command, and it is refused by
   // the rules: white asked to move again on black's turn. Idempotency is what
@@ -1039,7 +1041,9 @@ test("a promotion is one ply, and promoteTo is checked before anything lands", a
   const promoted = made.json.events.find((e) => e.type === "game.move");
   assert.equal(promoted.payload.promotes, true);
   assert.equal(promoted.payload.piece, "queen-white", "the piece the command named is the piece that landed");
-  assert.equal(promoted.payload.san, "a7a8Q");
+  assert.equal(promoted.payload.san, "a8=Q+");
+  assert.equal(promoted.payload.fide, "a7a8Q+");
+  assert.equal(promoted.payload.uci, "a7a8q");
   assert.equal(promoted.payload.check, true, "and the new queen gives check along the eighth rank");
   assert.equal(made.json.projection.ply, 1, "a promotion is one ply, not two");
   assert.equal(made.json.projection.board.a8, "queen-white");
@@ -1123,7 +1127,7 @@ test("checkmate is decided by the server and lands in the log and the door", asy
   assert.equal(ended.payload.reason, "mate");
   assert.equal(ended.payload.winner, "black");
   assert.equal(ended.payload.winnerSeat, 1);
-  const mating = log.events.find((e) => e.type === "game.move" && e.payload.san === "d8h4");
+  const mating = log.events.find((e) => e.type === "game.move" && e.payload.san === "Qh4#");
   assert.equal(mating.payload.mate, true, "the ply's own payload says it was mate");
   assert.equal(mating.payload.check, true);
   const head = await api("GET", `/w/${g.watch}/view?seq=${ended.seq}&g=1`);
@@ -1829,7 +1833,7 @@ test("Last-Event-ID at the head replays nothing, and the next event arrives live
   assert.equal(moved.status, 200, moved.text);
   const landed = await live.frame((f) => f.json && f.json.type === "game.move");
   assert.equal(landed.id, String(head + 1), "pushed under its own seq");
-  assert.equal(landed.json.payload.san, "e7e5");
+  assert.equal(landed.json.payload.san, "e5");
   assert.equal(landed.json.actor, "seat1");
   await live.close();
   // Reconnect from the seq the snapshot taught: the new connection replays the
@@ -1884,7 +1888,7 @@ test("a websocket enters by code and gets its tails, then takes an ack for a mov
   assert.equal(ack.ok, true, JSON.stringify(ack));
   assert.equal(ack.type, "ack");
   assert.equal(ack.seq, 3, "the game stream's next seq");
-  assert.equal(ack.events[0].payload.san, "e7e5");
+  assert.equal(ack.events[0].payload.san, "e5");
   assert.equal(ack.projection.board.e5, "pawn-black", "and the ack carries the position after the move");
   // The same cmdId again is the same answer: a browser that lost the ack can
   // resend the frame verbatim after a reconnect.
@@ -1939,7 +1943,7 @@ test("a frame-level cmdId is named in a refusal, and a garbled frame keeps the s
   s.send({ type: "move", body: { gameNo: 1, from: "h7", to: "h5" }, cmdId: nested });
   const ack = await s.frame((f) => f.type === "ack" || f.ok === false);
   assert.equal(ack.ok, true, JSON.stringify(ack));
-  assert.equal(ack.events[0].payload.san, "h7h5");
+  assert.equal(ack.events[0].payload.san, "h5");
   s.close();
   await s.untilClosed(4000);
 });
@@ -1972,7 +1976,7 @@ test("a second device on the same Resume code takes the seat and tells the old o
   b.send({ type: "move", gameNo: 1, from: "g8", to: "f6", cmdId: newCmdId("newdevice") });
   const ack = await b.frame((f) => f.type === "ack" || f.ok === false);
   assert.equal(ack.ok, true, JSON.stringify(ack));
-  assert.equal(ack.events[0].payload.san, "g8f6");
+  assert.equal(ack.events[0].payload.san, "Nf6");
   const http = await send(p.id, first.token, { type: "resign" }, { label: "oldtoken" });
   assert.equal(http.status, 401, "the displaced tab's HTTP token died with its session");
   assert.equal(failureOf(http), "unknown_token");
@@ -2491,10 +2495,10 @@ test("?format=pgn renders the log as a file, and format=json is byte-for-byte to
   assert.equal(lines[9], "", "headers, a blank line, then the body");
   assert.equal(
     lines[10],
-    "{move text is this server's own spelling: coordinates plus the promotion letter, castling named O-O or O-O-O; the JSON export carries the authoritative fields}",
+    "{move text is Standard Algebraic Notation (SAN); the JSON export carries the authoritative fields}",
     "the caveat is in the file, not only in the docs",
   );
-  assert.equal(lines[11], "1.f2f3 e7e5 2.g2g4 d8h4#", "the log's own spellings, decorated from each row's own flags");
+  assert.equal(lines[11], "1.f3 e5 2.g4 Qh4#", "the log's own SAN spellings, decorated from each row's own flags");
   assert.equal(lines[12], "0-1", "and the result token closes the game");
   assert.equal(lines[13], "", "one trailing newline");
   assert.equal(lines.length, 14, `the whole file is those lines: ${JSON.stringify(lines)}`);
@@ -2540,7 +2544,7 @@ test("a castle is named by the king's own landing square in both directions", as
   // kingside castle queenside, because the rook lands on f1 and never on h1.
   assert.deepEqual(
     rows.map((e) => [e.payload.san, e.payload.castle, e.payload.from2, e.payload.to, e.payload.to2]),
-    [["e1g1", true, "h1", "g1", "f1"], ["e8c8", true, "a8", "c8", "d8"]],
+    [["O-O", true, "h1", "g1", "f1"], ["O-O-O", true, "a8", "c8", "d8"]],
     JSON.stringify(rows.map((e) => e.payload)),
   );
   const file = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
@@ -2714,7 +2718,7 @@ test("a takeback writes a checkpoint row, refunds no clock, and refuses in the n
   assert.equal(after.ply, 1);
   assert.equal(after.board.g2, "pawn-white", "the fold assigned the checkpoint rather than un-applying anything");
   const log = (await api("GET", `/w/${p.watch}/events?g=1`)).json;
-  assert.deepEqual(log.events.filter((e) => e.type === "game.move").map((e) => e.payload.san), ["e2e4", "e7e5", "g2g4"],
+  assert.deepEqual(log.events.filter((e) => e.type === "game.move").map((e) => e.payload.san), ["e4", "e5", "g4"],
     "the three move rows are still there in order: the undo is a checkpoint after them, never an edit of them");
   const rowsAfter = await prisma.event.count({ where: { streamId: store.gameStream(p.id, 1) } });
   assert.ok(rowsAfter > rowsBefore, "the log grew; it never shrank");
@@ -2728,8 +2732,8 @@ test("a takeback writes a checkpoint row, refunds no clock, and refuses in the n
   assert.equal(tbFile.status, 200, tbFile.text);
   const tbBody = tbFile.text.split("\n");
   const tbMoves = tbBody[tbBody.indexOf("") + 2];
-  assert.equal(tbMoves, "1.e2e4 {takeback: 2 plies taken back}", tbFile.text);
-  assert.ok(!tbFile.text.includes("e7e5"), "the erased ply is nowhere in the file, not even in a variation");
+  assert.equal(tbMoves, "1.e4 {takeback: 2 plies taken back}", tbFile.text);
+  assert.ok(!tbFile.text.includes("e5"), "the erased ply is nowhere in the file, not even in a variation");
   assert.ok(tbFile.text.includes('[White "Matt"]') && tbFile.text.includes('[Black "Dana"]'), tbFile.text);
   assert.ok(tbFile.text.includes('[TimeControl "120"]'), "and the pace the table set is still the pace it names");
 
@@ -2789,7 +2793,7 @@ test("a dark game's log is redacted while it runs and whole the moment it ends",
   assert.equal(typeof log.json.note, "string", "in one sentence");
   const mv = log.json.events.find((e) => e.type === "game.move");
   assert.ok(mv, JSON.stringify(log.json.events.map((e) => e.type)));
-  for (const key of ["piece", "san", "captures", "ep", "castle", "promotes", "double", "check", "mate", "stalemate", "posKey", "castling", "epTarget"]) {
+  for (const key of ["piece", "san", "fide", "captures", "ep", "castle", "promotes", "double", "check", "mate", "stalemate", "posKey", "castling", "epTarget"]) {
     assert.equal(mv.payload[key], null, `${key} is null on a running dark game's row`);
   }
   assert.equal(mv.payload.from, "e2", "the skeleton stays: a log that cannot say where a piece left cannot be replayed");
@@ -2848,14 +2852,14 @@ test("a dark game's log is redacted while it runs and whole the moment it ends",
   assert.equal(afterLog.json.redacted, undefined, "the end of a game is never redacted");
   assert.equal(afterLog.json.note, undefined);
   const wholeRow = afterLog.json.events.find((e) => e.type === "game.move");
-  assert.equal(wholeRow.payload.san, "e2e4", "whole rows, to every reader");
+  assert.equal(wholeRow.payload.san, "e4", "whole rows, to every reader");
   assert.equal(wholeRow.payload.piece, "pawn-white");
   const afterPinned = await api("GET", `/w/${watch}/events?g=1&from=1&to=1`);
   assert.equal(afterPinned.headers["cache-control"], "public, max-age=31536000, immutable", "and now the range is pinnable");
   const afterFile = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
   assert.equal(afterFile.status, 200, afterFile.text);
   assert.equal(afterFile.headers["cache-control"], "no-cache", "a finished table can rematch back to live");
-  assert.ok(afterFile.text.includes("1.e2e4"), "the file is whole too");
+  assert.ok(afterFile.text.includes("1.e4"), "the file is whole too");
   assert.ok(afterFile.text.includes('[Result "1-0"]'), "black resigned, so white wins");
   assert.equal((await api("GET", `/w/${watch}/events?g=1`, { token: s.token })).json.redacted, undefined, "including to the seat that played the game");
 });

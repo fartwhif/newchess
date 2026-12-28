@@ -8,4 +8,4 @@
 
 ## Reporting a Vulnerability
 
-Submit an issue
+lodge an issue

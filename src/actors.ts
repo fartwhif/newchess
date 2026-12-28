@@ -1488,7 +1488,15 @@ export class TableActor {
     // compares them as strings and a non-string simply matches nothing.)
     const cmd: MoveCmd =
       type === "move"
-        ? { type: "move", from: body.from as string, to: body.to as string, promoteTo: body.promoteTo as string | undefined }
+        ? {
+            type: "move",
+            from: body.from as string | undefined,
+            to: body.to as string | undefined,
+            promoteTo: body.promoteTo as string | undefined,
+            san: body.san as string | undefined,
+            fide: body.fide as string | undefined,
+            uci: body.uci as string | undefined,
+          }
         : type === "resign"
           ? { type: "resign" }
           : type === "propose"

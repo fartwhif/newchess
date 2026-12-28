@@ -224,19 +224,18 @@ Until this build it had one behaviour: uniform over `legalTargets`. It now has f
 personalities, which deviates only in the sense that the specs are silent - what is
 worth recording is the LIMIT a personality is held to, because that is the limit a
 reader must not relax: a style may rank only facts a target already carries
-(`captures`, `ep`, `castle`, `promotes`, its own coordinate spelling, and the piece
+(`captures`, `ep`, `castle`, `promotes`, its UCI coordinates, and the piece
 names the PUBLIC board states at its two squares). It may not generate a move, filter
 an illegal one, or claim to see a check - `legalTargets` has no `check` field (the
-verdict exists only on the `game.move` payload) and coordinate SAN carries no mate
-symbol, so no option promises one. Two consequences a reader would otherwise assume:
+verdict exists only on the `game.move` payload), so no option promises one. Two
+consequences a reader would otherwise assume:
 the ranking never reaches the wire (the bot sends the same `move` a click sends, so a
 style changes no wire shape and no other client can tell one from another), and
 `blind` - the option the box preselects - IS the pre-existing uniform pick, drawing
 exactly one number per turn, so a game recorded at a seed replays the same after the
 change. `scripts/verify.sh` §1 runs `client/scripts/check-bot.mjs`, which asserts each
-ranking, the promotion read against THIS server's spellings (the wire names the
-arriving piece by the first letter of its wire name, so a knight promotion is `e7e8K`
-and not SAN's `e8=N`), and each dropdown label against the blurb in `personality.ts`
+ranking, the promotion read against SAN/FIDE/UCI spellings (knight promotion is
+`e8=N`/`e7e8N`/`e7e8n`), and each dropdown label against the blurb in `personality.ts`
 it is generated from.
 
 ## Decisions the seven-feature slice took
@@ -275,9 +274,9 @@ The kept set is the move's skeleton - `ply`, `at`, `halfmove`, `fullmove`, `cloc
 `from`, `to`, `from2`, `to2` - because those are what a client needs to draw a
 record and a clock, and not one of them names a piece or states that something was
 taken. Everything nulled either names a piece, states whether it was taken, or lets
-a reader compute repetition and check from the truth. `san` is nulled because this
-server's spelling is already a partial redaction and a promotion letter is not
-(#21). A takeback's checkpoint is redacted by the SAME rule and needs TWO keys
+a reader compute repetition and check from the truth. SAN and FIDE are nulled
+because they name the moving piece; UCI remains coordinate-only. A takeback's
+checkpoint is redacted by the SAME rule and needs TWO keys
 nulled, `restored` and `pos`: #13 makes that row carry the position twice, once as
 a board map and once as the repetition map whose keys are themselves position
 strings, so nulling `restored` while `pos` survived would hand a reader every
@@ -429,30 +428,16 @@ Anchor: `colorsForGame` in `src/actors.ts`, the accepted-offer path of `apply` i
 `src/chess/module.ts`, and `TableActor.propose` in `src/actors.ts` (the gate the
 refusal answers from).
 
-**16. The pgn export renders the log's own coordinate move text, with its caveat
-in the file, and imports stay JSON.**
-The file is a rendering of the rows, so it renders what the rows say - this
-server's coordinate spellings, decorated with `+`/`#` from each row's own `check`
-and `mate` flags and with castling spelled `O-O`/`O-O-O` from the row's `castle`
-flag and the KING's own landing square (`g1`/`g8` kingside, `c1`/`c8` queenside) -
-rather than a second, prettier spelling invented at export time. `from2`/`to2` name
-the rook's home and its hop, which is why they are not the test: a kingside castle
-moves the rook to `f1`, never to `h1`, so a renderer that asked `to2 === "h1"` calls
-every castle in both directions queenside - which is exactly what the first cut did,
-until `verify.sh` §13 measured a castle each way and `test/api.test.js` pinned the
-two spellings on one board. One derivation means the file and the board cannot
-disagree about whether a move was a check. The caveat sits in the file itself, as a
-comment right after the headers, because the first stranger to open it will notice
-the spellings and is entitled to know they were not a mistake: *move text is this
-server's own spelling: coordinates plus the promotion letter, castling named O-O or
-O-O-O; the JSON export carries the authoritative fields*.
-
-The repo deliberately did not upgrade SAN as a side effect of an export feature.
-That is a rules-engine change with its own log-format argument - it would rewrite
-`san` in every row every table has ever written - and it collides head-on with dark
-chess, whose whole redaction rests on the piece letter (#21). The deviation is
-recorded as #21 so the next reader decides SAN on purpose instead of discovering it
-inside a bug report.
+**16. The pgn export renders canonical SAN and imports stay JSON.**
+The file is a rendering of the rows. New rows carry SAN directly; legacy coordinate
+rows are reconstructed from the replay position (including takeback checkpoints).
+Castling uses the king's landing square (`g1`/`g8` kingside, `c1`/`c8` queenside),
+and `from2`/`to2` name the rook's home and hop rather than the test for castling
+side. Check and mate suffixes come from the same move derivation as the board.
+If replay context is unavailable, legacy stored text is retained with its
+check/mate decoration rather than inventing SAN.
+The caveat sits in the file itself: *move text is Standard Algebraic Notation
+(SAN); the JSON export carries the authoritative fields*.
 
 Three rulings that otherwise surface as "why is this wrong with the file?": **a
 series is not one file** - `Round` is the game number and each game is its own
@@ -462,7 +447,7 @@ is absent**, because a reason sentence would be a differently-worded copy of
 outcome while the JSON log renders the history**, so a taken-back ply is simply not
 in the move text and the takeback itself is not a move: the undo becomes a comment
 anchored at the position its checkpoint restored - which is where PGN lets a comment
-sit (`1.e2e4 {takeback: 2 plies taken back} e7e5 ...`), so a stranger who replays the
+sit (`1.e4 {takeback: 2 plies taken back} e5 ...`), so a stranger who replays the
 move text lands on the board this server has rather than on a board it no longer has -
 and the JSON export beside it
 is what shows the `game.undone` row (#13). `[SetUp]`/`[FEN]` appear only for a
@@ -472,7 +457,8 @@ Import goes the other way and stays the JSON log. A PGN in would mean re-parsing
 re-disambiguating text that is deliberately ambiguous (see #21) and then
 re-judging moves the append-only log already judged, and the log is the one place
 the rules were decided. The FEN paste (#17) is the text input this build needs;
-"import a PGN" is blocked behind "spell SAN properly".
+"import a PGN" remains out of scope; move text input accepts SAN, FIDE algebraic,
+and UCI, but importing a PGN file is a separate feature.
 
 Anchor: `exportFile` in `src/chess/module.ts` (the writer, and the refusal it returns
 for a hidden game still in play), the `?format=pgn` leg of `router.get("/w/:code/events"`
@@ -582,8 +568,7 @@ existing fold invariants are untouched rather than extended.
 
 The cost is real and is what a player must opt into: you do not remember the bishop
 that was on f6 three moves ago. You know where it went, because this server's move
-text names squares and never pieces (#21 - an accident of the spelling that dark
-chess turns into a feature), and you do not know what is standing on d6 now. A
+text names squares in UCI, and you do not know what is standing on d6 now. A
 piece that walks into a square you cannot see leaves your board map entirely, with
 `null` rather than an omitted key, because "the server is not telling you" is a
 different claim from "this square is empty" and this build uses `null` for the first
@@ -597,39 +582,25 @@ same geometry legality uses), `view` in `src/chess/module.ts` (which decides wha
 role and a seat are told), and `boardFromLog` in `client/src/history.ts` (a
 recording folded with no seen-set to remember).
 
-**21. The engine's move text is coordinate-with-promotion, not SAN.**
-`san` on a `game.move` row is `from` + `to` plus the promotion letter: `e2e4`,
-`e7e8K`, `e1g1` for a king's castle (the rook's own hop rides on `from2`/`to2`). No piece letter, no file or rank
-disambiguation, no `+` or `#`. It is not wrong - it is consistent, it needs no
-lookback over other moves to be unambiguous to a machine that already has the rows,
-and it is what every row this server has ever written carries. What was missing was
-the saying: nothing in the docs stated the spelling until the pgn export (#16) made
-it the first thing a stranger to this server reads, and the client has shown it
-verbatim in the move list all along (`plyText` in `client/src/history.ts`).
+**21. The engine's move text is canonical SAN, with FIDE and UCI conversions.**
+New `game.move` rows carry `san` in PGN SAN (`e4`, `Nf3`, `Qh4#`, `e8=Q`),
+`fide` in FIDE long algebraic (`e2e4`, `Ng1f3`, `Qd8h4#`, `e7e8Q`), and `uci`
+in coordinates (`e2e4`, `g1f3`, `d8h4`, `e7e8q`). The notation layer generates all
+three from the same legal move and position; it does not rewrite a coordinate string
+into a different move. Legacy coordinate `san` values remain readable in stored rows
+and are rendered as SAN when export can replay their position.
 
-Two things belong to the record before anybody improves it. The **piece letter is
-exactly what a dark game is withholding**: `piece` is on the redaction list because
-it names a piece (#12), and a SAN generated at the engine would put the moving
-piece's letter back into `san` on every row - so SAN and dark chess are one
-decision, not two, and deciding SAN alone inside an export feature would quietly
-un-redact half of the log. And `+`/`#` are absent from the spelling but present on
-the row as `check` and `mate` flags, which is why the export decorates the text from
-those flags instead of generating them: the flag is the authority, the text is a
-rendering of it.
+The piece letter is exactly what a dark game withholds: `piece`, `san`, and `fide`
+are on the redaction list because they name a piece or check/mate. `uci` stays
+public because it contains only coordinates and the promotion piece. The mover and
+the watcher (using the side to move's eyes) still receive SAN/FIDE in `legalTargets`;
+the non-mover receives `null` for those fields. `test/notation.test.js` pins generation
+and parsing for ordinary moves, castling, mate, promotion, en passant, and SAN
+disambiguation; `test/module.test.js` and `test/api.test.js` pin the wire payload and
+PGN output. `client/scripts/check-bot.mjs` reads promotion letters from UCI and SAN.
 
-Real SAN remains its own change with its own log-format argument - it rewrites `san`
-in every row of every table, and a reader deciding it should weigh that against the
-fact that nothing on the wire needs SAN today. The current spelling is PINNED, on
-purpose: `test/rules.test.js` asserts the four promotion spellings as a set
-(`e7e8B`, `e7e8K`, `e7e8Q`, `e7e8R`), `test/module.test.js` asserts a promoted
-pawn's row carries `san === "e7e8K"`, and `client/scripts/check-bot.mjs` (run by
-`verify.sh` §1) asserts the auto player's promotion read maps `e7e8K` -> `n`. All
-three demand the first letter of THIS server's wire piece name and not SAN's
-`N`/`e8=N`, so switching to SAN is a deliberate edit to three gates rather than an
-accident waiting in a refactor.
-
-Anchor: `toMoveRec` in `src/chess/rules.ts` (where the spelling is made), #16 for
-what the export does with it, and the three pins above for what holds it.
+Anchor: `src/chess/notation.ts`, `toMoveRec` in `src/chess/rules.ts`, and
+`movePayload`/`moveText` in `src/chess/module.ts`.
 
 **22. A hidden-information table's opening position is withheld until one of its
 games has had its last word.**

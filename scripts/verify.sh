@@ -340,10 +340,10 @@ need(Object.keys(watch.sess.tails || {}).includes(gstream), `no tail for the gam
 need((watch.sess.codes || []).length === 0, `a watcher was handed codes it should not hold: ${JSON.stringify(watch.sess.codes)}`);
 white2.sock.send({ type: "move", from: "g1", to: "f3", cmdId: "watchersee01" });
 r = await watch.sock.drain(6000, watch.sock.has("game.move"));
-need(r.out.some((f) => f.type === "game.move" && f.payload && f.payload.san === "g1f3"),
+need(r.out.some((f) => f.type === "game.move" && f.payload && f.payload.san === "Nf3"),
   `the watcher's socket never received the live move: ${typesOf(r.out)}`);
 const live = await gameLog();
-need(live.at(-1) && live.at(-1).payload.san === "g1f3", `the log's last move is not the one the socket pushed: ${live.length ? live.at(-1).payload.san : "none"}`);
+need(live.at(-1) && live.at(-1).payload.san === "Nf3", `the log's last move is not the one the socket pushed: ${live.length ? live.at(-1).payload.san : "none"}`);
 for (const c of [nobody.ws, white.sock.ws, white2.sock.ws, black.sock.ws, watch.sock.ws]) c.close();
 await wait(120);
 console.log("ws: pre-enter refusal+close, seats filled then white moves, ack seq == the logged row, cmdId replay returns it, refusal names cmdId and stays open, malformed frame stays open, take-over told then unknown_token on both transports, watcher gets the live move on the game stream");
@@ -1919,7 +1919,7 @@ for (const k of ["seq", "ts", "actor", "type", "payload", "cmdId"]) {
   if (!(k in recMove)) bad(`the record's row is not a stored row - no ${k} (keys ${Object.keys(recMove).join(",")})`);
 }
 if (rec.gameNo !== 1) bad(`the record does not name the game its rows were answered against (gameNo ${JSON.stringify(rec.gameNo)}), so a retry cannot know which game's hiding applies to them`);
-if (recMove.payload.san !== "e2e4" || recMove.payload.piece !== "pawn-white") bad(`the record holds the RENDERED copy (san ${JSON.stringify(recMove.payload.san)}, piece ${JSON.stringify(recMove.payload.piece)}): the whole rows belong there, because a record outlives the window its rows were hidden in`);
+if (recMove.payload.san !== "e4" || recMove.payload.piece !== "pawn-white") bad(`the record holds the RENDERED copy (san ${JSON.stringify(recMove.payload.san)}, piece ${JSON.stringify(recMove.payload.piece)}): the whole rows belong there, because a record outlives the window its rows were hidden in`);
 {
   const fogRow = (running.json.events || []).find((e) => e.seq === recMove.seq);
   if (!fogRow) bad(`the running read has no row at seq ${recMove.seq} to compare the record against`);
@@ -1958,7 +1958,7 @@ if (pinned.cache !== "public, max-age=31536000, immutable") bad(`an ended dark g
 const file = await read(`/w/${watch}/events?g=1&format=pgn`, null);
 if (file.status !== 200) bad(`the ended dark game still refused its text export (${file.status})`);
 if (!/\[Result "1-0"\]/.test(file.text)) bad(`the ended dark game's export does not name white the winner of black's resignation: ${file.text.split("\n").filter((l) => l.startsWith("[Result")).join(" ")}`);
-if (!/e2e4/.test(file.text)) bad("the ended dark game's export carries no move text");
+if (!/1\.e4/.test(file.text)) bad("the ended dark game's export carries no move text");
 // ---- the same record, after the game has had its last word. Nothing in it changed (it was
 // whole from the start), and the SAME cmdId now answers whole - byte-for-byte the row the log
 // route serves at that seq. A stored rendering could not do this at all: the fog it froze IS
@@ -1967,7 +1967,7 @@ const doneRetry = await post(`/api/cmd/${tableId}`, { type: "move", from: "e2", 
 if (doneRetry.body.replayed !== true) bad(`the retry after the end did not report replayed: ${canon(doneRetry.body).slice(0, 220)}`);
 const doneMove = (doneRetry.body.events || []).find((e) => e.type === "game.move");
 if (!doneMove) bad("the replayed ack after the end carries no game.move row");
-if (doneMove.payload.san !== "e2e4" || doneMove.payload.piece !== "pawn-white") bad(`after game.ended the replay still answers fog (${JSON.stringify(doneMove.payload.san)}/${JSON.stringify(doneMove.payload.piece)}) while the log route tells the truth: a rendering was frozen into the record`);
+if (doneMove.payload.san !== "e4" || doneMove.payload.piece !== "pawn-white") bad(`after game.ended the replay still answers fog (${JSON.stringify(doneMove.payload.san)}/${JSON.stringify(doneMove.payload.piece)}) while the log route tells the truth: a rendering was frozen into the record`);
 if (canon(doneMove) !== canon(whole)) bad(`the replay after the end is not the whole row the log serves at that seq: ${canon(doneMove)} vs ${canon(whole)}`);
 const recAfter = readRecord();
 if (canon(recAfter) !== canon(rec)) bad("the record changed when the game ended, so it was holding a rendering rather than the rows");
@@ -2321,7 +2321,7 @@ S12PGN=$(body "http://127.0.0.1/w/$S12W/events?g=1&format=pgn")
 printf '%s' "$S12PGN" | grep -qF '[SetUp "1"]' || bad "a game from a pasted position ships no [SetUp] header: $S12PGN"
 printf '%s' "$S12PGN" | grep -qF "[FEN \"$S12CANON\"]" \
   || bad "the [FEN] header is not the row's own canonical string ($S12CANON): $(printf '%s' "$S12PGN" | grep -i '^\[fen' || echo 'no FEN header')"
-printf '%s' "$S12PGN" | grep -qF '1.a1a8#' || bad "the move text does not carry the game's only move from the pasted position: $(printf '%s' "$S12PGN" | tail -3)"
+printf '%s' "$S12PGN" | grep -qF '1.Ra8#' || bad "the move text does not carry the game's only move from the pasted position: $(printf '%s' "$S12PGN" | tail -3)"
 printf '%s' "$S12PGN" | grep -qF '[Result "1-0"]' || bad "the file does not name white's mate as 1-0"
 # The refusals, by name: a create hands the string to the module and repeats what the module said,
 # so what a player pasted is refused in the parser's own words about the field that is wrong.
@@ -2367,12 +2367,11 @@ EX1PGN=$(body "http://127.0.0.1/w/$EX1W/events?g=1&format=pgn")
   || bad "the file's [Result] is not 1-0 while the finished row named seat 0 (white): $(printf '%s' "$EX1PGN" | grep '^\[' | tr '\n' ' ')"
 [ "$(body "http://127.0.0.1/w/$EX1W/events" | jq -r '.events[] | select(.type=="table.finished") | .payload.winnerSeat' | head -1)" = 0 ] \
   || bad "the table stream's finished row does not name seat 0, so the file and the series bookkeeping are two answers"
-[ "$(printf '%s' "$EX1PGN" | grep -c '4.h5f7#')" = 1 ] \
+[ "$(printf '%s' "$EX1PGN" | grep -c '4.Qxf7#')" = 1 ] \
   || bad "the move text does not end in the mating move with the marker the row's own check/mate flags carry: $(printf '%s' "$EX1PGN" | tail -2)"
-# The sentence the module ships, verbatim: the file has to say in its own body that its move text is
-# this server's coordinate spelling and not full SAN, because no header says so.
-printf '%s' "$EX1PGN" | grep -qF "{move text is this server's own spelling: coordinates plus the promotion letter" \
-  || bad "the file does not say its move text is this server's own spelling: $(printf '%s' "$EX1PGN" | head -12)"
+# The sentence the module ships, verbatim: the file has to say in its own body that its move text is SAN.
+printf '%s' "$EX1PGN" | grep -qF "{move text is Standard Algebraic Notation (SAN)" \
+  || bad "the file does not say its move text is SAN: $(printf '%s' "$EX1PGN" | head -12)"
 [ "$(printf '%s' "$EX1PGN" | grep -c '^\[TimeControl "-"\]')" = 1 ] \
   || bad "a table with no pace does not answer PGN's - for TimeControl: $(printf '%s' "$EX1PGN" | grep -i 'timecontrol' || echo none)"
 [ "$(printf '%s' "$EX1PGN" | grep -c 'SetUp')" = 0 ] || bad "a game from the standard start carries a SetUp header: that header belongs to a pasted position and nothing else"
@@ -2599,9 +2598,9 @@ ok "a position that had been counted is still counted after an undo: the same sh
 TBPGN=$(body "http://127.0.0.1/w/$TBW/events?g=1&format=pgn")
 printf '%s' "$TBPGN" | grep -q 'takeback: 2 plies taken back' \
   || bad "the export does not render the undo as a comment naming the ply count: $(printf '%s' "$TBPGN" | tail -3)"
-printf '%s' "$TBPGN" | grep -q 'e7e5' && bad "the export still lists a ply the takeback undid: $(printf '%s' "$TBPGN" | tail -2)"
-printf '%s' "$TBPGN" | grep -q 'g2g4' && bad "the export still lists the move that was taken back: $(printf '%s' "$TBPGN" | tail -2)"
-printf '%s' "$TBPGN" | grep -q 'e2e4' || bad "the export dropped the move that SURVIVED the takeback: $(printf '%s' "$TBPGN" | tail -2)"
+printf '%s' "$TBPGN" | grep -q 'e5' && bad "the export still lists a ply the takeback undid: $(printf '%s' "$TBPGN" | tail -2)"
+printf '%s' "$TBPGN" | grep -q 'g4' && bad "the export still lists the move that was taken back: $(printf '%s' "$TBPGN" | tail -2)"
+printf '%s' "$TBPGN" | grep -q '1.e4' || bad "the export dropped the move that SURVIVED the takeback: $(printf '%s' "$TBPGN" | tail -2)"
 [ "$(printf '%s' "$TBPGN" | grep -c '^\[Result "\*"\]')" = 1 ] || bad "a game still open after a takeback does not answer [Result \"*\"]"
 ok "the text file renders an undo as a comment, leaves the undone plies out, and keeps the one that survived"
 # The state machine around the offer: an unanswered one lapses with the game's other offers (60 s)

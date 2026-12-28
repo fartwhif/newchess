@@ -372,7 +372,7 @@ requires `type` to sit flat too (it does, in the flat spelling).
 
 |`type`|body|notes|
 |---|---|---|
-|`move`|`{gameNo?,from,to,promoteTo?,cmdId}`|the module enforces the seat|
+|`move`|`{gameNo?,from,to,promoteTo?,san?,fide?,uci?,cmdId}`|the module enforces the seat; exactly one input form; SAN accepts FIDE/UCI aliases, FIDE accepts long-algebraic/UCI aliases, UCI accepts coordinates|
 |`ready`|`{cmdId}`|leave the intermission; both seats must press it|
 |`resign`|`{cmdId}`|unilateral; the game ends `resign`|
 |`propose`|`{kind,arg?,cmdId}`|see the offer kinds below|
@@ -574,7 +574,7 @@ are `(streamId, seq, ts, actor, type, payload)`; `actor` is `server` or
 |`presence.nudged`|table|seat N|`seat, bySeat`|
 |`table.listed`|table|seat N|`on, bySeat`|
 |`game.started`|game then table|server|`gameNo, seatColor`|
-|`game.move`|game|seat N|`ply, seat, san, from, to, from2,`|
+|`game.move`|game|seat N|`ply, seat, san, fide, uci, from, to, from2,`|
 ||||`to2, piece, captures, ep, castle,`|
 ||||`promotes, double, check, mate,`|
 ||||`stalemate, at, halfmove, fullmove,`|
@@ -670,17 +670,16 @@ needs no client-side fold; `at` is what makes a fold's clock accrual exact, and
 `clock.tick`'s `at` is the instant its `clocks` were true. `posKey` is the
 repetition key (8 rank strings joined `/`, rank 8 first, plus turn, castling
 rights and the ep square or `-`), and it is what lets the server - not a client
-- award threefold repetition. `san` is THIS SERVER'S spelling, not SAN: `from` +
-`to` plus the promotion letter (`e2e4`, `e7e8K`, `e1g1`) - no piece letter, no
-disambiguation, no `+`/`#`, because the check and mate FLAGS are on the row and
-are the authority while the text is only a rendering of them. `docs/spec-gap.md`
-#21 records why that spelling outlived its naming, and why the redaction list
-below makes real SAN a decision to take on purpose rather than inside another
-feature. `code.rotated`'s `seat` names the row that was replaced (null for a watch
-link, the other seat for an invite) and `bySeat` the player who pressed it. Only
-watch rotation publishes `grouped` in the log row. A replacement's canonical code
-and grouped form remain in the rotating principal's acknowledgement and its
-settled replay; private replacements are not copied into the public log.
+- award threefold repetition. `san` is canonical SAN (`e4`, `Nf3`, `Qh4#`,
+`e8=Q`); `fide` is FIDE long algebraic (`e2e4`, `Ng1f3`, `Qd8h4#`, `e7e8Q`);
+`uci` is coordinate notation (`e2e4`, `g1f3`, `d8h4`, `e7e8q`). New rows carry
+all three. Older coordinate rows are rendered with derived notation when the
+position can be replayed, and otherwise retain their stored text. `code.rotated`'s
+`seat` names the row that was replaced (null for a watch link, the other seat for
+an invite) and `bySeat` the player who pressed it. Only watch rotation publishes
+`grouped` in the log row. A replacement's canonical code and grouped form remain
+in the rotating principal's acknowledgement and its settled replay; private
+replacements are not copied into the public log.
 
 A game-ending command writes the game's rows on the game stream and the
 table's tail (`game.ended` with `gameNo`, then `intermission.started` or
@@ -706,12 +705,12 @@ had yet been given.
 
 |what the read does|the keys|
 |---|---|
-|**kept**, for every reader, in both states|`ply`, `seat`, `at`, `from`, `to`,|
+|**kept**, for every reader, in both states|`ply`, `seat`, `at`, `from`, `to`, `uci`,|
 ||`from2`, `to2`, `clocks`, `clockAtMs`,|
 ||`gameNo`, `proposalId`, `accept`, `taken`,|
 ||`bySeat`, `reason`, `winnerSeat`, `flagged`,|
 ||`acceptedBy`, `proposedBy`, `by`|
-|**nulled** while the game runs, **kept** once|`piece`, `san`, `captures`, `promotes`,|
+|**nulled** while the game runs, **kept** once|`piece`, `san`, `fide`, `captures`, `promotes`,|
 |its game has had its last word - for every|`ep`, `castle`, `double`, `check`, `mate`,|
 |reader, a seated player included in both|`stalemate`, `posKey`, `castling`,|
 |directions|`epTarget`, `restored`, `pos`|
@@ -719,7 +718,7 @@ had yet been given.
 Why that line. A hidden-information game's hiding place is the board a player is
 shown, not that game's own log: a log that could not say which square a piece left
 cannot be replayed at all, so `from` and `to` stay. The nulled keys name the
-piece, the destination's contents, or the position itself - `piece`, `san`,
+piece, the destination's contents, or the position itself - `piece`, `san`, `fide`,
 `captures` and `promotes` say what moved and what was taken; `ep`, `castle` and
 `double` prove where the mover's pieces had been, which names them; `check`,
 `mate` and `stalemate` announce a threat a watcher should not own yet; and

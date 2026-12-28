@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.156c26d4.js"></script>
+	<script defer src="/main.025062f1.js"></script>
 </head>
 
 <body>
@@ -421,12 +421,11 @@
 				</div>
 				<!-- The move bar: the tool that creates move input instead of only
 				     accepting it. The match is against the server's OWN legal-target
-				     list (`e2e4`, `e7e8q` - coordinate SAN, the promotion letter riding
-				     the last square), so this bar adds no second chess brain. -->
+				     list (`e4`, `Nf3`, `e8=Q`), so this bar adds no second chess brain. -->
 				<div id="moveBar" class="hidden">
 					<div class="moveBarRow">
-						<input id="inpMove" type="text" autocomplete="off" spellcheck="false" maxlength="8"
-							placeholder="e2e4" aria-label="a move, like e2e4">
+						<input id="inpMove" type="text" autocomplete="off" spellcheck="false" maxlength="16"
+							placeholder="e4" aria-label="a move, like e4">
 						<button class="btn small" id="btnMoveSend" type="button" title="make the move">
 							<span class="toolIcon" aria-hidden="true">⏎</span>send
 						</button>
@@ -464,10 +463,10 @@
 						     uniform-over-legal-targets is the only behaviour this build shipped with
 						     until now, so the option the box preselects has to say so. Every option is
 						     a ranking over the facts the server states about a target (its `captures`,
-						     `ep`, `castle` and `promotes` flags, the promotion piece its own SAN names)
+						     `ep`, `castle` and `promotes` flags, the promotion piece its UCI names)
 						     plus the piece names the PUBLIC board states at its two squares. Nothing
-						     here can rank a move by check: `legalTargets` carries no check field and the
-						     coordinate SAN carries no mate symbol, so no option promises one. No option
+						     here can rank a move by check: `legalTargets` carries no check information,
+						     so no option promises one. No option
 						     adds a chess rule, and the bot still picks only from its seat's
 						     legalTargets. The style never travels to the server, so it changes no wire
 						     shape. Each label is `<id> - ` plus the style's own blurb, spelled the same way the
@@ -642,7 +641,7 @@
 				</div>
 				<h3>Playing</h3>
 				<p>Click or tap a piece, then a marked square. Or press <b>T</b> and type a move
-					(<code>e2e4</code>, <code>e7e8Q</code> for a promotion) - the suggestions come
+					(<code>e4</code>, <code>Nf3</code>, <code>e8=Q</code> for a promotion) - the suggestions come
 					from the server's own legal-move list. Or drive it with a gamepad: <b>A</b>
 					presses, <b>B</b> backs out, <b>X</b> flips the board, <b>Y</b> opens the move
 					bar, the d-pad walks the focus ring.</p>

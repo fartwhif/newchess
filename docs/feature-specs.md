@@ -131,14 +131,13 @@ it is an advantage, and the post-mortem audit is what keeps the log honest.
 
 | kept | nulled while the game runs | why |
 |---|---|---|
-| `ply, at, halfmove, fullmove, clocks, from, to, from2, to2` | `piece, san, captures, ep, castle, promotes, double, check, mate, stalemate, posKey, castling, epTarget` | the kept set is the move's skeleton, the ply counter and the clock; everything nulled either names a piece, states whether something was taken, or lets a spectator compute repetition and check from the truth |
+| `ply, at, halfmove, fullmove, clocks, from, to, from2, to2, uci` | `piece, san, fide, captures, ep, castle, promotes, double, check, mate, stalemate, posKey, castling, epTarget` | the kept set is the move's skeleton, the ply counter, the clock and UCI coordinates; everything nulled either names a piece, states whether something was taken, or lets a spectator compute repetition and check from the truth |
 | body gains `"redacted": true` and `"note": "…"` | | the reader is never silently handed a false statement |
 
-- `san` is nulled *because the repo's SAN spelling is already a partial redaction*:
-  `src/chess/rules.ts:310` spells it `from + to` plus a promotion letter — no piece
-  letter, no disambiguation, no `+`/`#`. Keeping `san` would leak the promoted piece
-  and (once someone "fixes" SAN) the moving piece. The deviation is worth recording
-  either way (see Deviations below).
+- `san` and `fide` are nulled because they name the moving piece and check/mate;
+  `uci` remains public because it is coordinates plus the promotion piece. The
+  mover and the watcher (who use the side to move's eyes) still receive SAN/FIDE
+  in `legalTargets`; the non-mover does not.
 - Applies to `GET /w/<code>/events`, its `?download`, `?format=pgn` (below) and the
   `?from`/`?to` ranges; `Vary`/`Cache-Control` rules from `docs/protocol.md:583-617`
   keep working because the redaction depends on the stream's head, not on the
@@ -464,19 +463,14 @@ Headers, every one derived from rows only:
   (`[Termination]` is deliberately absent: the reason sentence would be a second,
   differently-worded copy of `game.ended.reason`, and the file already names the
   result.)
-- Move text = the log's own spellings, decorated with `+`/`#` from each row's own
-  `check`/`mate` flags (the row keeps the flag for the board; the export decorates
-  the text — one derivation, so they cannot disagree), then numbered
-  `1.e2e4 e7e5 2.g1f3 O-O`-ish — with castling named from `castle`/`from2`/`to2`
-  (`O-O`, `O-O-O`, `0-0`-free) because the flags are there.
-- **The caveat goes in the file itself**, as a PGN comment right after the headers:
-  `{move text is this server's own coordinate spellings; the JSON export carries the
-  authoritative fields}`. Decision: the repo does **not** upgrade SAN to full
-  disambiguated SAN as a side effect of an export feature. That is a rules-engine
-  change (piece letters, file/rank disambiguation, `+`/`#` at generation time) with
-  its own log-format argument, it would change every `game.move` row's `san`, and it
-  collides with F1's redaction (the piece letter is precisely what dark chess is
-  hiding). Say that in `docs/spec-gap.md`, then decide SAN separately.
+- Move text is canonical SAN: piece letters, capture `x`, disambiguation,
+  `O-O`/`O-O-O`, promotion `=Q`/`=R`/`=B`/`=N`, and `+`/`#`. For legacy coordinate
+  rows, export replays the stored position (including takeback checkpoints) to
+  derive the same SAN rather than emitting coordinate text. If replay context is
+  unavailable, the legacy stored text is retained with its check/mate decoration;
+  no position-free SAN is invented. The file comment says
+  `{move text is Standard Algebraic Notation (SAN); the JSON export carries the
+  authoritative fields}`.
 
 ### Redaction coupling
 
@@ -491,7 +485,7 @@ Decision: **the file format for opening a game stays the JSON log**; a PGN in, a
 this point, would mean importing text the server must re-parse, re-disambiguate
 (given a deliberately-ambiguous move text!) and then re-judge, and the append-only
 log is the one place the rules were already judged. The FEN paste (F3) is the text
-input this build needs; "import a PGN" is blocked behind "spell SAN properly", and
+input this build needs; "import a PGN" remains a separate feature, and
 `docs/spec-gap.md`'s Not-implemented list is where that reason belongs.
 
 ### Copy
@@ -854,14 +848,13 @@ redacts its *log read* while it runs and is whole afterwards — the deviation f
 "the log is public to anybody with a watch code"; (13) a `game.undone` row is a
 checkpoint row; (14) a per-move deadline does not roll over; (15) `extend`/`shorten`
 are game-scope and live in the module, `swapSides` remains refused because colours are
-derived; (16) the PGN export renders the log's own coordinate move text and a
-caveat comment, and imports are not PGN; (17) `start` is stored as a normalized FEN
+derived; (16) the PGN export renders canonical SAN and imports are not PGN; (17) `start` is stored as a normalized FEN
 string in the `table.created` row; (18) `listed` is a column pair plus an index, i.e.
 an index on the log, cleared by finish and by sweep; (19) `watchers` in a listing is
 ephemeral live state, not a log row; (20) no client-side memory of seen squares in a
 dark game. A twenty-first came out of the build rather than out of this list: the
-engine's coordinate move text, recorded as a deviation because F4 put it in front of
-strangers. And the "Open questions" section gained answers for *is redaction proven*
+engine's canonical SAN move text, with FIDE/UCI conversions and legacy-row replay.
+And the "Open questions" section gained answers for *is redaction proven*
 (yes, as of F1: `verify.sh` §10 and `test/module.test.js`), and *may seat 0 publish a
 table* (the organizer code, not the seat).
 
@@ -920,15 +913,11 @@ asserted.
    stale comment that outlives its code. Fix the comment, or rename the column —
    renaming costs a migration for a doc win, so the comment is the cheap correct fix.
    *Fixed: the comment now names the envelope.*
-2. **The engine's `san` is coordinate-with-promotion only**: `from + to` plus the
-   promotion letter — no piece letter, no file/rank disambiguation, no `+`/`#`. It is
-   not wrong — it is consistent, it is what the log stores and what the move list
-   displays — but the docs never said so, and F4 makes it visible in a file a stranger
-   will open. Either record the spelling as a deviation or schedule real SAN as its own
-   change; do not decide it inside an export feature, and note F1's coupling: the piece
-   letter is exactly the thing a dark game is withholding.
-   *Recorded: #21 of `docs/spec-gap.md`, with the coupling stated there and the caveat
-   comment in the exported file itself (#16).*
+2. **The engine now uses canonical SAN with explicit FIDE/UCI conversions.** New
+   rows carry all three forms; legacy coordinate rows remain readable and are
+   reconstructed during replay/export. Dark chess withholds SAN/FIDE because they
+   name the moving piece, while UCI remains coordinate-only.
+   *Recorded: #21 of `docs/spec-gap.md`, with the coupling stated there.*
 
 ## What is deliberately not in the set
 

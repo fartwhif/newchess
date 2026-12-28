@@ -200,10 +200,10 @@ try {
   const L = aWhite ? B : A;
   const wName = aWhite ? "A" : "B";
 
-  // ---- 4. white plays e2e4 through the typed bar; the other tab sees it live
+  // ---- 4. white plays e4 through the typed bar; the other tab sees it live
   // the join's presence churn settles for a moment before the first move
   await sleep(2500);
-  const movedW = await typedMove(W, "e2e4", "e4", "pawn-white");
+  const movedW = await typedMove(W, "e4", "e4", "pawn-white");
   check(movedW, `white pawn on e4 in tab ${wName}`);
   const movedL = await waitFn(L, () => document.querySelector("#e4")?.className.includes("pawn-white") && document.querySelector("#e4")?.className.includes("sq-last"), 10000);
   check(movedL, "white pawn on e4 in the other tab (realtime push)");
@@ -222,10 +222,10 @@ try {
   const movedW2 = await waitFn(W, () => document.querySelector("#e5")?.className.includes("pawn-black") && document.querySelector("#e5")?.className.includes("sq-last"), 10000);
   check(movedW2, "black pawn on e5 in the white tab (realtime push)");
 
-  // ---- 6. typed move bar again: white plays g1f3, after seeing black's reply
+  // ---- 6. typed move bar again: white plays Nf3, after seeing black's reply
   const whiteSeen = await waitFn(W, () => document.querySelector("#e5")?.className.includes("pawn-black"), 10000);
   check(whiteSeen, "the white tab sees black's reply before moving again");
-  const typedOk = await typedMove(W, "g1f3", "f3", "knight-white");
+  const typedOk = await typedMove(W, "Nf3", "f3", "knight-white");
   check(typedOk, "typed move g1f3 landed");
 
   // ---- 7. history panel: open it (or read it if a previous step left it up)

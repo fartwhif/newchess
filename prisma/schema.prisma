@@ -64,7 +64,7 @@ model Table {
   listedAt BigInt?
   /// The table actor's series envelope, as JSON: `{v:1, colorSeed, gameNo, games,`
   /// `seriesOffset, intermission, seriesResult, offer, absentSince, lastNudge,`
-  /// `organizerTokens}`. Not a proposal list - the log's `proposal.opened`/`proposal.resolved`
+  /// `nudgesBySeat, organizerTokens}`. Not a proposal list - the log's `proposal.opened`/`proposal.resolved`
   /// rows are the proposals - and the envelope is the only copy of which game of the series is
   /// in play, who leads it, whether it is in an intermission, which table-level offer is open
   /// and when each seat last went away. `store.commitCommand` writes it in the SAME transaction

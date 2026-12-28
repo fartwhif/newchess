@@ -15,18 +15,19 @@ Nothing here is machine-specific. `env.mjs` reads every value from the environme
 | `NEWCHESS_NODE_MODULES` | where `playwright` resolves | repo root, then `client/node_modules` |
 | `NEWCHESS_REPO` | the repo root (hiding-contract only) | two levels up from this file |
 
-`playwright` is **not** a dependency of this repo — install it where the harnesses
-can resolve it (`npm i -D playwright` in the root or `client/`, then
-`npx playwright install chromium`), or point `NEWCHESS_NODE_MODULES` at a
-`node_modules` that has it. The QR/restart/hiding harnesses need no server and no
-browser; the rest need one (see `run.sh`).
+`playwright` is a root development dependency. Install Chromium with
+`npx playwright install chromium` if the bundled browser is not already present,
+or point `NEWCHESS_NODE_MODULES` at another `node_modules` that has it. The
+QR/restart/hiding harnesses need no server and no browser; the rest need one (see
+`run.sh`). The QR harness uses the compiled client output, so run
+`npm run build:client:test` before the no-server harnesses.
 
 ## The harnesses
 
 | file | what it proves | needs |
 | --- | --- | --- |
 | `qr-encoder.mjs` | the shipped `encodeQr`/`qrRows`/`qrSvg` re-encode all 58 committed vectors byte-identically | `client/build/qr.js` |
-| `hiding-contract.cjs` | `hiding.ts`'s monotone memos, `recordGameEnd`, and `redactRows`' copy-on-write | a SQLite DB |
+| `hiding-contract.mjs` | `hiding.ts`'s monotone memos, `recordGameEnd`, and `redactRows`' copy-on-write | a SQLite DB |
 | `restart-survival.mjs` | a SIGKILL mid-game loses nothing: log, position, codes, turn survive the respawn | spawns its own server |
 | `api-rules.mjs` | promotion, en passant, castling, draw/takeback, idempotency, wrong-seat/out-of-turn, clock bounds, code kinds | a server |
 | `dark-redaction.mjs` | a dark game's log is redacted while it runs and whole the moment it ends; the start goes public after one game | a server |

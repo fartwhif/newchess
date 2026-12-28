@@ -24,6 +24,7 @@ interface Queued {
   at: number;
   apply: () => void;
   seq: number;
+  stream: string;
 }
 
 export class WatchDelay {
@@ -88,13 +89,21 @@ export class WatchDelay {
    * chosen hold. `apply` must be idempotent enough to run exactly once, which is
    * why the caller passes a closure that owns the seq bookkeeping.
    */
-  schedule(apply: () => void, seq: number): void {
+  schedule(apply: () => void, seq: number, stream = ""): void {
     if (this.seconds === 0) {
       apply();
       return;
     }
-    this.queue.push({ at: Date.now() + this.seconds * 1000, apply, seq });
-    this.queue.sort((a, b) => a.seq - b.seq);
+    const item = { at: Date.now() + this.seconds * 1000, apply, seq, stream };
+    // Preserve arrival order across streams, but keep each stream's own seq
+    // order when a late event arrives. Numeric seq values are not comparable
+    // across table and game streams.
+    const before = this.queue.findIndex((q) => q.stream === stream && q.seq > seq);
+    if (before === -1) {
+      this.queue.push(item);
+    } else {
+      this.queue.splice(before, 0, item);
+    }
     this.arm();
     this.onPaint();
   }
@@ -126,7 +135,6 @@ export class WatchDelay {
       return;
     }
     this.queue = this.queue.filter((q) => q.at > now);
-    due.sort((a, b) => a.seq - b.seq);
     for (const q of due) {
       q.apply();
     }
@@ -141,7 +149,6 @@ export class WatchDelay {
     if (held.length === 0) {
       return;
     }
-    held.sort((a, b) => a.seq - b.seq);
     for (const q of held) {
       q.apply();
     }

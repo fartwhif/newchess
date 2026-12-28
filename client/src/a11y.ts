@@ -407,19 +407,23 @@ export function registerFormControls(focus: FocusCursor, root: HTMLElement | nul
     return;
   }
   const els = root.querySelectorAll<HTMLElement>(
-    'input, select, textarea, button, a[href], [tabindex], .sq[role="button"]',
+    'input, select, textarea, button, summary, a[href], [tabindex], .sq[role="button"]',
   );
   for (const el of Array.from(els)) {
     registerOne(focus, el);
   }
 }
 
+function isClosedDetailsControl(el: HTMLElement): boolean {
+  const details = el.closest("details");
+  return details !== null && !details.open && el !== details.querySelector(":scope > summary");
+}
 function registerOne(focus: FocusCursor, el: HTMLElement): void {
   const label = el.getAttribute("aria-label") ?? el.textContent?.trim() ?? el.id;
   focus.register({
     el,
     label,
-    isHidden: () => el.closest(".hidden") !== null,
+    isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el),
     onActivate: () => {
       if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
         el.focus();
@@ -439,7 +443,7 @@ export function registerSquare(focus: FocusCursor, el: HTMLElement, label: strin
     el,
     label,
     onActivate,
-    isHidden: () => el.closest(".hidden") !== null,
+    isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el),
   });
 }
 
@@ -454,7 +458,7 @@ export function registerPickerButtons(
       el,
       label: el.getAttribute("aria-label") ?? "pick",
       onActivate: () => el.click(),
-      isHidden: () => el.closest(".hidden") !== null,
+      isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el),
     };
     focus.register(t);
     out.push(t);

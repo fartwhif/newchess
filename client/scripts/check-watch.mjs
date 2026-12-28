@@ -100,7 +100,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const applied = [];
   const d = new WatchDelay("delaySelect", () => {});
   d.set(300);
-  d.schedule(() => applied.push("stale"), 1);
+  d.schedule(() => applied.push("stale"), 1, "t:TABLE");
   check("one event held before the drop", d.pending(), 1);
   d.clear();
   check("clear discards the held event without applying it", applied, []);
@@ -118,10 +118,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const applied = [];
   const d = new WatchDelay("delaySelect", () => {});
   d.set(300);
-  d.schedule(() => applied.push("late-low"), 2);
-  d.schedule(() => applied.push("early-high"), 9);
+  d.schedule(() => applied.push("table-low"), 2, "t:TABLE");
+  d.schedule(() => applied.push("game-high"), 9, "g:TABLE-1");
   d.set(0);
-  check("seq order beats arrival order", applied, ["late-low", "early-high"]);
+  check("arrival order is independent across streams", applied, ["table-low", "game-high"]);
 }
 
 // 4. `set` clamps and stores. The selector is absent (getElementById null), so

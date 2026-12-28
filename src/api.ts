@@ -54,11 +54,6 @@ const MAX_REPLAY_EVENTS = 2000;
  *  (the repo clamps a cursor instead of refusing it). */
 const LIST_DEFAULT = 20;
 const LIST_MAX = 50;
-/** The statuses a live-now row may carry: a decided series has nothing to watch.
- *  `expired`/`cancelled` are excluded by the same query, and the sweep clears
- *  `listed` on tombstone, so this set is a belt on a column that is already true. */
-const LIVE_STATUSES: Record<string, true> = { lobby: true, live: true };
-
 /**
  * `CommandError.code` -> HTTP status. Named codes, one table, so a client can
  * branch on the code and a test can assert the status without guessing.
@@ -569,7 +564,7 @@ export interface AppHandle {
   /** The `upgrade` listener. Node emits `upgrade` on the http server, so
    *  `server.ts` adds it there; a test can call it directly instead. */
   upgrade(req: IncomingMessage, socket: import("node:net").Socket, head: Buffer): void;
-  /** Stop the clock/sweep drivers and release the sockets. */
+  /** Release the sockets; the production composition root stops the clock driver. */
   close(): void;
 }
 
@@ -1057,14 +1052,12 @@ export function createApp(publicDir: string): AppHandle {
         if (isModuleError(file)) {
           throw new CommandError(file.code, file.message);
         }
-        // Immutability here is the stronger test than the range one: the rows this file
-        // is rendered from have had their last word, so today's bytes are the bytes this
-        // URL will always answer with - for a standard game that means its `game.ended`
-        // row exists, and for any table that has stopped playing it means nothing about
-        // these rows can change any more.
+        // Seat names can change during an intermission, and an accepted rematch can
+        // move a finished TABLE back to live. Only expired/cancelled tables are
+        // terminal for this renderer; a finished table is not immutable yet.
         res.setHeader(
           "Cache-Control",
-          (await hiding.gameIsFinal(meta.table.status, gameNo))
+          (meta.table.status === "expired" || meta.table.status === "cancelled")
             ? "public, max-age=31536000, immutable"
             : "no-cache",
         );
@@ -1108,6 +1101,7 @@ export function createApp(publicDir: string): AppHandle {
       // that had kept the withheld copy would go on serving a finished game as though it
       // were still in play.
       const sealed = to !== null && to < read.head && !read.withheld;
+      const stableHead = sealed ? to : read.head;
       res.setHeader(
         "Cache-Control",
         sealed ? "public, max-age=31536000, immutable" : "no-cache",
@@ -1116,8 +1110,8 @@ export function createApp(publicDir: string): AppHandle {
         res,
         200,
         read.withheld
-          ? { ok: true, stream: streamId, head: read.head, redacted: true, note: REDACTION_NOTE, events }
-          : { ok: true, stream: streamId, head: read.head, events },
+          ? { ok: true, stream: streamId, head: stableHead, redacted: true, note: REDACTION_NOTE, events }
+          : { ok: true, stream: streamId, head: stableHead, events },
       );
     }),
   );

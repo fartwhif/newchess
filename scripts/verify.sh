@@ -567,8 +567,31 @@ putscript(){ # <name> -> installs $SCR/<name> as /tmp/vz/<name> inside the conta
 # install loop below is what proves a helper arrived intact: a `docker exec` whose stdin is not
 # attached swallows a piped heredoc silently, so a helper written by its own section and never
 # size-checked is a helper whose absence reads as the section passing. §12 is its only consumer.
-for f in racer.mjs claim.mjs ws.mjs sse.mjs dbfix.mjs fold.mjs; do putscript "$f"; done
-ok "the six in-container helper scripts installed at full length"
+cat > "$SCR/private-codes.mjs" <<'MJS'
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+
+for (const [name, file] of [["CODE_LOOKUPS_KEY", "/data/code-lookups.env"], ["CODE_SEAL_KEY", "/data/code-seal.env"]]) {
+  if (!process.env[name]) {
+    const match = readFileSync(file, "utf8").match(new RegExp(`^${name}=["']?([^"'\\n]+)` , "m"));
+    if (match) process.env[name] = match[1];
+  }
+}
+const { unsealCode } = await import("/app/dist/codes.js");
+
+const db = new DatabaseSync("/data/game.db", { readOnly: true });
+try {
+  const rows = db.prepare("select sealedCode from codes where kind != 'watch'").all();
+  for (const row of rows) {
+    const code = unsealCode(row.sealedCode);
+    if (code) console.log(code);
+  }
+} finally {
+  db.close();
+}
+MJS
+for f in racer.mjs claim.mjs ws.mjs sse.mjs dbfix.mjs fold.mjs private-codes.mjs; do putscript "$f"; done
+ok "the seven in-container helper scripts installed at full length"
 
 # --------------------------------------------------------------------------- 0 unit suite
 # The suite runs on the container's Node (22.23.3), not the host's (24.x): a rules suite is
@@ -1094,17 +1117,18 @@ ok "separators and case are ignored on input"
 # it just produces a code whose verdict is about the chair rather than about the link.
 #
 # The replacement arrives on the ack under `.projection.rotated` - canonical `.code` for the next
-# `enter`, `.grouped` for the door the holder prints - and in the `code.rotated` event's payload as
-# the grouped form. There is no top-level `.rotated`: asserting one is how this section read
-# "rotating the invite returned none" while the rotation had happened and been logged.
+# `enter`, `.grouped` for the door the holder prints. Only watch rotation publishes `grouped` in
+# the public `code.rotated` event; a private invite replacement must not leak there. There is no
+# top-level `.rotated`: asserting one is how this section read "rotating the invite returned none"
+# while the rotation had happened and been logged.
 ROTC=$(post /api/cmd/"$TID" '{"type":"rotateCode","kind":"invite","cmdId":"rot-inv-0001"}' "$TOK")
 INV2=$(printf '%s' "$ROTC" | jqr -r '.projection.rotated.code')
 [ -n "$INV2" ] && [ "$INV2" != null ] && [ "$INV2" != "$INVITE" ] \
   || bad "rotating the invite left the ack holding '$INV2' (was $INVITE): $(printf '%s' "$ROTC" | jq -c '{ok,code,message}')"
 [ "$(printf '%s' "$ROTC" | jqr -r '.projection.rotated.grouped')" = "$(printf '%s' "$INV2" | sed -E 's/(.{4})/\1-/g; s/-$//')" ] \
   || bad "the ack's grouped form is not the canonical one with separators: $(printf '%s' "$ROTC" | jqr -r '.projection.rotated.grouped')"
-[ "$(printf '%s' "$ROTC" | jqr -r '.events[] | select(.type=="code.rotated") | .payload.grouped' | head -1)" = "$(printf '%s' "$ROTC" | jqr -r '.projection.rotated.grouped')" ] \
-  || bad "the code.rotated event names a different replacement than the ack does"
+[ "$(printf '%s' "$ROTC" | jqr -r '.events[] | select(.type=="code.rotated") | (.payload | has("grouped"))' | head -1)" = false ] \
+  || bad "a private invite rotation leaked grouped into the public code.rotated payload: $ROTC"
 [ "$(printf '%s' "$ROTC" | jqr -r '.events[] | select(.type=="code.rotated") | "\(.payload.kind) \(.payload.seat) \(.payload.bySeat) \(.payload.generation)"' | head -1)" = "invite 1 0 2" ] \
   || bad "the rotation event does not name what was replaced and who replaced it: $(printf '%s' "$ROTC" | jqr -r '[.events[]|select(.type=="code.rotated")|.payload]|tojson')"
 # The retired link: unclaimed, so it was ROTATED, not claimed - nobody ever sat in that chair. The
@@ -1542,12 +1566,15 @@ if [ -n "$LOGOFF" ]; then
   LOG=$(ssh -o BatchMode=yes "$GW" "tail -c +$((LOGOFF + 1)) /var/log/nginx/access.log" 2>/dev/null)
   [ -n "$LOG" ] || skip "the gateway logged nothing since this run started"
   LEAK=""
-  for code in "$INVITE" "$INV2" "$RESUME" "$ORG"; do
+  PRIVATE_LOG=$(docker exec newchess node --disable-warning=ExperimentalWarning /tmp/vz/private-codes.mjs 2>/dev/null)
+  [ -n "$PRIVATE_LOG" ] || bad "could not enumerate private codes for the access-log sweep"
+  while IFS= read -r code; do
+    [ -n "$code" ] || continue
     grouped=$(printf '%s' "$code" | sed -E 's/(.{4})/\1-/g; s/-$//')
     if printf '%s' "$LOG" | grep -qF "$code"; then LEAK="$LEAK canonical:$code"; fi
     if printf '%s' "$LOG" | grep -qF "$grouped"; then LEAK="$LEAK grouped:$grouped"; fi
     if printf '%s' "$LOG" | grep -qF "${code:0:6}"; then LEAK="$LEAK data:${code:0:6}"; fi
-  done
+  done <<< "$PRIVATE_LOG"
   [ -z "$LEAK" ] || bad "the gateway's access log holds minted private codes:$LEAK"
   ok "the gateway's access log holds none of the private codes this run minted"
 else
@@ -2356,11 +2383,11 @@ printf '%s' "$EX1PGN" | grep -qF "{move text is this server's own spelling: coor
 # verb, not a second rendering, and the filename is the only thing a reader gets differently.
 [ "$(body "http://127.0.0.1/w/$EX1W/events?g=1&format=pgn&download=1")" = "$EX1PGN" ] \
   || bad "?format=pgn&download answered bytes different from ?format=pgn: the file a bookmark makes is not the file the page showed"
-# Immutability where it is true and only where it is true: once the game has a `game.ended` row it
-# can never change again, so today's bytes are the bytes this URL will always answer with.
-[ "$(hdrs "http://127.0.0.1/w/$EX1W/events?g=1&format=pgn" | grep -ci '^cache-control: public, max-age=31536000, immutable')" = 1 ] \
-  || bad "a finished game's export is not pinned: this is the strongest immutability claim in the feature, and a wrong answer here is invisible to every reader"
-ok "the export's [Result] names the winner the finished row named, with the mating move, PGN's - for no pace, no SetUp for a standard start, and pinned bytes"
+# A finished table is not immutable yet: an accepted rematch can move it back to live, and seat
+# names can change during intermission. Only expired/cancelled tables are terminal for this renderer.
+[ "$(hdrs "http://127.0.0.1/w/$EX1W/events?g=1&format=pgn" | grep -ci '^cache-control: no-cache')" = 1 ] \
+  || bad "a finished table's export must stay no-cache while a rematch can return it to live"
+ok "the export's [Result] names the winner the finished row named, with the mating move, PGN's - for no pace, no SetUp for a standard start, and rematch-safe caching"
 # The byte-compatibility claim. `download` changes the body's indent and adds a header, so each
 # pair is compared inside its own branch rather than across the two.
 EX1A=$(body "http://127.0.0.1/w/$EX1W/events?g=1")
@@ -2399,11 +2426,11 @@ EX2END=$(post /api/cmd/"$EX2T" '{"type":"resign","cmdId":"exresign-001"}' "$EX2B
 EX2PGN=$(body "http://127.0.0.1/w/$EX2W/events?g=1&format=pgn")
 [ "$(printf '%s' "$EX2PGN" | grep -c '^\[Result "1-0"\]')" = 1 ] \
   || bad "after black resigned the file does not answer 1-0, which is what the finished row named: $(printf '%s' "$EX2PGN" | grep '^\[Result' || echo none)"
-[ "$(hdrs "http://127.0.0.1/w/$EX2W/events?g=1&format=pgn" | grep -ci '^cache-control: public, max-age=31536000, immutable')" = 1 ] \
-  || bad "the finished game's export is still no-cache: the game ended, so its rendering cannot change again"
+[ "$(hdrs "http://127.0.0.1/w/$EX2W/events?g=1&format=pgn" | grep -ci '^cache-control: no-cache')" = 1 ] \
+  || bad "the finished table's export must stay no-cache: a rematch can return it to live"
 printf '%s' "$EX2PGN" | grep -q '^\[White "Matt"\]' || bad "the file does not name the white player: $(printf '%s' "$EX2PGN" | grep '^\[White\|^\[Black' | tr '\n' ' ')"
 printf '%s' "$EX2PGN" | grep -q '^\[Black "Dana"\]' || bad "the file does not name the black player by colour (the names come from the chair holding each colour, not from the seat number)"
-ok "a bank is the seconds each side starts with, an unended game answers *, an unknown format names the two that work, and finishing the game pins its file"
+ok "a bank is the seconds each side starts with, an unended game answers *, an unknown format names the two that work, and a finished table keeps rematch-safe caching"
 
 echo SECT_PASS_13
 

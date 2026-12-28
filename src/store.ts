@@ -15,7 +15,7 @@ import { hmacLookup, sealCode, unsealCode, type CodeKind } from "./codes.js";
  * - `BEGIN IMMEDIATE` is what serializes a commit. SQLite has no
  *   `SELECT … FOR UPDATE`; a rival INSERT against an open transaction measured
  *   4 136 ms of waiting, released only by that transaction's rollback.
- * - `connection_limit=1` (enforced in `src/db.ts`) does not serialize; it buys
+ * - The single-handle adapter in `src/db.ts` does not serialize; it buys
  *   read latency and it keeps one process the only writer, so an actor's
  *   in-memory queue plus this seq guard is the whole concurrency story.
  */
@@ -213,7 +213,7 @@ export interface CommitOptions {
    * For the table stream: the table's STATUS, written in the same guarded UPDATE
    * as the rows. A caller that knows a commit changes the table's phase says so
    * here (`afterGameEnd` -> `intermission`, `maybeStartGame` -> `live`) rather
-   * than through `setTableStatus` after the fact, because a crash between the two
+   * than through a separate status update, because a crash between the two
    * writes would leave a row claiming a phase the stream never entered - and the
    * directory reads this column, so the lie would be published. The key absent
    * leaves the column alone; this is the table-stream shape only, exactly as
@@ -966,7 +966,7 @@ export async function rotateCode(
         gameNo: null,
         generation,
         sealedCode: sealCode(canon),
-        maxUses: kind === "watch" ? 0 : 1,
+        maxUses: kind === "watch" || kind === "resume" || kind === "organizer" ? 0 : 1,
         uses: 0,
         expiresAt: null,
       },
@@ -1055,10 +1055,6 @@ export async function lastSessionSeenAt(tableId: string, seat: number): Promise<
 }
 
 // ----------------------------------------------------------------- tables
-
-export async function setTableStatus(tableId: string, status: string): Promise<void> {
-  await prisma.table.update({ where: { id: tableId }, data: { status } });
-}
 
 /**
  * Stamp an envelope WITHOUT appending a row. `commitCommand`'s `pending` option is the

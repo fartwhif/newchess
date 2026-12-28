@@ -570,10 +570,21 @@ class Page implements Client {
     const p = projection as Projection;
     const tableId = tableOf(p).tableId || this.info?.tableId || "";
     const streamId = gameNo ? streamIdFor(tableId, gameNo) : tableStreamId(tableId);
-    this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, seq);
-    const carry = this.belief;
-    this.belief = { ...p, codes: p.codes ?? carry?.codes, seq: seq };
-    this.render();
+    // The snapshot is the authoritative head, but it is still a watcher-visible
+    // update. Delay it with the events around it; otherwise a 30/60 s watcher
+    // delay is bypassed on every reconnect or dropped-stream resync.
+    this.delay.schedule(() => {
+      // Table and game streams have independent seq spaces. A snapshot for one
+      // stream must not suppress the other stream's next event. Do not let a
+      // delayed snapshot overwrite an event that landed after it arrived.
+      if (seq < (this.lastSeen[streamId] ?? 0)) {
+        return;
+      }
+      this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, seq);
+      const carry = this.belief;
+      this.belief = { ...p, codes: p.codes ?? carry?.codes, seq };
+      this.render();
+    }, seq, streamId);
   }
 
   private onWatchEvent(ev: StreamEvent, label: string): void {
@@ -581,7 +592,7 @@ class Page implements Client {
     const streamId = streamIdFromLabel(tableId, ev.stream ?? label, this.sseGame);
     // A watcher's screen is the one place the delay selector applies: an event
     // arrives when the server committed it, and this tab decides when it is shown.
-    this.delay.schedule(() => this.applyEvent(ev, streamId), ev.seq);
+    this.delay.schedule(() => this.applyEvent(ev, streamId), ev.seq, streamId);
   }
 
   private onPush(frame: Frame): void {

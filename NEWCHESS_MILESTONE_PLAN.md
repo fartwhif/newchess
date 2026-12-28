@@ -21,15 +21,18 @@ code format are normative in `docs/protocol.md`.
 
 ## What M1 shipped
 
-One container, no accounts, no client storage. The server owns the rules; the
-code is the identity.
+One container, no accounts or cookies. Browser state is limited to per-tab
+`sessionStorage` records; there is no `localStorage` or IndexedDB. The server owns
+the rules, and the code is the identity.
 
 - **Codes are the credential.** Four kinds per table (watch 7 chars, invite 9,
   resume 13, organizer 13), each with a weighted mod-32 check symbol whose
   detection properties are proven by exhaustive enumeration (`test/codes.test.js`,
   `client/scripts/check-codes.mjs`). Stored as an HMAC lookup index plus an
   AES-256-GCM seal, so a database leak yields neither codes nor seats. Only a
-  watch code may appear in a URL; a private code travels only in a POST body.
+  watch code may appear in a URL path. Private codes travel in POST bodies or
+  `#code=` fragments; fragments are stripped after the client reads them and are
+  not sent in HTTP requests or access logs.
 - **Append-only event log, one writer per table.** `src/actors.ts` serializes a
   table's commands through a promise queue and commits each write as one
   `BEGIN IMMEDIATE` transaction. 20 identical moves off one head answer one 200
@@ -62,8 +65,9 @@ its "live now" list, and the async pace in its two-seat form (a per-move deadlin
 What did not arrive is what the slice named rather than papered over: the manual
 pace, `increments` (a per-move deadline deliberately does not roll over), and
 `swapSides`, which stays refused because a table's colours are derived from the log
-and a mid-series swap would change the derivation. `rematch` is unreachable for the
-measured reason it always was. Rollback is unchanged: an earlier image reads the
+and a mid-series swap would change the derivation. `rematch` is reachable: the
+finished-table gate exempts its offer and answer on a decided series. Rollback is
+unchanged: an earlier image reads the
 same log, ignores the `game.undone` and `table.listed` rows it never knew about, and
 the append-only rows a takeback added are still in the file it replays.
 

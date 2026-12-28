@@ -433,11 +433,10 @@ format and `expiresAt`).
   `client/src/history.ts:209-260` keeps working; **import stays JSON-only** — see
   the decision below).
 - `format` neither `json` nor `pgn` → 400 `bad_command`, `format is pgn or json`.
-- `Cache-Control`: `public, max-age=31536000, immutable` when the game's
-  `game.ended` row exists, else `no-cache`. The immutability test is "this game can
-  never change again", which is stronger and simpler than the existing
-  "your `to` was below the head" test, and both statements belong in
-  `docs/protocol.md:583-617`.
+- `Cache-Control`: `public, max-age=31536000, immutable` only when the table is
+  `expired` or `cancelled`, else `no-cache`. A finished game or table can still accept
+  a rematch and return to `live`; seat names can also change during intermission.
+  This is the current rule in `docs/protocol.md`’s caching section.
 
 ### The file, and the honest caveat
 

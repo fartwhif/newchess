@@ -1,161 +1,135 @@
 # newchess
 
-A server-authoritative chess app with no accounts. Codes are capabilities:
-a watch code is shareable, while private codes are sent only in request bodies.
-Every move is validated by the server and recorded in an append-only event log;
-the browser renders projections of that log rather than owning chess rules.
+Newchess is a server-authoritative, accountless chess app. Players join two-seat
+tables with capability codes; spectators use a separate watch code. The server
+validates moves, enforces clocks and results, and stores events. The browser renders
+server projections rather than deciding chess rules.
 
-## Features
+## Implemented features
 
-- Two-seat tables with series formats, side-selection rules, optional clocks,
-  pasted FEN start positions, and a live-table directory.
-- Chess variants include standard and `chess:dark`, which hides information
-  from opponents and spectators until the game ends.
-- Promotion, castling, en passant, check/mate/stalemate, draws, repetition,
-  the fifty-move rule, resignation, and server-enforced timeouts.
-- Takebacks, offers, rematches, PGN export, replay/rewind, nudges, keyboard
-  navigation, gamepad input, and typed moves or QR-scanned codes.
-- An auto player with four personalities, ranked only from legal moves
-  supplied by the server.
+- Create or join tables by code, watch by link, or use quick match. Quick match
+  pairs two players, runs a ready check, and creates a single-game table. Its
+  in-memory queue and pairs are lost on restart.
+- Play single games, best-of-N, or play-N series with alternate, random, or fixed
+  seat colours. Use a time bank, a per-move deadline, both, or neither. Start a
+  series from a validated FEN.
+- Play `standard` or `dark` chess through API game `chess`; the browser labels these
+  `chess:standard` and `chess:dark`. Dark mode filters boards and redacts event reads
+  while information is hidden.
+- Standard chess supports castling, en passant, promotion, checkmate, stalemate,
+  threefold repetition, the fifty-move rule, resignation, agreement draws, and
+  server-enforced timeouts.
+- Takebacks restore positions without deleting events. Draw, takeback, clock,
+  series-end, abandonment, and rematch offers work; `swapSides` is refused.
+- Export public game history as PGN, inspect event ranges, and replay projections.
+- Browse listed tables, send nudges, rotate codes, and adjust per-seat move hints.
+  Enter SAN, FIDE, or UCI moves; scan QR codes; use keyboard or gamepad controls;
+  or use an auto player limited to server-supplied legal moves.
 
-A one-off game is a series of length one. `docs/protocol.md` is the normative
-wire and code-format reference; `docs/spec-gap.md` records deliberate
-deviations from the design specs.
+A one-off game is a series of length one.
 
-## Run it
+## Run locally
+
+Requirements: Node 22, npm, and Docker with Compose.
 
 ```bash
 cp .env.example .env
-npm run build:client       # after client changes
-npm run build:client:test && npm test
-docker compose up -d --build
-bash scripts/verify.sh
-```
-
-The container listens on port 80 and exposes no published host ports. It uses
-SQLite at `/data/game.db` on the `newchess-data` volume. WireGuard is optional:
-without its configuration, the app runs directly on port 80.
-
-### Configuration
-
-| Key | Purpose / default |
-|---|---|
-| `WG_PRIVATE_KEY` | This peer's WireGuard private key |
-| `WG_ADDRESS` | Address assigned by the WireGuard hub |
-| `WG_PEER_PUBLIC_KEY` | Hub's public key |
-| `WG_PEER_ALLOWEDIPS` | Hub address only, as a `/32` |
-| `WG_PEER_ENDPOINT` | Hub tunnel endpoint, `host:port` |
-| `WG_PEER_PERSISTENT_KEEPALIVE` | Keepalive seconds; default `25` |
-| `DATABASE_URL` | `file:/data/game.db` |
-| `PORT` | Container HTTP port; default `80` |
-| `CHESS_HOST` | Public hostname used by gateway checks |
-| `GATEWAY_SSH` | SSH alias used to inspect gateway logs |
-| `CODE_LOOKUPS_KEY` | HMAC key for the code lookup index |
-| `CODE_SEAL_KEY` | AES-256-GCM key sealing stored codes |
-| `SESSION_IDLE_HOURS` | Session idle lifetime; default `24` |
-| `TABLE_TTL_DAYS` | Sliding table lifetime; default `30` |
-| `ABANDON_DAYS` | Silence before abandonment; default `7` |
-| `TOMBSTONE_DAYS` | Expired-table tombstone lifetime; default `90` |
-| `WATCH_BUFFER_BYTES` | Watcher backlog limit; default `131072` |
-| `NUDGE_COOLDOWN_SECONDS` | Delay between nudges; default `120` |
-
-`entrypoint.sh` generates missing code keys onto the data volume and reuses
-them; externally supplied keys are also persisted. Changing either key can make
-previously issued codes unavailable. Table expiry slides only when a player acts;
-watchers cannot keep a table alive. Expired tables retain their codes during the
-tombstone period so old links report `expired` rather than `unknown`.
-
-## Architecture
-
-The server uses Express, WebSockets, Prisma, and SQLite. `src/actors.ts`
-serializes commands per table; `src/store.ts` commits each accepted command in
-one transaction. Events use streams `t:<tableId>` and `g:<tableId>-<gameNo>`.
-A replayed `cmdId` returns its original acknowledgement without writing again.
-
-| Table | Purpose |
-|---|---|
-| `tables` | Table configuration, status, sequence, and expiry |
-| `seats` | The two seats and their claim state |
-| `series` | Per-game module state and result |
-| `events` | Append-only event log, keyed by `(streamId, seq)` |
-| `snapshots` | Fold checkpoints every 50 events |
-| `commands` | Accepted `cmdId` values and their exact acknowledgements |
-| `codes` | HMAC-indexed, encrypted credentials |
-| `sessions` | Token hashes, roles, seats, and idle windows |
-
-Prisma schema changes are applied with `prisma db push`. Files under
-`prisma/migrations/` are historical records, not the deploy mechanism. Startup
-checks verify the expected schema, indexes, primary keys, WAL mode, and SQLite
-busy timeout before serving requests.
-
-### API summary
-
-| Route | Purpose |
-|---|---|
-| `POST /api/create` | Create a table and session |
-| `POST /api/resolve` | Preview a code without claiming it |
-| `POST /api/enter` | Enter using a code |
-| `POST /api/cmd/<tableId>` | Send a command with a session token |
-| `POST /api/hello` | Resume or create a session |
-| `GET /api/health`, `/api/version`, `/api/live` | Health, modules, live tables |
-| `GET /tables` | Table directory |
-| `GET /w/<watch>` | Public table door |
-| `GET /w/<watch>/events` | Event range or PGN rendering |
-| `GET /w/<watch>/view` | Projection at an optional sequence |
-| `GET /w/<watch>/stream` | Server-sent event stream |
-| `WS /api/ws` | WebSocket commands and events |
-
-Failures use `{ok:false, code, message}`. Credentials other than watch codes
-must appear in request bodies, not URLs or query strings. Bodies over 256 KB
-are rejected. See `docs/protocol.md` for commands, status codes, caching,
-rate limits, and the complete route contract.
-
-## Client
-
-The client is TypeScript compiled with webpack into a tracked, content-hashed
-bundle. It contains no chess rules and uses `fetch`, WebSocket, and EventSource.
-After changing `client/`, rebuild the bundle, update its script reference in
-`public/index.html` and its digest in `scripts/bundle-sha256.txt`, then rebuild
-the container image.
-
-Framework-free client checks are available through `npm run check:codes`,
-`check:names`, `check:bot`, `check:watch`, `check:focus`, `check:structure`, and
-`check:session`.
-
-## Deployment and verification
-
-Deploy with:
-
-```bash
-npm run build:client
+# Fill deployment placeholders, or unset optional WG_* and CODE_* values for
+# a local run without WireGuard and with generated code keys.
 npm ci --no-audit --no-fund
 npm --prefix client ci --no-audit --no-fund
 npx prisma generate
-npm run build:client:test && npm test
+npm run build:client
+npm test
 docker compose up -d --build
+```
+
+The container listens on port 80 but publishes no host port. Probe it with
+`docker exec newchess curl -s http://127.0.0.1/api/health`. SQLite is stored at
+`/data/game.db` on the `newchess-data` volume. For host-browser access, use the
+reverse-proxy/WireGuard setup or add a temporary port mapping.
+
+[`.env.example`](.env.example) documents configuration. Quick match also supports
+`NEWCHESS_LOBBY_READY_SECONDS` (default `10`), `NEWCHESS_LOBBY_CLOCK_MINUTES` (`0`),
+`NEWCHESS_LOBBY_GAME` (`chess`), and `NEWCHESS_LOBBY_VARIANT` (`standard`).
+Missing code keys are generated on the data volume and reused; supplied keys are
+written there too. Changing a code key can make old codes unavailable. Only player
+activity extends table lifetime. Tombstoned tables retain code rows so links report
+`expired`, not `unknown`.
+
+## Server and API
+
+Express serves HTTP and static files; WebSocket shares the HTTP server. Prisma and
+better-sqlite3 provide persistence. Per-table in-memory actors serialize commands;
+SQLite transactions store events and state. Some commands commit multiple batches.
+Reusing a committed `cmdId` returns its stored ack without writing again.
+
+Events use table streams `t:<tableId>` and game streams `g:<tableId>-<gameNo>`.
+Current state is checkpointed in `series`, with fold snapshots for replay. The
+quick-match pool and resident actors are process-local. The entrypoint applies
+`prisma/schema.prisma` with `prisma db push --accept-data-loss`, then the server
+checks the expected schema.
+
+| Routes | Purpose |
+|---|---|
+| `POST /api/create`, `/api/resolve`, `/api/enter`, `/api/hello` | Create, preview, enter, and resume |
+| `POST /api/cmd/<tableId>` | Send a player command |
+| `POST /api/lobby/{join,ready,wait,leave}` and `GET /api/lobby/status` | Quick match |
+| `GET /api/health`, `/api/version`, `/api/live` | Health, modules, and listed tables |
+| `GET /tables` | Browser table directory |
+| `GET /w/<watch>` | Watch door and link preview |
+| `GET /w/<watch>/events` | Event range, download, or PGN |
+| `GET /w/<watch>/view`, `/w/<watch>/stream` | Replay projection and SSE |
+| `WS /api/ws` | WebSocket session, commands, and events |
+
+Failures use `{ok:false, code, message}`; JSON bodies are limited to 256 KB.
+Private codes are sent in request bodies. Private share links use the `#code=...`
+fragment, which the client removes after reading it; only watch codes are accepted
+in `/w/...` paths. Session tokens use the `Authorization` header or a request body
+where supported (`/api/cmd` requires the header), not a query string. See
+[`docs/protocol.md`](docs/protocol.md) for the complete protocol and deviations.
+
+## Browser client and checks
+
+The TypeScript client is bundled with webpack into one tracked, content-hashed file
+under `public/`, using `fetch`, WebSocket, and `EventSource` without a framework.
+The build does not update `public/index.html` or `scripts/bundle-sha256.txt`; after
+a client change, rebuild, update both, and remove the old bundle.
+
+```bash
+for check in codes names bot watch focus structure; do
+  npm --prefix client run "check:$check"
+done
+node client/scripts/check-session.mjs http://127.0.0.1:8123  # needs a server
+```
+
+The main session, auto-player state, and watcher delay are kept in `sessionStorage`.
+
+## Verification
+
+```bash
+npm test
 bash scripts/verify.sh
 ```
 
-`scripts/verify.sh` checks artifacts, schema, tunnels, codes, transports,
-rules, public routes, races, and nginx configuration. It prints `SKIP` with a
-reason when an environment-dependent check cannot run.
+`npm test` builds the server and client test output before running the Node suite.
+`scripts/verify.sh` expects the `newchess` container and deployment configuration;
+environment-dependent checks print `SKIP` with a reason.
 
-Roll back with `git revert` followed by the same rebuild and deployment. The
-append-only event log lets the previous image read data written by later
-versions, ignoring event types it does not know. The poll-era database was
-moved out of the active volume by `scripts/archive-chain.sh`.
+Additional API and browser harnesses are in [`test/e2e`](test/e2e/README.md). With
+a server on port 8123, run `NEWCHESS_BASE=http://127.0.0.1:8123 bash test/e2e/run.sh`.
+Browser tests require Playwright and Chromium.
 
-## Design documents
+## Design documents and security
 
-- `docs/protocol.md` — normative protocol, credentials, commands, and events.
-- `docs/table-spec.md` — two-seat table model.
-- `docs/tournament-spec.md` — planned tournament and bracket layer.
-- `docs/feature-specs.md` — specifications for shipped features.
-- `docs/spec-gap.md` — implementation decisions and deviations from specs.
+- [`docs/protocol.md`](docs/protocol.md): normative protocol and current deviations.
+- [`docs/table-spec.md`](docs/table-spec.md): original two-seat table design.
+- [`docs/tournament-spec.md`](docs/tournament-spec.md): planned brackets; not
+  implemented beyond the quick-match preset.
+- [`docs/feature-specs.md`](docs/feature-specs.md) and
+  [`docs/spec-gap.md`](docs/spec-gap.md): shipped-feature specs and implementation decisions.
 
-## Security
-
-Report vulnerabilities through the repository's issue tracker. Codes are
-capabilities, not accounts: anyone holding a code can use its permitted access.
-Only watch codes appear in URLs; private codes are stripped from browser
-history and never sent to gateways or link-unfurl services.
+Report vulnerabilities through the repository's issue tracker; see
+[`SECURITY.md`](SECURITY.md). Codes are capabilities, not accounts. Keep private
+codes out of request paths and query strings; access depends on claim, rotation,
+revocation, and expiry state.

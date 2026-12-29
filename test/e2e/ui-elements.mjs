@@ -595,7 +595,7 @@ try {
   check((await val(A, "#inpBotName")) === "Auto", "the bot's name field arrives prefilled");
   check((await val(A, "#inpBotStyle")) === "blind", "the style select arrives on blind");
   const styleOptions = await A.evaluate(() => [...document.querySelectorAll("#inpBotStyle option")].map((o) => o.value));
-  check(styleOptions.join(",") === "blind,greedy,cautious,flashy", `the style select carries the four personalities (${styleOptions.join(",")})`);
+  check(styleOptions.join(",") === "blind,greedy,cautious,flashy,chessLlama", `the style select carries the four personalities and Chess Llama (${styleOptions.join(",")})`);
   await A.click("#btnAuto");
   await waitFn(A, () => (document.querySelector("#botNote")?.textContent ?? "").includes("auto is sitting"), 15000);
   check(true, `the auto player seats itself (${await text(A, "#botNote")})`);

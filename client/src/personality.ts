@@ -31,8 +31,9 @@
 
 /** The styles the page offers, in the order the select lists them. */
 export const STYLE_IDS = ["blind", "greedy", "cautious", "flashy"] as const;
+export const CHESS_LLAMA_STYLE = "chessLlama" as const;
 
-export type BotStyle = (typeof STYLE_IDS)[number];
+export type BotStyle = (typeof STYLE_IDS)[number] | typeof CHESS_LLAMA_STYLE;
 
 /** The facts a personality may rank a target on: `legalTargets` entries plus board names. */
 export interface TargetFacts {
@@ -144,7 +145,7 @@ interface Personality {
   score(t: TargetFacts, board: Record<string, string | null>): number;
 }
 
-const PERSONALITIES: Record<BotStyle, Personality> = {
+const PERSONALITIES: Record<(typeof STYLE_IDS)[number], Personality> = {
   // Uniform over the list: the bot's original behaviour, kept as a named style
   // rather than dropped, because it is the only one with no opinion and therefore
   // the right control for watching the others.
@@ -186,9 +187,12 @@ const PERSONALITIES: Record<BotStyle, Personality> = {
 };
 
 /** Each style's one-line description: the dropdown's label and the status line's clause. */
-export const STYLE_BLURB: Record<BotStyle, string> = Object.fromEntries(
-  STYLE_IDS.map((id) => [id, PERSONALITIES[id].blurb]),
-) as Record<BotStyle, string>;
+export const STYLE_BLURB: Record<BotStyle, string> = {
+  ...Object.fromEntries(
+    STYLE_IDS.map((id) => [id, PERSONALITIES[id].blurb]),
+  ),
+  [CHESS_LLAMA_STYLE]: "UCI move model (browser WASM)",
+} as Record<BotStyle, string>;
 
 /**
  * Anything the page might hand in that is not a style plays `blind`. A NAME is matched
@@ -198,7 +202,8 @@ export const STYLE_BLURB: Record<BotStyle, string> = Object.fromEntries(
  */
 export function asStyle(raw: string | null | undefined): BotStyle {
   const name = String(raw ?? "").trim().toLowerCase();
-  return (STYLE_IDS as readonly string[]).includes(name) ? (name as BotStyle) : "blind";
+  if (CHESS_LLAMA_STYLE.toLowerCase() === name) return CHESS_LLAMA_STYLE;
+  return STYLE_IDS.find((id) => id.toLowerCase() === name) ?? "blind";
 }
 
 /**
@@ -220,7 +225,7 @@ export function chooseTarget<T extends TargetFacts>(
   if (!Array.isArray(targets) || targets.length === 0) {
     return null;
   }
-  const ranked = PERSONALITIES[style] ?? PERSONALITIES.blind;
+  const ranked = style === CHESS_LLAMA_STYLE ? PERSONALITIES.greedy : PERSONALITIES[style] ?? PERSONALITIES.blind;
   let best = -Infinity;
   let pool: T[] = [];
   for (const t of targets) {

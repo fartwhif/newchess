@@ -23,7 +23,7 @@
 //      fixing started.
 import { readFileSync, readdirSync } from "node:fs";
 
-const { STYLE_BLURB, STYLE_IDS, asStyle, chooseTarget, promotionLetter } = await import("../src/personality.ts");
+const { STYLE_BLURB, STYLE_IDS, CHESS_LLAMA_STYLE, asStyle, chooseTarget, promotionLetter } = await import("../src/personality.ts");
 
 let failures = 0;
 let checks = 0;
@@ -256,14 +256,16 @@ check("an unknown style name is not a crash", chooseTarget(TAKE_BAIT, countingRn
 }
 
 // ---------------------------------------------------------- the style table and its labels
-check("the four styles, in dropdown order", STYLE_IDS.join(","), "blind,greedy,cautious,flashy");
-for (const id of STYLE_IDS) {
-  ok(`style id is bare lowercase: ${id}`, /^[a-z]+$/.test(id));
+check("the four heuristic styles remain unchanged", STYLE_IDS.join(","), "blind,greedy,cautious,flashy");
+check("Chess Llama style identifier", CHESS_LLAMA_STYLE, "chessLlama");
+for (const id of [...STYLE_IDS, CHESS_LLAMA_STYLE]) {
+  ok(`style id is a stable identifier: ${id}`, /^[A-Za-z][A-Za-z0-9]*$/.test(id));
   ok(`${id} blurb is a sentence`, typeof STYLE_BLURB[id] === "string" && STYLE_BLURB[id].length > 10);
 }
-check("the map has nothing outside the four", Object.keys(STYLE_BLURB).join(","), STYLE_IDS.join(","));
+check("the map has nothing outside the five styles", Object.keys(STYLE_BLURB).join(","), [...STYLE_IDS, CHESS_LLAMA_STYLE].join(","));
 check("unknown style reads blind", asStyle("chatty"), "blind");
 check("case-insensitive", asStyle("GREEDY"), "greedy");
+check("Chess Llama case-insensitive", asStyle("CHESSLLAMA"), CHESS_LLAMA_STYLE);
 check("trims", asStyle("  greedy  "), "greedy");
 check("empty reads blind", asStyle(""), "blind");
 check("undefined reads blind", asStyle(undefined), "blind");
@@ -291,7 +293,7 @@ function bundleCheck(name, condition) {
 if (bundleName.length > 1) {
   check("exactly one bundle is shipped", bundleName.length, 1);
 }
-for (const id of STYLE_IDS) {
+for (const id of [...STYLE_IDS, CHESS_LLAMA_STYLE]) {
   const option = html.match(new RegExp(`<option value="${id}"[^>]*>([^<]*)</option>`));
   ok(`index.html offers ${id}`, option !== null);
   if (option) {
@@ -303,11 +305,46 @@ for (const id of STYLE_IDS) {
 // The one option the box preselects must be the style every recorded seed was
 // played under, or "same seed, same game" moves the goalposts on an old link.
 {
-  const chosen = html.match(/<option value="([a-z]+)" selected>/);
+  const styleSelect = html.match(/<select class="inp" id="inpBotStyle">([\s\S]*?)<\/select>/);
+  const chosen = styleSelect && styleSelect[1].match(/<option value="([A-Za-z][A-Za-z0-9]*)" selected>/);
   check("the dropdown preselects blind", chosen && chosen[1], "blind");
 }
 bundleCheck("the bundle reads the dropdown", bundle.includes("inpBotStyle"));
 bundleCheck("the dropdown preselects blind in the page", html.includes('value="blind" selected'));
+
+const { CHESS_LLAMA_LEVELS, chessLlamaLevel, chooseChessLlamaMove } = await import("../src/chessLlamaLevels.ts");
+const { chessLlamaPrompt, CHESS_LLAMA_STANDARD_START } = await import("../src/chessLlamaPrompt.ts");
+const standardProjection = { table: { game: "chess", variant: "standard", start: null, gameNo: 1 } };
+check("white uses the upstream initial color marker", chessLlamaPrompt(standardProjection, [], "white").prompt, "0-1");
+check("black uses the upstream initial color marker", chessLlamaPrompt(standardProjection, [], "black").prompt, "1-0");
+const moveEvents = [
+  { seq: 2, type: "game.move", payload: { uci: "e2e4" } },
+  { seq: 3, type: "game.move", payload: { uci: "e7e5" } },
+  { seq: 4, type: "game.move", payload: { uci: "g1f3" } },
+];
+check("UCI history is ordered by sequence", chessLlamaPrompt(standardProjection, [...moveEvents].reverse(), "white").prompt, "0-1 e2e4 e7e5 g1f3");
+const undone = [{ seq: 5, type: "game.undone", payload: { ply: 2, taken: 1 } }];
+check("takeback uses the post-undo ply", chessLlamaPrompt(standardProjection, [...moveEvents, ...undone], "white").prompt, "0-1 e2e4 e7e5");
+check("takeback rejects an inconsistent history", chessLlamaPrompt(standardProjection, [...moveEvents, { seq: 5, type: "game.undone", payload: { ply: 0, taken: 1 } }], "white").ok, false);
+check("long history retains the latest 255 moves", chessLlamaPrompt(standardProjection, Array.from({ length: 260 }, (_, index) => ({ seq: index + 1, type: "game.move", payload: { uci: "e2e4" } })), "white", 10).prompt.split(" ").length, 10);
+check("custom start is rejected", chessLlamaPrompt({ table: { ...standardProjection.table, start: "8/8/8/8/8/8/8/K6k w - - 0 1" } }, [], "white").ok, false);
+check("dark chess is rejected", chessLlamaPrompt({ table: { ...standardProjection.table, variant: "dark" } }, [], "white").ok, false);
+check("the standard start constant is normalized", CHESS_LLAMA_STANDARD_START.startsWith("rnbqkbnr/pppppppp/"), true);
+check("Chess Llama difficulties", CHESS_LLAMA_LEVELS.join(","), "hard,intermediate,easy,veryEasy");
+check("difficulty aliases", [chessLlamaLevel("0"), chessLlamaLevel("Very Easy"), chessLlamaLevel("bad")].join(","), "hard,veryEasy,hard");
+const ranked = ["e2e4", "d2d4", "g1f3", "c2c4", "b2b3"];
+const legal = ["e2e4", "d2d4", "g1f3"];
+check("hard chooses the best legal prediction", chooseChessLlamaMove(ranked, legal, "hard"), "e2e4");
+check("intermediate chooses rank two", chooseChessLlamaMove(ranked, legal, "intermediate"), "d2d4");
+check("easy chooses rank three", chooseChessLlamaMove(ranked, legal, "easy"), "g1f3");
+check("very easy uses the last legal prediction", chooseChessLlamaMove(ranked, legal, "veryEasy"), "g1f3");
+check("an illegal preferred move falls back", chooseChessLlamaMove(["c2c4", ...ranked], legal, "hard"), "e2e4");
+check("non-move tokens remain in the difficulty scan", chooseChessLlamaMove(["piece", "e2e4", "d2d4", "g1f3"], legal, "intermediate"), "e2e4");
+check("non-move tokens remain in the later scan", chooseChessLlamaMove(["e2e4", "piece", "d2d4", "g1f3"], legal, "intermediate"), "e2e4");
+check("no legal prediction returns null", chooseChessLlamaMove(["c2c4"], ["e2e4"], "hard"), null);
+
+const difficultyHtml = html.match(/<select class="inp" id="inpLlamaDifficulty">([\s\S]*?)<\/select>/);
+ok("difficulty selector has all four levels", difficultyHtml && CHESS_LLAMA_LEVELS.every((level) => difficultyHtml[1].includes(`value="${level}"`)));
 
 // The bot reads the promotion piece from UCI and sends that same piece as
 // `promoteTo`. The bundle check guards the suffix read against minification.

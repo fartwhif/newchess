@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.3ce680b9.js"></script>
+	<script defer src="/main.33ec50a1.js"></script>
 </head>
 
 <body>
@@ -458,6 +458,15 @@
 					<label class="field fieldControlled" for="inpSeed">seed (same seed, same game)
 						<input class="inp" id="inpSeed" type="text" maxlength="24">
 					</label>
+					<label class="field fieldControlled hidden" id="llamaDifficultyRow" for="inpLlamaDifficulty">
+						Chess Llama difficulty
+						<select class="inp" id="inpLlamaDifficulty">
+							<option value="hard" selected>Hard</option>
+							<option value="intermediate">Intermediate</option>
+							<option value="easy">Easy</option>
+							<option value="veryEasy">Very Easy</option>
+						</select>
+					</label>
 					<label class="field fieldControlled" for="inpBotStyle">auto player plays
 						<!-- The bot's personality, and why the default is named `blind`:
 						     uniform-over-legal-targets is the only behaviour this build shipped with
@@ -475,8 +484,8 @@
 						<span class="tipWrap">
 							<button class="helpTip" id="tipBotStyle" type="button" aria-describedby="tipBotStyleBox" aria-expanded="false">?</button>
 							<div class="tipBox" id="tipBotStyleBox" role="note">
-								<p>The auto player is a simple built-in opponent. It picks from
-								the server's legal moves; the style is only its taste.</p>
+								<p>The auto player picks from the server's legal moves. The first four styles
+								are local heuristics; chess llama downloads a small model and runs it in this browser.</p>
 							</div>
 						</span>
 						<select class="inp" id="inpBotStyle">
@@ -484,6 +493,7 @@
 							<option value="greedy">greedy - takes when it profits</option>
 							<option value="cautious">cautious - quiet moves first, castles when it may</option>
 							<option value="flashy">flashy - promotions, then captures, whatever it costs</option>
+							<option value="chessLlama">chessLlama - UCI move model (browser WASM)</option>
 						</select>
 					</label>
 					<p id="botNote"></p>

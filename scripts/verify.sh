@@ -754,7 +754,14 @@ for id in blind greedy cautious flashy; do
 done
 grep -q 'inpBotStyle' "public/$BUNDLE" \
   || bad "the shipped bundle never names #inpBotStyle: the style dropdown in index.html is dead markup"
-ok "the dots boxes and the style dropdown ship as markup the bundle reads, with the knob on the wire"
+grep -q 'inpLlamaDifficulty' "public/$BUNDLE" \
+  || bad "the shipped bundle never names #inpLlamaDifficulty: the Chess Llama difficulty dropdown is dead markup"
+for file in public/chess-llama.worker.js public/chess-llama.602.js \
+  public/models/lazy-guy12/chess-llama/onnx/model_q4.onnx \
+  public/models/lazy-guy12/chess-llama/tokenizer.json public/wasm/ort-wasm-simd-threaded.wasm; do
+  [ -s "$file" ] || bad "$file is missing from the shipped model-mode assets"
+done
+ok "the dots boxes, style and difficulty dropdowns, and local Chess Llama worker/model assets ship"
 # The build-free client checks are gates here, not conventions: check-codes (the code format and
 # the QR encoder), check-names (the name generator), check-bot (the seeded chooser, each
 # personality's promotion read, the dropdown labels against the blurbs they come from),
@@ -777,9 +784,11 @@ if command -v node >/dev/null 2>&1; then
     CLINT=$(node "client/scripts/check-$check.mjs" 2>&1) \
       || { printf '%s\n' "$CLINT" | tail -25; bad "client/scripts/check-$check.mjs failed"; }
   done
-  ok "the six build-free client checks pass on this tree (codes, names, bot, watch, focus, structure - bot and structure against $BUNDLE)"
+  (cd client && npx tsc -p tsconfig.json && node scripts/check-chess-llama.mjs) \
+    || bad "client/scripts/check-chess-llama.mjs failed"
+  ok "the six build-free client checks and the compiled Chess Llama async check pass on this tree (bot and structure against $BUNDLE)"
 else
-  skip "no node on this host: the build-free client checks (codes, names, bot, watch, focus, structure) could not be run"
+  skip "no node on this host: the client checks (codes, names, bot, chess-llama, watch, focus, structure) could not be run"
 fi
 # The shipped about.html advertises the docs as clickable links ("the design and the wire
 # protocol live in the repository"). A link the server does not answer is worse than a page that
@@ -2875,6 +2884,7 @@ echo SECT_PASS_16
 
 # 1. Every new pane and control ships in the page AND the bundle names it.
 IFACE_PAIRS="createMore scanPane moveBar helpPane inpMove btnMoveSend btnMoveClose
+  inpLlamaDifficulty llamaDifficultyRow
   moveHints
   btnPlayFriend btnJoinCode btnWatchLive btnPasteCode btnScanCode
   btnFlipBoard btnTypeMove btnHistory btnShare btnHelp btnHelpDoor btnHelpTables btnHelpClose

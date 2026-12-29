@@ -508,6 +508,32 @@
 			</div>
 
 			<div id="sideColumn">
+				<section id="historyPanel" class="hidden">
+					<h3>replay &amp; history</h3>
+					<input id="seqSlider" type="range" min="1" max="1" value="1">
+					<p id="seqLine"></p>
+					<div class="btnRow">
+						<button class="btn small" id="btnBack" type="button" title="one move back" aria-label="one move back">&lt;</button>
+						<button class="btn small" id="btnReplay" type="button">replay</button>
+						<button class="btn small" id="btnForward" type="button" title="one move forward" aria-label="one move forward">&gt;</button>
+						<button class="btn small hidden" id="btnLive" type="button" title="go back to the latest move">live</button>
+						<a class="btn small" id="lnkExport" href="#" title="download the game log as JSON">save log</a>
+						<!-- Two renderings of the same rows: `export` is the log's own JSON, which is
+						     what *open a saved game* reads back, and `pgn` is the same rows rendered as
+						     a game file. Both are links to a download, because a save should be a link
+						     and not a clipboard dance, and both name the game the panel is showing. -->
+						<a class="btn small" id="lnkPgn" href="#" title="download the game as a PGN file">pgn</a>
+					</div>
+					<!-- The honest thing to say beside a second rendering is which one is the truth:
+					     a takeback leaves the undone plies out of this file, and the JSON beside it
+					     still carries every row the log ever wrote. -->
+					<p class="note">pgn is a rendering of the log - the log is the truth</p>
+					<label class="field" for="inpImport">or open a saved game
+						<input id="inpImport" type="file" accept="application/json">
+					</label>
+					<div id="moveList"></div>
+				</section>
+
 				<section id="sidePanel">
 				<h2 id="headline"></h2>
 				<p id="statusLine"></p>
@@ -600,32 +626,6 @@
 				     eyes they are looking through, because the alternative is a board that looks broken. -->
 				<p id="fogLine" class="hidden"></p>
 				<p id="connectionLine"></p>
-			</section>
-
-			<section id="historyPanel" class="hidden">
-				<h3>replay &amp; history</h3>
-				<input id="seqSlider" type="range" min="1" max="1" value="1">
-				<p id="seqLine"></p>
-				<div class="btnRow">
-					<button class="btn small" id="btnBack" type="button" title="one move back" aria-label="one move back">&lt;</button>
-					<button class="btn small" id="btnReplay" type="button">replay</button>
-					<button class="btn small" id="btnForward" type="button" title="one move forward" aria-label="one move forward">&gt;</button>
-					<button class="btn small hidden" id="btnLive" type="button" title="go back to the latest move">live</button>
-					<a class="btn small" id="lnkExport" href="#" title="download the game log as JSON">save log</a>
-					<!-- Two renderings of the same rows: `export` is the log's own JSON, which is
-					     what *open a saved game* reads back, and `pgn` is the same rows rendered as
-					     a game file. Both are links to a download, because a save should be a link
-					     and not a clipboard dance, and both name the game the panel is showing. -->
-					<a class="btn small" id="lnkPgn" href="#" title="download the game as a PGN file">pgn</a>
-				</div>
-				<!-- The honest thing to say beside a second rendering is which one is the truth:
-				     a takeback leaves the undone plies out of this file, and the JSON beside it
-				     still carries every row the log ever wrote. -->
-				<p class="note">pgn is a rendering of the log - the log is the truth</p>
-				<label class="field" for="inpImport">or open a saved game
-					<input id="inpImport" type="file" accept="application/json">
-				</label>
-				<div id="moveList"></div>
 			</section>
 
 			<section id="sharePanel" class="hidden">

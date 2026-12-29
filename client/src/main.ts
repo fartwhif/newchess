@@ -45,6 +45,7 @@ import { TablesView } from "./live.js";
 import { HistoryPanel, foldEventInto } from "./history.js";
 import { foldTableEvent } from "./results.js";
 import { PromotionPicker } from "./promotion.js";
+import { asStyle } from "./personality.js";
 import { SharePanel } from "./share.js";
 import { wireScanner } from "./scanner.js";
 import { openStream, type StreamHandle } from "./sse.js";
@@ -95,6 +96,7 @@ interface StoredBot {
   name: string;
   seed: number;
   style: string;
+  llamaDifficulty: string;
 }
 
 const BOT_STORE_KEY = "newchess-bot";
@@ -124,6 +126,7 @@ function loadStoredBot(): StoredBot | null {
       name: typeof s.name === "string" && s.name.trim() ? s.name : "Auto",
       seed: typeof s.seed === "number" && Number.isInteger(s.seed) && s.seed >= 0 ? s.seed : 0,
       style: typeof s.style === "string" ? s.style : "blind",
+      llamaDifficulty: typeof s.llamaDifficulty === "string" ? s.llamaDifficulty : "hard",
     };
   } catch {
     return null;
@@ -423,6 +426,8 @@ class Page implements Client {
     // is running (to stop it), while an open seat could take one, or while the
     // seat is merely open (the settings are still worth reading).
     show("autoRow", running || canAuto || openSeat !== null);
+    const styleSelect = byId("inpBotStyle");
+    show("llamaDifficultyRow", styleSelect instanceof HTMLSelectElement && asStyle(styleSelect.value) === "chessLlama");
     const btn = byId("btnAuto");
     if (btn) {
       // The button carries a glyph span plus a text node; only the node is
@@ -941,8 +946,8 @@ class Page implements Client {
    * what the bot was started with, so a resumed bot is the SAME bot - same seed
    * plays the same game, same style keeps its taste - not a new one.
    */
-  private persistBot(token: string, tableId: string, name: string, seed: number, style: string): void {
-    const item: StoredBot = { token, tableId, name, seed, style };
+  private persistBot(token: string, tableId: string, name: string, seed: number, style: string, llamaDifficulty: string): void {
+    const item: StoredBot = { token, tableId, name, seed, style, llamaDifficulty };
     try {
       sessionStorage.setItem(BOT_STORE_KEY, JSON.stringify(item));
     } catch {
@@ -1341,7 +1346,9 @@ class Page implements Client {
     // personalities under.
     const styleSelect = byId("inpBotStyle");
     const style = styleSelect instanceof HTMLSelectElement ? styleSelect.value : "blind";
-    this.startBot({ code: invite.code, name, seed, style });
+    const difficultySelect = byId("inpLlamaDifficulty");
+    const llamaDifficulty = difficultySelect instanceof HTMLSelectElement ? difficultySelect.value : "hard";
+    this.startBot({ code: invite.code, name, seed, style, llamaDifficulty });
   }
 
   /**
@@ -1351,13 +1358,14 @@ class Page implements Client {
    * invite the seat has spent. `code` is still passed because a fresh bot needs it;
    * a resumed bot never reads it.
    */
-  private startBot(opts: { code: string; name: string; seed: number; style: string; resume?: { token: string; tableId: string } }): void {
+  private startBot(opts: { code: string; name: string; seed: number; style: string; llamaDifficulty: string; resume?: { token: string; tableId: string } }): void {
     const p = this.belief;
     const bot = new Bot({
       code: opts.code,
       name: opts.name,
       seed: opts.seed,
       style: opts.style,
+      llamaDifficulty: opts.llamaDifficulty,
       resume: opts.resume,
       onNote: (message, kind) => this.note(message, kind),
       onStatus: () => {
@@ -1368,7 +1376,7 @@ class Page implements Client {
       onResumable: (token, tableId) => {
         // The bot holds a session: store it (with the config it runs under) so a
         // reload resumes this exact bot rather than losing it.
-        this.persistBot(token, tableId, opts.name, opts.seed, opts.style);
+        this.persistBot(token, tableId, opts.name, opts.seed, opts.style, opts.llamaDifficulty);
       },
       transport: {
         // The bot rides the same socket helper the table client uses, and the
@@ -1400,7 +1408,11 @@ class Page implements Client {
    * resumed bot never reads it, because its first handshake is a `hello`.
    */
   private resumeBot(stored: StoredBot): void {
-    this.startBot({ code: "", name: stored.name, seed: stored.seed, style: stored.style, resume: { token: stored.token, tableId: stored.tableId } });
+    const style = byId("inpBotStyle");
+    if (style instanceof HTMLSelectElement) style.value = stored.style;
+    const difficulty = byId("inpLlamaDifficulty");
+    if (difficulty instanceof HTMLSelectElement) difficulty.value = stored.llamaDifficulty;
+    this.startBot({ code: "", name: stored.name, seed: stored.seed, style: stored.style, llamaDifficulty: stored.llamaDifficulty, resume: { token: stored.token, tableId: stored.tableId } });
   }
 
   /**
@@ -1455,6 +1467,13 @@ function on(id: string, fn: () => void): void {
 on("btnAuto", () => {
   void page.toggleAuto();
 });
+
+const botStyle = byId("inpBotStyle");
+if (botStyle instanceof HTMLSelectElement) {
+  botStyle.addEventListener("change", () => {
+    show("llamaDifficultyRow", asStyle(botStyle.value) === "chessLlama");
+  });
+}
 
 // The quick-match pane's two page-level controls: the door verb that opens the
 // pane, and the pane's own way back to the door. The join/ready/leave buttons

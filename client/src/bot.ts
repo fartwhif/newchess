@@ -30,6 +30,9 @@
 // them per principal.
 
 import { newCmdId } from "./cmd.js";
+import { WorkerChessLlamaClient, type ChessLlamaClient } from "./chessLlama.js";
+import { loadChessLlamaHistory } from "./chessLlamaHistory.js";
+import { chessLlamaLevel, type ChessLlamaLevel } from "./chessLlamaLevels.js";
 import { asStyle, chooseTarget, promotionLetter, STYLE_BLURB, type BotStyle } from "./personality.js";
 import { boardOf, codesOf, colorOfSeat, decodeSession, tableOf, targetsOf, type Projection, type SeatOrNone, type Side } from "./types.js";
 import { streamIdFromLabel, tableStreamId } from "./types.js";
@@ -70,6 +73,7 @@ export interface BotOptions {
    * personalities existed - so an old seed with no style still replays the old game.
    */
   style?: string;
+  llamaDifficulty?: string;
   transport: BotTransport;
   onNote(message: string, kind: "error" | "info"): void;
   /** Called whenever the state behind the status line changed. */
@@ -89,6 +93,8 @@ export interface BotOptions {
    * actually seated, so a bot that never got a seat persists nothing.
    */
   onResumable?(token: string, tableId: string): void;
+  /** Inject the model client in browser tests; production uses the lazy worker. */
+  chessLlama?: ChessLlamaClient;
 }
 
 /** mulberry32: small, deterministic, and good enough to choose among 20 moves. */
@@ -127,16 +133,23 @@ export class Bot {
   private pendingMove = false;
   /** The game number this bot has already pressed Ready for. */
   private readyFor = 0;
+  private deciding = false;
+  private decisionGeneration = 0;
+  private decisionGame = 0;
   private timers: number[] = [];
   private readonly seed: number;
   private readonly style: BotStyle;
   private readonly opts: BotOptions;
+  private readonly model: ChessLlamaClient | null;
+  private readonly llamaDifficulty: ChessLlamaLevel;
 
   constructor(opts: BotOptions) {
     this.opts = opts;
     this.seed = opts.seed >>> 0;
     this.style = asStyle(opts.style);
     this.next = rng(this.seed);
+    this.model = this.style === "chessLlama" ? opts.chessLlama ?? new WorkerChessLlamaClient() : null;
+    this.llamaDifficulty = chessLlamaLevel(opts.llamaDifficulty);
     // A resume carries the seat this bot already holds from a previous page life:
     // seed the token and table so the FIRST handshake is a `hello`, not an `enter`.
     // The handshake reads `this.token`, so setting it here is the whole difference
@@ -162,12 +175,16 @@ export class Bot {
 
   stop(): void {
     this.stopped = true;
+    this.decisionGeneration++;
+    this.deciding = false;
+    this.pendingMove = false;
     for (const t of this.timers) {
       window.clearTimeout(t);
     }
     this.timers = [];
     this.link?.close();
     this.link = null;
+    this.model?.dispose();
     this.opts.onStatus();
   }
 
@@ -266,14 +283,14 @@ export class Bot {
   private onReply(frame: Frame): void {
     if (frame.ok !== true) {
       const message = typeof frame.message === "string" ? frame.message : "the server refused that";
-      this.pendingMove = false;
+      if (!this.deciding) this.pendingMove = false;
       this.opts.onNote(`auto: ${message}`, "error");
       this.later(() => this.ask(), 400);
       return;
     }
     const projection = frame.projection as Projection | undefined;
     if (projection) {
-      this.pendingMove = false;
+      if (!this.deciding) this.pendingMove = false;
       this.belief = projection;
       if (projection.mySeat === 0 || projection.mySeat === 1) {
         this.mySeat = projection.mySeat;
@@ -302,7 +319,7 @@ export class Bot {
       this.reopen();
       return;
     }
-    if (type !== "game.move" && type !== "game.ended" && type !== "game.started" && type !== "clock.tick" && type !== "intermission.started") {
+    if (type !== "game.move" && type !== "game.undone" && type !== "game.ended" && type !== "game.started" && type !== "clock.tick" && type !== "intermission.started") {
       return;
     }
     const label = typeof frame.stream === "string" ? frame.stream : "table";
@@ -349,7 +366,7 @@ export class Bot {
    */
   private decide(): void {
     const p = this.belief;
-    if (!p || this.stopped || this.pendingMove) {
+    if (!p || this.stopped || this.pendingMove || this.deciding) {
       return;
     }
     const t = tableOf(p);
@@ -375,6 +392,10 @@ export class Bot {
     if (targets.length === 0 || t.seriesResult) {
       // Not this seat's turn (or the game has stopped): there is nothing to do,
       // and the push that changes that also wakes this bot up again.
+      return;
+    }
+    if (this.model) {
+      void this.decideWithModel(p, targets.map((target) => target.uci));
       return;
     }
     // The one place a personality is applied. `boardOf(p)` is the PUBLIC board, all
@@ -414,6 +435,70 @@ export class Bot {
         }, WATCHDOG_MS);
       }
     }, THINK_MS);
+  }
+
+  private async decideWithModel(projection: Projection, legalUcis: string[]): Promise<void> {
+    if (!this.model || this.stopped || this.deciding) return;
+    this.deciding = true;
+    this.decisionGame = tableOf(projection).gameNo;
+    const generation = ++this.decisionGeneration;
+    let retry = false;
+    try {
+      const watchCode = codesOf(projection).find((code) => code.kind === "watch")?.code ?? null;
+      const color = this.color ?? projection.myColor;
+      if (color !== "white" && color !== "black") {
+        this.opts.onNote("Chess Llama needs a seated white or black player", "info");
+        return;
+      }
+      const history = await loadChessLlamaHistory(projection, watchCode, color);
+      if (!history.prompt.ok) {
+        this.opts.onNote(history.prompt.reason, "info");
+        return;
+      }
+      if (history.prompt.truncated) this.opts.onNote("Chess Llama is using the most recent 255 moves", "info");
+      const chosenUci = await this.model.choose(history.prompt.prompt, legalUcis, this.llamaDifficulty, (loaded, total) => {
+        if (!this.stopped && total > 0) this.opts.onNote(`Chess Llama loading: ${Math.round((loaded / total) * 100)}%`, "info");
+      });
+      if (this.stopped || generation !== this.decisionGeneration) return;
+      const current = this.belief;
+      if (!current || current.seq !== projection.seq || tableOf(current).gameNo !== this.decisionGame) {
+        retry = true;
+        return;
+      }
+      const target = targetsOf(current).find((candidate) => candidate.uci === chosenUci);
+      if (!target) {
+        this.opts.onNote("Chess Llama returned no legal move", "error");
+        return;
+      }
+      const fields: Record<string, unknown> = { from: target.from, to: target.to };
+      if (target.promotes) fields.promoteTo = promotionLetter(target.uci);
+      this.pendingMove = true;
+      this.later(() => {
+        if (this.stopped || generation !== this.decisionGeneration) return;
+        const current = this.belief;
+        if (!current || current.seq !== projection.seq || tableOf(current).gameNo !== this.decisionGame) {
+          this.pendingMove = false;
+          this.deciding = false;
+          this.decide();
+          return;
+        }
+        this.send({ type: "move", ...fields });
+        this.deciding = false;
+        this.later(() => {
+          if (this.pendingMove && generation === this.decisionGeneration) {
+            this.pendingMove = false;
+            this.decide();
+          }
+        }, WATCHDOG_MS);
+      }, THINK_MS);
+    } catch (error) {
+      if (!this.stopped) this.opts.onNote(`Chess Llama: ${error instanceof Error ? error.message : String(error)}`, "error");
+    } finally {
+      if (generation === this.decisionGeneration && !this.pendingMove) {
+        this.deciding = false;
+        if (retry && !this.stopped) this.later(() => this.decide(), 0);
+      }
+    }
   }
 
   private send(frame: Frame): void {

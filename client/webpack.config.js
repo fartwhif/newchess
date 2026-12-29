@@ -20,12 +20,31 @@
 // `css/` and `img/`, which `clean: true` would delete.
 const path = require("path");
 
-module.exports = {
-  entry: "./build/main.js",
-  output: {
-    filename: "main.[contenthash:8].js",
-    path: path.resolve(__dirname, "..", "public"),
-    clean: false,
-  },
-  plugins: [],
+const publicDir = path.resolve(__dirname, "..", "public");
+const shared = {
+  mode: "production",
+  output: { path: publicDir, clean: false },
 };
+
+module.exports = [
+  {
+    ...shared,
+    name: "main",
+    entry: "./build/main.js",
+    output: { ...shared.output, filename: "main.[contenthash:8].js" },
+    plugins: [],
+  },
+  {
+    ...shared,
+    name: "chess-llama-worker",
+    entry: "./build/chessLlamaWorker.js",
+    target: "webworker",
+    output: {
+      ...shared.output,
+      filename: "chess-llama.worker.js",
+      chunkFilename: "chess-llama.[id].js",
+    },
+    optimization: { splitChunks: false, runtimeChunk: false },
+    plugins: [],
+  },
+];

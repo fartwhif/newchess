@@ -9,11 +9,13 @@
     "check:names": "node scripts/check-names.mjs",
     "check:session": "node scripts/check-session.mjs",
     "check:bot": "node scripts/check-bot.mjs",
+    "check:chess-llama": "npx tsc -p tsconfig.json && node scripts/check-chess-llama.mjs",
     "check:watch": "node scripts/check-watch.mjs",
     "check:focus": "node scripts/check-focus.mjs",
     "check:structure": "node scripts/check-structure.mjs"
   },
   "dependencies": {
+    "@huggingface/transformers": "3.0.1",
     "webpack": "5.113.0",
     "webpack-cli": "5.0.1"
   },

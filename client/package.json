@@ -15,12 +15,15 @@
     "check:structure": "node scripts/check-structure.mjs"
   },
   "dependencies": {
-    "@huggingface/transformers": "4.4.0",
+    "@huggingface/transformers": "3.0.1",
     "webpack": "5.113.0",
     "webpack-cli": "5.0.1"
   },
   "devDependencies": {
     "qrcode": "^1.5.3",
     "typescript": "5.0.4"
+  },
+  "overrides": {
+    "sharp": "0.35.6"
   }
 }

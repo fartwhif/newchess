@@ -606,6 +606,8 @@ form {
 
 .liveControls > .field:last-child .btn {
   margin: 0;
+  /* These are action buttons, not field headings: keep their labels in sentence case. */
+  text-transform: none;
 }
 
 /* The page's rows carry more than the strip's, so each is three lines: the

@@ -95,6 +95,10 @@ try {
   check((await vis(A, "#tablesPane")) === "visible", "the tables pane is up at /tables");
   const tblRows = await A.evaluate(() => document.querySelectorAll("#tablesList > *").length);
   check(tblRows >= 1, `the tables page read the directory (${tblRows} row(s))`);
+  const back = A.locator('#tablesPane a.btn[href="/"]');
+  check(await back.count() === 1, "the tables page has one link back to the front door");
+  check((await back.textContent())?.trim() === "back", "the tables page back link uses the shared navigation wording");
+  check(await back.evaluate((el) => getComputedStyle(el).textTransform) === "none", "the tables page back link is not uppercased by its field");
 
   // search filters, sort changes, filter changes, refresh re-reads, count updates
   await A.fill("#inpTableSearch", "zzz-no-such-table");
@@ -128,7 +132,7 @@ try {
 
   // ============================================================ the new-table card
   // (btnNewTable lives in the DOOR face, beside Look it up - the tables page
-  // has no such button, so walk home first.)
+  // has no such button, so return to the front door first.)
   await A.goto(BASE, { waitUntil: "domcontentloaded" });
   await A.waitForSelector("#liveList > *", { timeout: 15000 });
   await A.click("#btnNewTable");

@@ -2,22 +2,19 @@
 
 /**
  * The quick-match PANE's contract, at the DOM level: the button rows' hidden
- * defaults, the regenerate button, and the share panel's show/hide button.
+ * defaults and the share panel's show/hide button.
  *
  * The pane and the share panel are browser modules, so this test runs them in a
  * minimal DOM stub - the same discipline the client's own check scripts use
  * (`client/scripts/check-*.mjs`): import the real compiled module, drive its
  * real handlers, assert on the real class lists and input values. Nothing here
  * mocks a server; the pane's network calls are only reached through the buttons
- * this test does not press (join/ready/leave), and the regenerate button makes
- * no request at all.
+ * this test does not press (join/ready/leave).
  *
  * What is locked here:
  *  - every button row in #lobbyPane ships `hidden` in the markup, so the pane
  *    never paints a row it has not earned (the uniform-defaults rule);
- *  - `open()` shows the join row and the regenerate row and nothing else;
- *  - the regenerate button mints a NEW name into #inpLobbyName (and never the
- *    shipped default), in every pane state;
+ *  - `open()` shows the join row and nothing else;
  *  - the share panel's reveal button is a real toggle: show reveals, hide masks
  *    again (the bug this round fixed was a hide that never hid, because the
  *    revealed-kind set was never cleared).
@@ -103,14 +100,11 @@ function lobbyDom() {
   el("inpLobbyName", "input");
   el("lobbyJoinRow");
   el("lobbyReadyRow");
-  el("lobbyRegenRow");
   el("btnLobbyJoin", "button");
   el("btnLobbyReady", "button");
   el("btnLobbyLeave", "button");
-  el("btnLobbyRegen", "button");
   registry.get("lobbyJoinRow").className = "btnRow hidden";
   registry.get("lobbyReadyRow").className = "btnRow hidden";
-  registry.get("lobbyRegenRow").className = "btnRow hidden";
 }
 
 // ------------------------------------------------------------------ the pane
@@ -121,45 +115,15 @@ function lobbyDom() {
 // in the client tree, so the build is always present when this runs.
 const { LobbyPane } = await import("../client/build/lobby.js");
 
-test("the lobby pane's button rows all ship hidden and open() earns exactly two", () => {
+test("the lobby pane's button rows all ship hidden and open() earns only the join row", () => {
   lobbyDom();
   const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
   // Uniform defaults: every row is hidden before the pane is ever opened.
   assert.equal(registry.get("lobbyJoinRow").classList.contains("hidden"), true, "join row starts hidden");
   assert.equal(registry.get("lobbyReadyRow").classList.contains("hidden"), true, "ready row starts hidden");
-  assert.equal(registry.get("lobbyRegenRow").classList.contains("hidden"), true, "regen row starts hidden");
   pane.open();
   assert.equal(registry.get("lobbyJoinRow").classList.contains("hidden"), false, "open shows the join row");
   assert.equal(registry.get("lobbyReadyRow").classList.contains("hidden"), true, "open keeps the ready row hidden");
-  assert.equal(registry.get("lobbyRegenRow").classList.contains("hidden"), false, "open shows the regenerate row");
-});
-
-test("the regenerate button puts the shipped default name back", () => {
-  lobbyDom();
-  const name = registry.get("inpLobbyName");
-  name.value = "some-typed-name";
-  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
-  pane.open();
-  registry.get("btnLobbyRegen").click();
-  assert.equal(name.value, "player", "regenerate resets the box to the shipped default");
-  assert.equal(name.selected, true, "regenerate selects the name so it can be retyped");
-});
-
-test("the regenerate button works while queued and after a failure", () => {
-  lobbyDom();
-  const name = registry.get("inpLobbyName");
-  name.value = "some-typed-name";
-  const pane = new LobbyPane({ onSeated() {}, onStatus() {} });
-  pane.open();
-  // Simulate the queued state the join() path paints: join row hidden, regen up.
-  registry.get("lobbyJoinRow").classList.add("hidden");
-  registry.get("btnLobbyRegen").click();
-  assert.equal(name.value, "player", "regenerate works while in the queue");
-  // And the failure states (removed/gone) re-show the join row; regen stays up.
-  registry.get("lobbyJoinRow").classList.remove("hidden");
-  name.value = "another-typed-name";
-  registry.get("btnLobbyRegen").click();
-  assert.equal(name.value, "player", "regenerate works after a pool failure");
 });
 
 test("open() focuses the name box and asks the pool for its census", async () => {
@@ -487,12 +451,12 @@ test("a revealed kind stays revealed across a re-render, and a hidden one does n
 
 // ------------------------------------------------------------------ the markup
 
-test("index.html ships every lobby button row hidden and carries the regenerate button", () => {
+test("index.html ships every lobby button row hidden and omits the regenerate control", () => {
   const html = fs.readFileSync(path.join(ROOT, "public", "index.html"), "utf8");
-  for (const id of ["lobbyJoinRow", "lobbyReadyRow", "lobbyRegenRow"]) {
+  for (const id of ["lobbyJoinRow", "lobbyReadyRow"]) {
     const m = new RegExp(`<div class="btnRow hidden" id="${id}">`).exec(html);
     assert.ok(m, `#${id} ships with the hidden class in index.html`);
   }
-  assert.ok(html.includes('id="btnLobbyRegen"'), "the regenerate button is in the markup");
-  assert.ok(/id="btnLobbyRegen"[^>]*>regenerate</.test(html), "the regenerate button is labelled regenerate");
+  assert.ok(!html.includes('id="btnLobbyRegen"'), "the regenerate button is absent from the markup");
+  assert.ok(!html.includes('id="lobbyRegenRow"'), "the regenerate row is absent from the markup");
 });

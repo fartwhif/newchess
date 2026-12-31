@@ -86,12 +86,6 @@ export class LobbyPane {
         void this.leave();
       });
     }
-    const regen = byId("btnLobbyRegen");
-    if (regen) {
-      regen.addEventListener("click", () => {
-        this.regenName();
-      });
-    }
     // The name box is a form field: Enter is the join press, the same way the
     // door's code box submits on Enter.
     const nameInput = byId("inpLobbyName");
@@ -114,7 +108,6 @@ export class LobbyPane {
     this.paired = false;
     show("lobbyJoinRow", true);
     show("lobbyReadyRow", false);
-    show("lobbyRegenRow", true);
     replaceText(this.statusLine, "press join and wait - the coordinator pairs you at random");
     const nameInput = byId("inpLobbyName");
     if (nameInput instanceof HTMLInputElement) {
@@ -182,7 +175,6 @@ export class LobbyPane {
       this.poolId = poolId;
       show("lobbyJoinRow", false);
       show("lobbyReadyRow", false);
-      show("lobbyRegenRow", true);
       replaceText(this.statusLine, "in the queue - waiting for the coordinator to pair you");
       void this.poll();
     } finally {
@@ -210,26 +202,7 @@ export class LobbyPane {
     this.stop();
     show("lobbyJoinRow", true);
     show("lobbyReadyRow", false);
-    show("lobbyRegenRow", true);
     replaceText(this.statusLine, "you left the queue");
-  }
-
-  /**
-   * The pane's *regenerate*: put the shipped default name back into the box. The
-   * quick match needs a name and the box ships with `player`, so this is the one
-   * button that resets a typed or regenerated name back to that default. It works
-   * in every pane state (waiting, paired, after a failure) because a name is
-   * never in flight; the pool keeps the name it was joined with until the next
-   * join, so regenerating mid-queue changes nothing the server already holds.
-   */
-  private regenName(): void {
-    const nameInput = byId("inpLobbyName");
-    if (!(nameInput instanceof HTMLInputElement)) {
-      return;
-    }
-    nameInput.value = "player";
-    nameInput.focus();
-    nameInput.select();
   }
 
   /** One long-poll in flight at a time; `idle` re-arms, everything else acts. */
@@ -278,7 +251,6 @@ export class LobbyPane {
         this.stopCountdown();
         show("lobbyReadyRow", false);
         show("lobbyJoinRow", true);
-        show("lobbyRegenRow", true);
         replaceText(
           this.statusLine,
           "you did not press I'm ready in time, so you are out of the queue - press join to try again",
@@ -289,7 +261,6 @@ export class LobbyPane {
         this.stopCountdown();
         show("lobbyReadyRow", false);
         show("lobbyJoinRow", true);
-        show("lobbyRegenRow", true);
         replaceText(this.statusLine, "the pool forgot you - press join to try again");
         return;
     }

@@ -235,14 +235,23 @@ test("the countdown stops when the pair breaks, and the settled resume rides alo
   lobbyDom();
   registry.get("inpLobbyName").value = "settled";
   const seated = [];
-  globalThis.fetch = async (url) => {
+  const joins = [];
+  const poolWaits = [];
+  globalThis.fetch = async (url, init) => {
     if (String(url).includes("/api/lobby/wait")) {
+      const body = JSON.parse(String(init?.body));
+      poolWaits.push(body.poolId);
+      const kind = body.poolId === "p1" ? "settled" : "gone";
       return { ok: true, status: 200, text: async () => JSON.stringify({
-        ok: true, kind: "settled", seat: 0, opponent: "Brian", tableId: "t1",
+        ok: true, kind, seat: 0, opponent: "Brian", tableId: "t1",
         session: { token: "tok", tableId: "t1", code: "abcd-efg" }, resume: "resume-code",
       }) };
     }
-    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, poolId: "p1", state: "waiting" }) };
+    if (String(url).includes("/api/lobby/join")) {
+      joins.push(url);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, poolId: `p${joins.length}`, state: "waiting" }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, waiting: 0, paired: 0 }) };
   };
   const pane2 = new LobbyPane({ onSeated: (s) => seated.push(s), onStatus() {} });
   pane2.open();
@@ -253,6 +262,16 @@ test("the countdown stops when the pair breaks, and the settled resume rides alo
   for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
   assert.equal(seated.length, 1, "the settled answer seated the pane");
   assert.equal(seated[0].resume, "resume-code", "the server's resume code rides into onSeated");
+
+  // A settled pool is finished. Reopening the pane must join a fresh pool,
+  // not poll the old pool id forever (or seat the same table a second time).
+  pane2.open();
+  registry.get("btnLobbyJoin").click();
+  for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+  assert.equal(joins.length, 2, "reopening quick match makes a new join");
+  assert.deepEqual(poolWaits, ["p1", "p2"], "only the new pool is polled after reopening");
+  assert.equal(seated.length, 1, "the old table is not seated twice");
+  pane2.stop();
 });
 
 test("Enter in the name box is the join press", async () => {

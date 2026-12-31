@@ -15,12 +15,12 @@
 import { PromotionPicker } from "./promotion.js";
 import { type FocusCursor } from "./a11y.js";
 import { boardOf, checkedKingSquare, hintsShownFor, litOf, targetsOf, type Client, type Projection } from "./types.js";
-import { BoardView } from "./display.js";
+import { type BoardRenderer, type BoardRenderSource } from "./renderer.js";
 
 /** What a click on a square is an answer to. */
 export class BoardController {
   private selected: string | null = null;
-  private readonly view: BoardView;
+  private view: BoardRenderer;
   private readonly picker: PromotionPicker;
   private readonly client: Client;
   /** The focus cursor, so a move can put the ring back where the player left
@@ -33,7 +33,12 @@ export class BoardController {
    *  change compose instead of fighting. */
   private manualFlip = false;
 
-  constructor(client: Client, view: BoardView, picker: PromotionPicker, focus: FocusCursor | null = null) {
+  /** Switch renderers without replacing the persistent DOM square listeners. */
+  setView(view: BoardRenderer): void {
+    this.view = view;
+  }
+
+  constructor(client: Client, view: BoardRenderer, picker: PromotionPicker, focus: FocusCursor | null = null) {
     this.client = client;
     this.view = view;
     this.picker = picker;
@@ -53,7 +58,7 @@ export class BoardController {
 
   /** The square the ring stands on, as the paint reads it. The selection is
    *  still `private` - a move is only ever decided by the click path - but
-   *  `BoardView` paints `sq-selected` from this, so a square the keyboard or
+   *  the renderer paints `sq-selected` from this, so a square the keyboard or
    *  the d-pad selected reads as selected like a clicked one. */
   selectedIsPublic(): string | null {
     return this.selected;
@@ -92,7 +97,7 @@ export class BoardController {
    * own geometry named, and a dim square whose click was refused is a fact about the
    * square, not a reason to make the seat lame.
    */
-  render(p: Projection): void {
+  render(p: Projection, source: BoardRenderSource = "snap"): void {
     // A selection only means "this piece is picked up" while this seat may still
     // move it. The turn hands over, the opponent moves, the position folds - and a
     // selection that outlives its turn paints a ring on a square that can no longer
@@ -107,7 +112,7 @@ export class BoardController {
       selected: this.selectedIsPublic(),
       lastMove: last,
       checkSquare: checkedKingSquare(p),
-    }, hintsShownFor(p), litOf(p));
+    }, hintsShownFor(p), litOf(p), source);
     this.view.setFlipped(this.manualFlip !== (p.myColor === "black"));
   }
 

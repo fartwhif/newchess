@@ -49,6 +49,12 @@ export interface LobbyHooks {
   onSeated(seated: LobbySeated): void;
   /** One status line for the pane's refusals, in the door's own voice. */
   onStatus(message: string, kind: "error" | "info"): void;
+  onJoined?(): void;
+  onPool?(waiting: number, paired: number): void;
+  onPaired?(deadlineAt: number): void;
+  onReady?(): void;
+  onReadyFailed?(): void;
+  onOutcome?(outcome: "requeued" | "removed" | "gone", reason?: string): void;
 }
 
 export class LobbyPane {
@@ -61,8 +67,10 @@ export class LobbyPane {
   /** The join in flight, so a double press cannot mint two pool entries. */
   private joining = false;
   /** Set when the pane is torn down (the player was seated or left). */
-  private stopped = false;
+  private stopped = true;
   private countdownTimer: number | undefined = undefined;
+  private generation = 0;
+  private readyDeadlineAt: number | null = null;
   private readonly hooks: LobbyHooks;
 
   constructor(hooks: LobbyHooks) {
@@ -103,9 +111,15 @@ export class LobbyPane {
    *  pane ships hidden in the markup; `open` is the one place that decides which
    *  of them the pane's state earns. The pool census rides along: the join row's
    *  one open question is whether the queue is empty or already has somebody. */
+  isOpen(): boolean {
+    return !this.stopped;
+  }
+
   open(): void {
+    this.generation += 1;
     this.stopped = false;
     this.paired = false;
+    this.readyDeadlineAt = null;
     show("lobbyJoinRow", true);
     show("lobbyReadyRow", false);
     replaceText(this.statusLine, "press join and wait - the coordinator pairs you at random");
@@ -123,12 +137,14 @@ export class LobbyPane {
    * leaves the shipped line alone, because a census is news, never a verdict.
    */
   private async census(): Promise<void> {
+    const generation = this.generation;
     const res = await lobbyStatus();
-    if (this.stopped || isApiError(res)) {
+    if (this.stopped || generation !== this.generation || isApiError(res)) {
       return;
     }
     const waiting = Number(res.waiting) || 0;
     const paired = Number(res.paired) || 0;
+    this.hooks.onPool?.(waiting, paired);
     if (waiting === 0 && paired === 0) {
       replaceText(this.statusLine, "the pool is empty - join and you are the first in the queue");
     } else {
@@ -140,8 +156,10 @@ export class LobbyPane {
    *  it: a stopped pane that keeps its id would answer a second `stop` with a
    *  second leave, and a re-opened pane must not inherit the old queue place. */
   stop(): void {
+    this.generation += 1;
     this.stopped = true;
     this.stopCountdown();
+    this.readyDeadlineAt = null;
     const poolId = this.poolId;
     this.poolId = null;
     this.paired = false;
@@ -150,19 +168,35 @@ export class LobbyPane {
     }
   }
 
-  private async join(): Promise<void> {
+  async join(name?: string): Promise<void> {
     if (this.joining) {
+      return;
+    }
+    if (this.poolId !== null) {
+      void this.poll();
       return;
     }
     this.joining = true;
     try {
       const nameInput = byId("inpLobbyName");
-      const name = nameInput instanceof HTMLInputElement ? nameInput.value.trim() : "";
-      if (name === "") {
+      const playerName = name !== undefined
+        ? name.trim()
+        : nameInput instanceof HTMLInputElement ? nameInput.value.trim() : "";
+      if (playerName === "") {
         this.hooks.onStatus("set your player name - the quick match needs one", "error");
         return;
       }
-      const res = await lobbyJoin(name);
+      if (nameInput instanceof HTMLInputElement) {
+        nameInput.value = playerName;
+      }
+      const generation = this.generation;
+      const res = await lobbyJoin(playerName);
+      if (generation !== this.generation || this.stopped) {
+        if (!isApiError(res) && typeof res.poolId === "string" && res.poolId !== "") {
+          void lobbyLeave(res.poolId);
+        }
+        return;
+      }
       if (isApiError(res)) {
         this.hooks.onStatus(res.message, "error");
         return;
@@ -173,6 +207,8 @@ export class LobbyPane {
         return;
       }
       this.poolId = poolId;
+      this.readyDeadlineAt = null;
+      this.hooks.onJoined?.();
       show("lobbyJoinRow", false);
       show("lobbyReadyRow", false);
       replaceText(this.statusLine, "in the queue - waiting for the coordinator to pair you");
@@ -182,19 +218,28 @@ export class LobbyPane {
     }
   }
 
-  private async pressReady(): Promise<void> {
+  async pressReady(): Promise<void> {
     const poolId = this.poolId;
     if (poolId === null || !this.paired) {
       return;
     }
+    if (this.readyDeadlineAt !== null && Date.now() >= this.readyDeadlineAt) {
+      this.paired = false;
+      this.readyDeadlineAt = null;
+      this.stopCountdown();
+      replaceText(this.statusLine, "the ready window closed - waiting for the coordinator");
+      void this.poll();
+      return;
+    }
+    // Paint the waiting state before the request resolves. The server does not
+    // answer "you are ready yet"; the next `wait` is the only confirmation.
+    this.hooks.onReady?.();
     const res = await lobbyReady(poolId);
     if (isApiError(res)) {
+      this.hooks.onReadyFailed?.();
       this.hooks.onStatus(res.message, "error");
       return;
     }
-    // The server does not answer "you are ready yet" - the next `wait` does.
-    // Keep the button up: a player who pressed once and is waiting on their
-    // opponent still needs to see the window running.
     replaceText(this.statusLine, "ready - waiting for your opponent to answer");
   }
 
@@ -211,6 +256,7 @@ export class LobbyPane {
     if (poolId === null || this.stopped || this.waiting) {
       return;
     }
+    const generation = this.generation;
     this.waiting = true;
     let res: ApiResponse;
     try {
@@ -218,7 +264,13 @@ export class LobbyPane {
     } finally {
       this.waiting = false;
     }
-    if (this.stopped) {
+    if (this.stopped || generation !== this.generation || this.poolId !== poolId) {
+      // A stop/reopen can happen while the old long-poll is still in flight.
+      // Its answer belongs to the old generation; re-arm the new pool now that
+      // the one-in-flight guard has been released.
+      if (!this.stopped && this.poolId !== null && !this.waiting) {
+        void this.poll();
+      }
       return;
     }
     const answer = readWait(res);
@@ -232,6 +284,8 @@ export class LobbyPane {
         return;
       case "paired":
         this.paired = true;
+        this.readyDeadlineAt = answer.deadlineAt;
+        this.hooks.onPaired?.(answer.deadlineAt);
         show("lobbyReadyRow", true);
         this.runCountdown(answer.deadlineAt);
         void this.poll();
@@ -241,6 +295,7 @@ export class LobbyPane {
         return;
       case "requeued":
         this.paired = false;
+        this.hooks.onOutcome?.("requeued");
         this.stopCountdown();
         show("lobbyReadyRow", false);
         replaceText(this.statusLine, "your opponent did not answer in time - you are back in the queue");
@@ -248,6 +303,9 @@ export class LobbyPane {
         return;
       case "removed":
         this.paired = false;
+        this.poolId = null;
+        this.readyDeadlineAt = null;
+        this.hooks.onOutcome?.("removed", answer.reason);
         this.stopCountdown();
         show("lobbyReadyRow", false);
         show("lobbyJoinRow", true);
@@ -258,6 +316,9 @@ export class LobbyPane {
         return;
       case "gone":
         this.paired = false;
+        this.poolId = null;
+        this.readyDeadlineAt = null;
+        this.hooks.onOutcome?.("gone");
         this.stopCountdown();
         show("lobbyReadyRow", false);
         show("lobbyJoinRow", true);
@@ -295,6 +356,7 @@ export class LobbyPane {
 
   private seated(answer: Extract<WaitAnswer, { kind: "settled" }>): void {
     this.stopped = true;
+    this.poolId = null;
     this.stopCountdown();
     this.hooks.onSeated({
       session: answer.session,

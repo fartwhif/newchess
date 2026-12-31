@@ -28,7 +28,7 @@ import { decodeAnyCode, explainCode, groupCode } from "./codes.js";
 import { byId, clear, make, replaceText, show } from "./display.js";
 import { openScanner } from "./scanner.js";
 import { LISTED_LINE, LiveStrip } from "./live.js";
-import { suggestName } from "./names.js";
+import { suggestNamePermutation, type NamePermutation } from "./names.js";
 import { StartBuilder } from "./startbuilder.js";
 import { decodeSession, describePace, type Preview } from "./types.js";
 
@@ -43,6 +43,7 @@ export interface DoorResult {
 export interface DoorHooks {
   onEnter(result: DoorResult): void;
   onStatus(message: string, kind: "error" | "info"): void;
+  onNamePermutation?(permutation: NamePermutation): void;
 }
 
 /**
@@ -82,6 +83,7 @@ function doorMessage(code: string, message: string): string {
 
 export class Door {
   private readonly previewBox: HTMLElement;
+  private readonly hooks: DoorHooks;
   private busy = false;
   /** The door's live list, read once per door opening and again on *refresh*.
    *  Public so the page's interface layer can hook its repaints for focus. */
@@ -91,6 +93,7 @@ export class Door {
   private suggestedTableName = "";
 
   constructor(hooks: DoorHooks) {
+    this.hooks = hooks;
     this.previewBox = mustGet("doorPreview");
     // The live strip belongs to the door pane and is read by the door, because it
     // is the door's third face: not "paste a code" and not "make a table", but
@@ -242,9 +245,11 @@ export class Door {
     if (!force && (this.nameTyped || el.value !== this.suggestedTableName)) {
       return;
     }
-    this.suggestedTableName = suggestName();
+    const permutation = suggestNamePermutation();
+    this.suggestedTableName = permutation.name;
     this.nameTyped = false;
     el.value = this.suggestedTableName;
+    this.hooks.onNamePermutation?.(permutation);
   }
 
   /** Put a code in the box (a fragment link brought one) without entering it. */

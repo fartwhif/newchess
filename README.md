@@ -91,10 +91,12 @@ where supported (`/api/cmd` requires the header), not a query string. See
 
 ## Browser client and checks
 
-The TypeScript client is bundled with webpack into one tracked, content-hashed file
-under `public/`, using `fetch`, WebSocket, and `EventSource` without a framework.
-The build does not update `public/index.html` or `scripts/bundle-sha256.txt`; after
-a client change, rebuild, update both, and remove the old bundle.
+The TypeScript client is bundled with webpack into one tracked, content-hashed main
+file and a lazy, content-hashed Three.js chunk under `public/`, using `fetch`,
+WebSocket, and `EventSource` without a framework. The build does not update
+`public/index.html` or `scripts/bundle-sha256.txt`; after a client change, rebuild,
+update both, and remove the old bundles. Both hashed script families are included
+in the bundle manifest and receive the immutable cache header.
 
 ```bash
 for check in codes names bot watch focus structure; do
@@ -103,7 +105,7 @@ done
 node client/scripts/check-session.mjs http://127.0.0.1:8123  # needs a server
 ```
 
-The main session, auto-player state, and watcher delay are kept in `sessionStorage`.
+The main session, auto-player state, watcher delay, and 3D view/environment preferences are kept in `sessionStorage`. The optional 3D client uses procedural scenes, selectable wood/observatory/model environments, and a Classic view for the advanced 2D controls.
 
 ## Verification
 

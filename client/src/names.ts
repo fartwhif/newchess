@@ -287,6 +287,22 @@ export function suggestNameFrom(bytes: Uint8Array): string {
   return `${a} ${b}`;
 }
 
+export interface NamePermutation {
+  adjective: number;
+  place: number;
+  name: string;
+}
+
+export function namePermutationFrom(bytes: Uint8Array): NamePermutation {
+  const adjective = indexOf(bytes, 0);
+  const place = indexOf(bytes, 2);
+  return {
+    adjective,
+    place,
+    name: `${ADJECTIVES[adjective]} ${PLACES[place]}`,
+  };
+}
+
 /**
  * Four random bytes, with the fallback `newCmdId` in `cmd.ts` carries for the same
  * reason: `crypto.getRandomValues` exists over plain http (unlike `crypto.subtle`)
@@ -310,5 +326,9 @@ function drawBytes(): Uint8Array {
 /** A fresh suggestion: two independent 16-bit draws, no state read or written. */
 export function suggestName(): string {
   return suggestNameFrom(drawBytes());
+}
+
+export function suggestNamePermutation(): NamePermutation {
+  return namePermutationFrom(drawBytes());
 }
 

@@ -222,7 +222,7 @@ export class FocusCursor {
       return;
     }
     const target = this.targets.find((t) => t.el === neighbour);
-    if (target === undefined) {
+    if (target === undefined || !this.isUsable(target)) {
       // The neighbour exists but is not a registered target (should not happen
       // for a board square); fall back rather than paint an unregistered node.
       this.move(dir === "down" || dir === "right" ? 1 : -1);
@@ -242,7 +242,7 @@ export class FocusCursor {
     const neighbour = boardNeighbour(t.el, dir);
     const step =
       neighbour !== null ? this.targets.find((x) => x.el === neighbour) : undefined;
-    const dest = step ?? t;
+    const dest = step !== undefined && this.isUsable(step) ? step : t;
     this.paint(dest);
     dest.el.focus({ preventScroll: true });
     dest.el.scrollIntoView({ block: "nearest" });
@@ -418,12 +418,26 @@ function isClosedDetailsControl(el: HTMLElement): boolean {
   const details = el.closest("details");
   return details !== null && !details.open && el !== details.querySelector(":scope > summary");
 }
+
+/** CSS-hidden ancestors are not keyboard targets. Opacity is deliberately not
+ * included: the 64 DOM squares stay transparent in 3D but remain the accessible
+ * keyboard/gamepad/screen-reader surface over the canvas. */
+function isCssHidden(el: HTMLElement): boolean {
+  if (typeof getComputedStyle !== "function") return false;
+  for (let current: HTMLElement | null = el; current !== null; current = current.parentElement) {
+    const style = getComputedStyle(current);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+      return true;
+    }
+  }
+  return false;
+}
 function registerOne(focus: FocusCursor, el: HTMLElement): void {
   const label = el.getAttribute("aria-label") ?? el.textContent?.trim() ?? el.id;
   focus.register({
     el,
     label,
-    isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el),
+    isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el) || isCssHidden(el),
     onActivate: () => {
       if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
         el.focus();
@@ -443,7 +457,7 @@ export function registerSquare(focus: FocusCursor, el: HTMLElement, label: strin
     el,
     label,
     onActivate,
-    isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el),
+    isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el) || isCssHidden(el),
   });
 }
 
@@ -458,7 +472,7 @@ export function registerPickerButtons(
       el,
       label: el.getAttribute("aria-label") ?? "pick",
       onActivate: () => el.click(),
-      isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el),
+      isHidden: () => el.closest(".hidden") !== null || isClosedDetailsControl(el) || isCssHidden(el),
     };
     focus.register(t);
     out.push(t);

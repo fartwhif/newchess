@@ -609,7 +609,7 @@ export function createApp(publicDir: string): AppHandle {
   // `index.html` and the CSS - which must NOT be pinned, or a redeploy would keep serving the
   // page that names the old bundle.
   app.use((req, res, next) => {
-    if (/^\/main\.[0-9A-Za-z._-]+\.js$/.test(req.path)) {
+    if (/^\/(?:main|three)\.[0-9A-Za-z._-]+\.js$/.test(req.path)) {
       res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     }
     next();

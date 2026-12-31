@@ -14,6 +14,7 @@
 // instead of removing six classes and hoping it caught them all.
 
 import { type FocusCursor } from "./a11y.js";
+import { type BoardRenderer } from "./renderer.js";
 
 /** Square names in file-major order (`a1..a8, b1..h8`): the server's order. */
 export const SQUARES: string[] = [];
@@ -116,7 +117,7 @@ function orderFor(flipped: boolean): string[] {
   return out;
 }
 
-export class BoardView {
+export class BoardView implements BoardRenderer {
   private readonly board: HTMLElement;
   private readonly labels: HTMLElement;
   /** The label rows the CSS positions: files along the bottom, ranks down the left. */

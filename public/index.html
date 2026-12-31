@@ -8,11 +8,22 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.43933bd9.js"></script>
+	<script defer src="/main.ac9f5254.js"></script>
 </head>
 
 <body>
 	<main>
+		<div id="viewControls" class="viewControls" aria-label="board view">
+			<button class="btn small" id="btnViewMode" type="button">3D view</button>
+			<label class="viewEnvironment" for="inpEnvironment">environment
+				<select class="inp" id="inpEnvironment">
+					<option value="wood">Carved wood table</option>
+					<option value="observatory">Midnight observatory</option>
+					<option value="model">Architectural model</option>
+				</select>
+			</label>
+			<button class="btn small hidden" id="btnResetCamera" type="button">Reset camera</button>
+		</div>
 		<!-- Every screen is here and hidden; the app shows one of them. Nothing is
 		     built at run time, so a missing affordance is a missing line in this
 		     file rather than a race with a script. -->
@@ -412,6 +423,7 @@
 				<div id="boardArea">
 					<div id="boardLabels"></div>
 					<div id="board"></div>
+					<canvas id="board3d" class="board3d hidden" aria-label="3D chess board"></canvas>
 					<div id="promotionPicker" class="hidden">
 						<div id="pickSquares"></div>
 					</div>
@@ -635,6 +647,45 @@
 			<!-- A clipboard stand-in: `copy code` needs a selectable node, and this
 			     one lives off-screen so the copy never looks like a flash. -->
 			<textarea id="copyBuffer" aria-hidden="true"></textarea>
+		</div>
+
+		<div id="flowPane" class="hidden flowPane" aria-label="3D game flow">
+			<section id="flowMenu" class="hidden flowMenu" aria-label="Choose a game">
+				<div class="flowCard"><p class="flowKicker">New Chess</p><h1>Choose a game</h1><p>One table, two seats, and a board in the room.</p></div>
+				<div class="flowGrid">
+					<button class="flowMode" id="btnFlowQuick" type="button"><span>Quick match</span><small>One pool. Random seats. Ready check.</small></button>
+					<button class="flowMode" id="btnFlowFriend" type="button"><span>Play a friend</span><small>Standard or Dark chess. Series and clock.</small></button>
+					<button class="flowMode" id="btnFlowCode" type="button"><span>Join with code</span><small>Paste the code somebody gave you.</small></button>
+					<button class="flowMode" id="btnFlowWatch" type="button"><span>Watch</span><small>Browse the tables in play.</small></button>
+				</div>
+				<div class="flowActions"><button class="btn primary hidden" id="btnFlowResumeMatch" type="button">Return to match</button><button class="btn small" id="btnFlowMenuClassic" type="button">Classic view</button><button class="btn small" id="btnFlowMenuMute" type="button"><span id="flowMenuMuteLabel">sound on</span></button></div>
+			</section>
+			<section id="flowQueue" class="hidden flowOverlay" aria-label="Quick match queue">
+				<div class="flowCard"><p class="flowKicker">Quick match</p><h1 id="flowQueueWaited">waiting</h1><p id="flowPool"></p><p id="flowOutcome"></p>
+					<label class="field fieldControlled flowName" for="inpFlowName">your name
+						<input class="inp" id="inpFlowName" type="text" maxlength="48" autocomplete="nickname" value="player">
+					</label>
+				</div>
+				<div id="flowQueueJoin" class="hidden"><button class="btn primary" id="btnFlowJoin" type="button">Join the queue</button></div>
+				<div id="flowQueueCancel" class="hidden"><button class="btn" id="btnFlowCancel" type="button">Cancel and leave</button></div>
+				<div id="flowRejoin" class="hidden"><button class="btn primary" id="btnFlowRejoin" type="button">Rejoin</button></div>
+				<button class="btn small" id="btnFlowBack" type="button">Back to menu</button>
+			</section>
+			<section id="flowReady" class="hidden flowOverlay flowReady" aria-label="Ready check">
+				<div class="flowCard"><p class="flowKicker">Quick match</p><h1>Ready check</h1><div id="flowReadyRing" class="flowReadyRing"><span id="flowReadyCountdown">10s</span></div></div>
+				<div id="flowReadyButton"><button class="btn primary flowReadyButton" id="btnFlowReady" type="button">I'm ready</button></div>
+				<p id="flowReadyPressed" class="hidden">Waiting for your opponent to answer.</p>
+				<button class="btn small" id="btnFlowReadyBack" type="button">Leave ready check</button>
+			</section>
+			<section id="flowMatch" class="hidden flowMatch" aria-label="Match">
+				<div id="flowClocks" class="flowClocks"><div><span id="flowNameWhite">White</span><strong id="flowClockWhite">0:00</strong></div><div><span id="flowNameBlack">Black</span><strong id="flowClockBlack">0:00</strong></div></div>
+				<div id="flowOffer" class="hidden flowOffer"><p id="flowOfferText"></p><div id="flowOfferActions"><button class="btn" id="btnFlowAccept" type="button">Accept</button><button class="btn" id="btnFlowDecline" type="button">Decline</button></div></div>
+				<p id="flowResume"></p>
+				<div class="flowActions"><button class="btn small" id="btnFlowClassic" type="button">Classic view</button><button class="btn small" id="btnFlowMute" type="button"><span id="flowMuteLabel">sound on</span></button><button class="btn small" id="btnFlowMenu" type="button">Menu</button></div>
+			</section>
+			<section id="flowIntro" class="hidden flowIntro" aria-label="Match intro"><div class="flowCard"><p id="flowVersusMine"></p><strong>versus</strong><p id="flowVersusOpponent"></p><button class="btn small" id="btnFlowSkipIntro" type="button">Skip</button></div></section>
+			<section id="flowResult" class="hidden flowOverlay" aria-label="Result"><div class="flowCard"><p class="flowKicker">Result</p><h1 id="flowResultOutcome"></h1><p id="flowResultReason"></p><p id="flowResultSeries"></p><button class="btn primary hidden" id="btnFlowIntermissionReady" type="button">Start next game</button><button class="btn primary" id="btnFlowRematch" type="button">Rematch</button><button class="btn" id="btnFlowResultMenu" type="button">Menu</button></div></section>
+			<p id="flowStatus" class="hidden flowStatus" role="status"></p>
 		</div>
 
 		<!-- The controls overlay: the bindings and the one-line glossary of every

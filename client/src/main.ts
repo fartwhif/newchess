@@ -35,10 +35,14 @@ import { Bot } from "./bot.js";
 import { enterCode, fetchGames, hello, isApiError, newCmdId, sendCmd, streamUrl, viewAt, wsUrl } from "./cmd.js";
 import { decodeAnyCode, explainCode, isWatchCode, normCode } from "./codes.js";
 import { BoardView, byId, replaceText, setText, show } from "./display.js";
+import { ENVIRONMENTS, environmentFromPermutation, readStoredPreference, writeStoredPreference, type EnvironmentId } from "./environment.js";
+import type { Board3D } from "./board3d.js";
+import type { NamePermutation } from "./names.js";
 import { Door, fillVariants, setDoorStatus, type DoorResult } from "./door.js";
 import { startGamepad } from "./gamepad.js";
 import { initHelp } from "./help.js";
 import { LobbyPane, type LobbySeated } from "./lobby.js";
+import { FlowController } from "./flow.js";
 import { wireKeys } from "./keys.js";
 import { MoveBar } from "./movebar.js";
 import { TablesView } from "./live.js";
@@ -176,6 +180,12 @@ function expiredFrame(frame: Frame): string | null {
 
 class Page implements Client {
   private readonly board: BoardView;
+  private board3d: Board3D | null = null;
+  private mode3d = false;
+  private start3d = false;
+  private fallbackNotified = false;
+  private viewGeneration = 0;
+  private environmentId: EnvironmentId = "wood";
   private readonly picker: PromotionPicker;
   private readonly boardCtl: BoardController;
   private readonly panel: SidePanel;
@@ -187,6 +197,7 @@ class Page implements Client {
   private readonly tables: TablesView;
   /** The quick-match pane: the pool's two buttons and its long-poll. */
   private readonly lobby: LobbyPane;
+  private readonly flow: FlowController;
   /** The interface layer: one focus cursor over the page's real elements, the
    *  typed-move bar over the board, and the one keydown listener. Built in
    *  the constructor (after the panels exist) and wired in `boot`. */
@@ -214,10 +225,18 @@ class Page implements Client {
       this.startSession(result);
     },
     onStatus: (message: string, kind: "error" | "info") => setDoorStatus(message, kind),
+    onNamePermutation: (permutation: NamePermutation) => {
+      this.setEnvironment(environmentFromPermutation(permutation).id);
+    },
   };
 
   constructor() {
     this.board = new BoardView("board", "boardLabels");
+    this.start3d = readStoredPreference("newchess-view") === "3d";
+    const savedEnvironment = readStoredPreference("newchess-environment") as EnvironmentId | null;
+    this.environmentId = ENVIRONMENTS.some((environment) => environment.id === savedEnvironment)
+      ? savedEnvironment as EnvironmentId
+      : this.environmentId;
     this.focus = new FocusCursor();
     // The board leaves its last move on the cursor as the cold-start resume
     // point: a direction press from a cold cursor walks on from the square
@@ -232,13 +251,40 @@ class Page implements Client {
     this.movebar = new MoveBar(this.boardCtl, () => this.belief, this.focus, (message, kind) => this.note(message, kind));
     this.door = new Door(this.doorHooks);
     this.tables = new TablesView();
+    this.flow = new FlowController({
+      onMode: (mode) => this.openFlowMode(mode),
+      onMenu: () => {
+        this.lobby.stop();
+        this.openFlowMenu();
+      },
+      onMatch: (active) => this.board3d?.setIdle(!active),
+      onJoin: () => this.joinFlowQueue(),
+      onCancel: () => {
+        this.lobby.stop();
+        this.flow.openMenu();
+      },
+      onReady: () => this.readyFlowQueue(),
+      onRejoin: () => this.joinFlowQueue(),
+      onClassic: () => {
+        if (this.mode3d) void this.toggleViewMode();
+      },
+      command: (type, fields) => this.command(type, fields),
+      note: (message, kind) => this.note(message, kind),
+    });
     this.lobby = new LobbyPane({
       onSeated: (seated: LobbySeated) => {
         this.lobbySeated(seated);
       },
       onStatus: (message, kind) => {
         setDoorStatus(message, kind);
+        if (this.mode3d) this.flow.status(message, kind);
       },
+      onReadyFailed: () => this.flow.readyFailed(),
+      onJoined: () => this.flow.markJoined(),
+      onPool: (waiting, paired) => this.flow.setPool({ waiting, paired }),
+      onPaired: (deadlineAt) => this.flow.paired(deadlineAt),
+      onReady: () => this.flow.markReady(),
+      onOutcome: (outcome, reason) => this.flow.queued(outcome, reason ?? null),
     });
   }
 
@@ -262,6 +308,7 @@ class Page implements Client {
 
   followHead(): void {
     this.scrub = false;
+    this.board3d?.snap();
     this.render();
     // A scrub replaced the belief with a projection the server folded to a past
     // seq, so coming back to live is not a repaint of what is already in hand: the
@@ -271,6 +318,9 @@ class Page implements Client {
   }
 
   note(message: string, kind: "error" | "info" = "info"): void {
+    if (this.mode3d) {
+      this.flow.status(message, kind);
+    }
     const el = byId("noteLine");
     if (!el) {
       return;
@@ -316,6 +366,7 @@ class Page implements Client {
    * as the way back.
    */
   applyProjection(p: Projection, pastPoint = false): void {
+    this.board3d?.snap();
     const carry = this.belief;
     const next: Projection = { ...p };
     if (next.codes === undefined && carry?.codes) {
@@ -351,7 +402,7 @@ class Page implements Client {
           if (projection) {
             this.scrub = false;
             this.belief = projection;
-            this.render();
+            this.render(type === "move" ? "live" : "snap");
           }
           if (frame.replayed === true) {
             this.note("that was already applied - the answer was replayed, nothing new was written", "info");
@@ -374,18 +425,94 @@ class Page implements Client {
     const projection = res.projection as Projection;
     this.scrub = false;
     this.belief = projection;
-    this.render();
+    this.render(type === "move" ? "live" : "snap");
     return { ok: true, projection, replayed: res.replayed === true };
   }
 
   // ---------------------------------------------------------------- rendering
 
-  private render(): void {
+  private async toggleViewMode(): Promise<void> {
+    const generation = ++this.viewGeneration;
+    if (!this.mode3d) {
+      try {
+        // Lazy-loaded so the main bundle and 2D mode do not pay for Three.js.
+        const { Board3D: LoadedBoard3D } = await import("./board3d.js");
+        if (generation !== this.viewGeneration) return;
+        const canvas = byId("board3d");
+        if (!(canvas instanceof HTMLCanvasElement)) throw new Error("missing 3D canvas");
+        this.board3d = new LoadedBoard3D(
+          canvas,
+          this.board,
+          ENVIRONMENTS.find((environment) => environment.id === this.environmentId) ?? ENVIRONMENTS[0],
+          (name) => this.boardCtl.activateSquare(name),
+          (message) => {
+            if (this.board3d !== null) {
+              void this.toggleViewMode();
+            }
+            this.notifyFallback();
+          },
+        );
+        this.board3d.setAmbient(true);
+        this.board3d.setFlipped(this.board.isFlipped());
+        this.boardCtl.setView(this.board3d);
+        this.mode3d = true;
+        document.body.classList.add("mode-3d");
+        show("board3d", true);
+        show("btnResetCamera", true);
+        show("appPane", true);
+        if (this.belief) this.boardCtl.render(this.belief);
+        this.flow.setActive(true);
+        if (this.belief) this.flow.match(this.belief);
+        else this.flow.openMenu();
+      } catch {
+        this.mode3d = false;
+        document.body.classList.remove("mode-3d");
+        show("board3d", false);
+        show("btnResetCamera", false);
+        this.boardCtl.setView(this.board);
+        this.flow.setActive(false);
+        this.board3d?.dispose();
+        this.board3d = null;
+        if (this.belief) this.boardCtl.render(this.belief);
+        this.notifyFallback();
+        return;
+      }
+    } else {
+      this.mode3d = false;
+      document.body.classList.remove("mode-3d");
+      show("board3d", false);
+      show("btnResetCamera", false);
+      this.board3d?.dispose();
+      this.board3d = null;
+      this.boardCtl.setView(this.board);
+      this.flow.setActive(false);
+      if (this.belief) this.boardCtl.render(this.belief);
+    }
+    writeStoredPreference("newchess-view", this.mode3d ? "3d" : "2d");
+    replaceText(byId("btnViewMode"), this.mode3d ? "2D view" : "3D view");
+  }
+
+  private notifyFallback(): void {
+    if (this.fallbackNotified) return;
+    this.fallbackNotified = true;
+    this.note("3D view is unavailable; using the 2D board.", "info");
+  }
+
+  private setEnvironment(id: EnvironmentId): void {
+    this.environmentId = id;
+    document.body.dataset.environment = id;
+    const select = byId("inpEnvironment");
+    if (select instanceof HTMLSelectElement) select.value = id;
+    writeStoredPreference("newchess-environment", id);
+    this.board3d?.setEnvironment(ENVIRONMENTS.find((environment) => environment.id === id) ?? ENVIRONMENTS[0]);
+  }
+
+  private render(source: "live" | "snap" = "snap"): void {
     const p = this.belief;
     if (!p) {
       return;
     }
-    this.boardCtl.render(p);
+    this.boardCtl.render(p, source);
     this.panel.render(p);
     this.share.render(p);
     const codes = codesOf(p);
@@ -400,6 +527,7 @@ class Page implements Client {
     // so this one call repaints it on every render with the same rule.
     this.history.renderFrom(p);
     this.paintShell(p, watch);
+    if (this.mode3d) this.flow.render(p);
     this.trackStreams(gameNo);
     this.movebar.refresh();
   }
@@ -588,6 +716,7 @@ class Page implements Client {
       }
       this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, seq);
       const carry = this.belief;
+      this.board3d?.snap();
       this.belief = { ...p, codes: p.codes ?? carry?.codes, seq };
       this.render();
     }, seq, streamId);
@@ -671,7 +800,7 @@ class Page implements Client {
     if (this.belief) {
       this.belief = streamId === tableStreamId(this.info?.tableId ?? "") ? this.foldTable(this.belief, ev) : foldEventInto(this.belief, ev);
       if (!this.scrub) {
-        this.render();
+        this.render(ev.type === "game.move" ? "live" : "snap");
       }
     }
     this.refreshAuthoritative();
@@ -732,7 +861,7 @@ class Page implements Client {
         if (projection && !this.scrub) {
           const carry = this.belief;
           this.belief = { ...projection, codes: projection.codes ?? carry?.codes };
-          this.render();
+          this.render("live");
         }
       } catch {
         // The socket is gone; its reconnect's session frame refreshes instead.
@@ -823,7 +952,12 @@ class Page implements Client {
    * the socket this tab already holds must not read as "a different session, so
    * open another socket". It is the same session, with newer proof.
    */
-  private adoptSession(session: SessionPayload, heldCode: string | null, fromOwnSocket = false): void {
+  private adoptSession(
+    session: SessionPayload,
+    heldCode: string | null,
+    fromOwnSocket = false,
+    flowIntro?: { mine: string; opponent: string },
+  ): void {
     // A new session is a new board: the resume point must not carry over from
     // the game this tab left. `render()` below re-remembers the new board's
     // own last move, so a fresh table with no moves yet starts cold (the
@@ -861,6 +995,7 @@ class Page implements Client {
       }
     }
     this.belief = session.projection;
+    this.board3d?.snap();
     this.scrub = false;
     if (session.role === "player") {
       for (const handle of this.sse) {
@@ -891,6 +1026,9 @@ class Page implements Client {
       session.role === "player" ? held : watch,
     );
     this.render();
+    if (this.mode3d) {
+      this.flow.match(session.projection, flowIntro);
+    }
     if (session.role === "player" && held && !this.resumeCopied) {
       this.note("copy your resume code now - it is the only way back into this seat", "info");
     }
@@ -1075,17 +1213,36 @@ class Page implements Client {
     on("btnTypeMove", () => {
       this.movebar.open();
     });
+    on("btnViewMode", () => {
+      void this.toggleViewMode();
+    });
+    on("btnResetCamera", () => {
+      this.board3d?.resetCamera();
+    });
+    const environment = byId("inpEnvironment");
+    if (environment instanceof HTMLSelectElement) {
+      environment.value = this.environmentId;
+      environment.addEventListener("change", () => {
+        this.setEnvironment(environment.value as EnvironmentId);
+      });
+    }
+    this.setEnvironment(this.environmentId);
+    replaceText(byId("btnViewMode"), this.mode3d ? "2D view" : "3D view");
 
     this.registerAll();
+    if (this.start3d) void this.toggleViewMode();
   }
 
   /** One walk per pane: every focusable control under it, in DOM order. The
    *  live/tables rows and the share rows register through their repaint hooks,
    *  because they are built after this runs. */
   private registerAll(): void {
+    registerFormControls(this.focus, byId("viewControls"));
     registerFormControls(this.focus, byId("doorPane"));
     registerFormControls(this.focus, byId("newPane"));
     registerFormControls(this.focus, byId("tablesPane"));
+    registerFormControls(this.focus, byId("lobbyPane"));
+    registerFormControls(this.focus, byId("flowPane"));
     registerFormControls(this.focus, byId("appPane"));
     registerFormControls(this.focus, byId("historyPanel"));
     registerFormControls(this.focus, byId("sharePanel"));
@@ -1119,7 +1276,61 @@ class Page implements Client {
    * a table exists for this tab. Public because the door's verb button (wired
    * at module level, where `page` is in scope) opens it.
    */
+  private openFlowMenu(): void {
+    this.closeFlowPanes();
+    if (this.mode3d) {
+      show("appPane", true);
+    }
+  }
+
+  private openFlowMode(mode: "quick" | "friend" | "code" | "watch"): void {
+    if (!this.mode3d) return;
+    this.closeFlowPanes();
+    if (mode === "quick") {
+      if (!this.lobby.isOpen()) {
+        this.lobby.open();
+      }
+    } else if (mode === "friend") {
+      show("appPane", true);
+      show("newPane", true);
+      this.door.show("new");
+    } else if (mode === "code") {
+      show("appPane", true);
+      show("doorPane", true);
+      this.door.show("door");
+    } else {
+      location.assign("/tables");
+    }
+  }
+
+  private joinFlowQueue(): void {
+    if (!this.mode3d) {
+      this.bootLobbyPane();
+      return;
+    }
+    if (!this.lobby.isOpen()) {
+      this.lobby.open();
+    }
+    void this.lobby.join(this.flow.queueName());
+  }
+
+  private readyFlowQueue(): void {
+    if (!this.mode3d) return;
+    void this.lobby.pressReady();
+  }
+
+  private closeFlowPanes(): void {
+    show("doorPane", false);
+    show("newPane", false);
+    show("tablesPane", false);
+    show("lobbyPane", false);
+  }
+
   bootLobbyPane(): void {
+    if (this.mode3d) {
+      this.flow.openQuick();
+      return;
+    }
     show("doorPane", false);
     show("appPane", false);
     show("tablesPane", false);
@@ -1144,14 +1355,17 @@ class Page implements Client {
    * the server named is the seat this tab holds; the opponent's name is news
    * for the status line and nothing more.
    */
-  private lobbySeated(seated: LobbySeated): void {
+   private lobbySeated(seated: LobbySeated): void {
     const session = seated.session;
     show("lobbyPane", false);
     show("doorPane", false);
     show("newPane", false);
     show("tablesPane", false);
     show("appPane", true);
-    this.adoptSession(session, seated.resume);
+    const mine = seated.seat === 0 || seated.seat === 1
+      ? tableOf(session.projection).seatNames[seated.seat] ?? "You"
+      : "You";
+    this.adoptSession(session, seated.resume, false, { mine, opponent: seated.opponent || "Opponent" });
     this.note(`paired with ${seated.opponent} - game on`, "info");
   }
 

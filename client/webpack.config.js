@@ -31,7 +31,12 @@ module.exports = [
     ...shared,
     name: "main",
     entry: "./build/main.js",
-    output: { ...shared.output, filename: "main.[contenthash:8].js" },
+    output: {
+      ...shared.output,
+      filename: "main.[contenthash:8].js",
+      chunkFilename: "three.[contenthash:8].js",
+    },
+    optimization: { splitChunks: false },
     plugins: [],
   },
   {

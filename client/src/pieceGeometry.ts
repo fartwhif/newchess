@@ -1,16 +1,16 @@
 import {
+  BufferAttribute,
   BoxGeometry,
   BufferGeometry,
   ConeGeometry,
   CylinderGeometry,
-  ExtrudeGeometry,
   LatheGeometry,
   SphereGeometry,
-  Shape,
   TorusGeometry,
   Vector2,
 } from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { knightIndexBase64, knightPositionBase64 } from "./knightSource.js";
 
 export interface PieceGeometrySet {
   pawn: BufferGeometry;
@@ -188,48 +188,43 @@ function kingGeometry(): BufferGeometry {
   return merged(parts, 1.5);
 }
 
+function suppliedHorseGeometry(): BufferGeometry {
+  const bytes = (base64: string): Uint8Array => {
+    const binary = atob(base64);
+    const result = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) result[i] = binary.charCodeAt(i);
+    return result;
+  };
+  const positions = bytes(knightPositionBase64);
+  const indices = bytes(knightIndexBase64);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(
+    new Float32Array(positions.buffer, positions.byteOffset, positions.byteLength / 4), 3,
+  ));
+  geometry.setIndex(new BufferAttribute(
+    new Uint32Array(indices.buffer, indices.byteOffset, indices.byteLength / 4), 1,
+  ));
+  geometry.computeVertexNormals();
+  // Normalize the imported profile to +X. Board3D rotates each color toward
+  // its opponent; lift the lower neck into the shared base for a continuous
+  // silhouette.
+  geometry.rotateY(Math.PI);
+  geometry.translate(0, 0.12, 0);
+  return geometry;
+}
+
 function knightGeometry(): BufferGeometry {
-  const parts = base([]);
-  // One continuous profile keeps the knight readable instead of assembling
-  // its head from overlapping boxes, cones and spheres.
-  const horse = new Shape();
-  horse.moveTo(-0.27, 0.16);
-  horse.lineTo(0.27, 0.16);
-  horse.bezierCurveTo(0.25, 0.35, 0.18, 0.55, 0.19, 0.74);
-  horse.bezierCurveTo(0.20, 0.82, 0.30, 0.84, 0.38, 0.90);
-  horse.bezierCurveTo(0.44, 0.95, 0.43, 1.04, 0.36, 1.09);
-  horse.bezierCurveTo(0.29, 1.14, 0.20, 1.12, 0.12, 1.18);
-  horse.bezierCurveTo(0.05, 1.23, 0.01, 1.30, -0.04, 1.34);
-  horse.lineTo(-0.09, 1.45);
-  horse.bezierCurveTo(-0.14, 1.36, -0.18, 1.32, -0.24, 1.27);
-  horse.bezierCurveTo(-0.33, 1.19, -0.34, 1.08, -0.27, 0.99);
-  horse.bezierCurveTo(-0.20, 0.94, -0.16, 0.88, -0.20, 0.82);
-  horse.bezierCurveTo(-0.25, 0.73, -0.27, 0.62, -0.27, 0.49);
-  horse.bezierCurveTo(-0.28, 0.36, -0.30, 0.25, -0.27, 0.16);
-  horse.closePath();
-  const neck = new ExtrudeGeometry(horse, {
-    depth: 0.26,
-    steps: 1,
-    bevelEnabled: true,
-    bevelThickness: 0.025,
-    bevelSize: 0.025,
-    bevelSegments: 3,
-    curveSegments: 24,
+  const parts = base([]).map((part) => {
+    part.deleteAttribute("uv");
+    return part.index === null ? part : part.toNonIndexed();
   });
-  neck.translate(0, 0, -0.13);
-  parts.push(neck);
-  // A single shallow eye on each face gives the profile a horse-like focus.
-  for (const side of [-1, 1]) {
-    const eye = new SphereGeometry(0.035, 20, 12);
-    eye.scale(1, 0.7, 0.3);
-    eye.translate(0.13, 1.17, side * 0.16);
-    parts.push(eye);
-  }
+  const horse = suppliedHorseGeometry();
   parts.push(
-    lathe([[0, 0.14], [0.3, 0.14], [0.33, 0.19], [0.3, 0.25], [0.24, 0.29], [0, 0.29]]),
-    ring(0.305, 0.017, 0.19),
+    lathe([[0, 0.14], [0.3, 0.14], [0.33, 0.19], [0.3, 0.25], [0.24, 0.29], [0, 0.29]]).deleteAttribute("uv").toNonIndexed(),
+    ring(0.305, 0.017, 0.19).deleteAttribute("uv").toNonIndexed(),
+    horse.toNonIndexed(),
   );
-  return merged(parts, 1.18);
+  return merged(parts, 1.45);
 }
 
 /** Build six shared geometries; no per-piece allocations occur while moving. */

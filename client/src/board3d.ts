@@ -482,6 +482,12 @@ export class Board3D implements BoardRenderer {
       const piece = new Mesh(geometry, material);
       const { x, z } = squarePosition(name);
       piece.position.set(x, 0.1, z);
+      if (kind === "knight") {
+        // squarePosition puts White on +Z and Black on -Z. The normalized
+        // horse faces +X: +90 points it toward -Z (the opponent), while -90
+        // points Black toward +Z. Flipping the camera must not swap armies.
+        piece.rotation.y = color === "white" ? Math.PI / 2 : -Math.PI / 2;
+      }
       piece.userData.square = name;
       piece.userData.piece = true;
       this.pieces.set(name, piece);
@@ -515,6 +521,9 @@ export class Board3D implements BoardRenderer {
       const [kind, color] = move.promotionTo.split("-") as [keyof PieceGeometrySet, "white" | "black"];
       promoted.geometry = this.geometries[kind];
       promoted.material = this.material(color === "white" ? `${kind}-white` : `${kind}-black`);
+      if (kind === "knight") {
+        promoted.rotation.y = color === "white" ? Math.PI / 2 : -Math.PI / 2;
+      }
     }
   }
 

@@ -37,9 +37,9 @@ import { decodeAnyCode, explainCode, isWatchCode, normCode } from "./codes.js";
 import { BoardView, byId, replaceText, setText, show } from "./display.js";
 import { Console3D } from "./console3d.js";
 import { toggleHelp } from "./help.js";
-import { ENVIRONMENTS, environmentFromPermutation, readStoredPreference, writeStoredPreference, type EnvironmentId } from "./environment.js";
+import { ENVIRONMENTS, environmentFromPermutation, readStoredPreference, sceneUrlFromPermutation, writeStoredPreference, type EnvironmentId } from "./environment.js";
 import type { Board3D } from "./board3d.js";
-import type { NamePermutation } from "./names.js";
+import { namePermutationForTableName, type NamePermutation } from "./names.js";
 import { Door, fillVariants, setDoorStatus, type DoorResult } from "./door.js";
 import { startGamepad } from "./gamepad.js";
 import { initHelp } from "./help.js";
@@ -233,6 +233,9 @@ class Page implements Client {
     },
     onNamePermutation: (permutation: NamePermutation) => {
       this.setEnvironment(environmentFromPermutation(permutation).id);
+    },
+    onTableNameChange: (name: string) => {
+      this.board3d?.setBackgroundUrl(sceneUrlFromPermutation(namePermutationForTableName(name)));
     },
   };
 
@@ -479,6 +482,11 @@ class Page implements Client {
         this.mode3d = true;
         document.body.classList.add("mode-3d");
         this.console.setActive(true);
+        const doorName = byId("inpTableName");
+        const tableName = this.belief
+          ? tableOf(this.belief).name
+          : doorName instanceof HTMLInputElement ? doorName.value.trim() : "";
+        this.board3d.setBackgroundUrl(sceneUrlFromPermutation(namePermutationForTableName(tableName)));
         this.board3d.layout();
         this.board3d.setAmbient(true);
         this.board3d.setFlipped(this.board.isFlipped());
@@ -544,6 +552,7 @@ class Page implements Client {
     if (!p) {
       return;
     }
+    this.board3d?.setBackgroundUrl(sceneUrlFromPermutation(namePermutationForTableName(tableOf(p).name)));
     this.boardCtl.render(p, source);
     this.panel.render(p);
     this.share.render(p);

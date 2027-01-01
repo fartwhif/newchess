@@ -44,6 +44,7 @@ export interface DoorHooks {
   onEnter(result: DoorResult): void;
   onStatus(message: string, kind: "error" | "info"): void;
   onNamePermutation?(permutation: NamePermutation): void;
+  onTableNameChange?(name: string): void;
 }
 
 /**
@@ -147,6 +148,7 @@ export class Door {
     if (tableName instanceof HTMLInputElement) {
       tableName.addEventListener("input", () => {
         this.nameTyped = true;
+        this.hooks.onTableNameChange?.(tableName.value);
       });
     }
     on("btnShuffleName", () => {
@@ -250,6 +252,7 @@ export class Door {
     this.nameTyped = false;
     el.value = this.suggestedTableName;
     this.hooks.onNamePermutation?.(permutation);
+    this.hooks.onTableNameChange?.(permutation.name);
   }
 
   /** Put a code in the box (a fragment link brought one) without entering it. */

@@ -293,14 +293,53 @@ export interface NamePermutation {
   name: string;
 }
 
-export function namePermutationFrom(bytes: Uint8Array): NamePermutation {
-  const adjective = indexOf(bytes, 0);
-  const place = indexOf(bytes, 2);
+/** The scene filename for one of the 10 000 generated name pairings. */
+export function sceneNameFromPermutation(permutation: NamePermutation): string {
+  const place = PLACES[permutation.place].replaceAll(" ", "_");
+  return `${ADJECTIVES[permutation.adjective]}_${place}.webp`;
+}
+
+function permutationAt(adjective: number, place: number): NamePermutation {
   return {
     adjective,
     place,
     name: `${ADJECTIVES[adjective]} ${PLACES[place]}`,
   };
+}
+
+/** Recognize exactly the names the generator can spell; other labels are unknown. */
+function namePermutationForName(name: string): NamePermutation | null {
+  const normalized = name.trim();
+  const at = normalized.indexOf(" ");
+  if (at <= 0) return null;
+  const adjective = ADJECTIVES.indexOf(normalized.slice(0, at));
+  const place = PLACES.indexOf(normalized.slice(at + 1));
+  if (adjective < 0 || place < 0) return null;
+  return permutationAt(adjective, place);
+}
+
+/**
+ * The scene index selected by a table name. Generated names use their exact
+ * adjective/place pairing. Other labels use a low-resolution sum of their
+ * characters, reduced to the same 10 000-scene space.
+ */
+export function sceneIndexForTableName(name: string): number {
+  const known = namePermutationForName(name);
+  if (known !== null) return known.adjective * 100 + known.place;
+  const normalized = name.trim();
+  let sum = 0;
+  for (let i = 0; i < normalized.length; i++) sum += normalized.charCodeAt(i);
+  return sum % 10_000;
+}
+
+/** Resolve a table name to one of the 10 000 scene pairings. */
+export function namePermutationForTableName(name: string): NamePermutation {
+  const index = sceneIndexForTableName(name);
+  return permutationAt(Math.floor(index / 100), index % 100);
+}
+
+export function namePermutationFrom(bytes: Uint8Array): NamePermutation {
+  return permutationAt(indexOf(bytes, 0), indexOf(bytes, 2));
 }
 
 /**

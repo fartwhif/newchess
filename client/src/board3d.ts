@@ -19,6 +19,9 @@ import {
   Scene,
   Shape,
   ShapeGeometry,
+  SRGBColorSpace,
+  TextureLoader,
+  type Texture,
   Vector2,
   WebGLRenderer,
   type BufferGeometry,
@@ -93,6 +96,9 @@ export class Board3D implements BoardRenderer {
   private readonly captureMarkers = new Map<string, Mesh>();
   private readonly focusMarkers = new Map<string, Mesh>();
   private environment: EnvironmentDefinition;
+  private backgroundTexture: Texture | null = null;
+  private backgroundUrl: string | null = null;
+  private backgroundRequest = 0;
   private flipped = false;
   private board: BoardSnapshot = {};
   private previousBoard: BoardSnapshot | null = null;
@@ -188,8 +194,8 @@ export class Board3D implements BoardRenderer {
     }
     this.environment = environment;
     document.body.dataset.environment = environment.id;
-    this.scene.background = new Color(environment.background);
-    this.scene.fog = new Fog(environment.fog, 12, 28);
+    this.scene.background = this.backgroundTexture ?? new Color(environment.background);
+    this.scene.fog = this.backgroundTexture === null ? new Fog(environment.fog, 12, 28) : null;
     this.boardMaterial.color.set(environment.ground);
     this.markerMaterials.selected.color.set(environment.accent);
     this.markerMaterials.focus.color.set(environment.id === "model" ? "#141e28" : "#ffffff");
@@ -200,6 +206,42 @@ export class Board3D implements BoardRenderer {
     this.paintPieces();
     this.paintMarkers();
     this.requestRender();
+  }
+
+  /** Load the scene selected by the current table name. */
+  setBackgroundUrl(url: string | null): void {
+    if (url === this.backgroundUrl) return;
+    this.backgroundUrl = url;
+    this.loadBackground();
+  }
+
+  private loadBackground(): void {
+    const request = ++this.backgroundRequest;
+    this.backgroundTexture?.dispose();
+    this.backgroundTexture = null;
+    this.scene.background = new Color(this.environment.background);
+    this.scene.fog = new Fog(this.environment.fog, 12, 28);
+    if (this.backgroundUrl === null) {
+      this.requestRender();
+      return;
+    }
+    new TextureLoader().load(this.backgroundUrl, (texture) => {
+      if (this.disposed || request !== this.backgroundRequest) {
+        texture.dispose();
+        return;
+      }
+      texture.colorSpace = SRGBColorSpace;
+      this.backgroundTexture = texture;
+      this.scene.background = texture;
+      this.scene.fog = null;
+      this.requestRender();
+    }, undefined, () => {
+      if (request === this.backgroundRequest) {
+        this.scene.background = new Color(this.environment.background);
+        this.scene.fog = new Fog(this.environment.fog, 12, 28);
+        this.requestRender();
+      }
+    });
   }
 
   setFlipped(flipped: boolean): void {
@@ -297,6 +339,7 @@ export class Board3D implements BoardRenderer {
   dispose(): void {
     this.cancelAnimation();
     this.disposed = true;
+    this.backgroundRequest += 1;
     cancelAnimationFrame(this.renderFrame);
     cancelAnimationFrame(this.ambientFrame);
     this.renderFrame = 0;
@@ -321,6 +364,7 @@ export class Board3D implements BoardRenderer {
     this.tileGeometry.dispose();
     this.boardGeometry.dispose();
     this.boardMaterial.dispose();
+    this.backgroundTexture?.dispose();
     this.scene.clear();
     this.renderer.dispose();
   }

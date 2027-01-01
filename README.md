@@ -105,7 +105,7 @@ done
 node client/scripts/check-session.mjs http://127.0.0.1:8123  # needs a server
 ```
 
-The main session, auto-player state, watcher delay, and 3D view/environment preferences are kept in `sessionStorage`. The optional 3D client uses procedural scenes, selectable wood/observatory/model environments, and a Classic view for the advanced 2D controls.
+The main session, auto-player state, watcher delay, and 3D view/environment preferences are kept in `sessionStorage`. The optional 3D client loads background scenes directly from GitHub, selected by table name, with selectable wood/observatory/model color environments and a Classic view for the advanced 2D controls.
 
 ## Verification
 

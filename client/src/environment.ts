@@ -1,4 +1,4 @@
-import type { NamePermutation } from "./names.js";
+import { sceneNameFromPermutation, type NamePermutation } from "./names.js";
 
 export type EnvironmentId = "wood" | "observatory" | "model";
 
@@ -61,6 +61,11 @@ export const ENVIRONMENTS: EnvironmentDefinition[] = [
 export function environmentFromPermutation(permutation: NamePermutation): EnvironmentDefinition {
   const index = (permutation.adjective * 100 + permutation.place) % ENVIRONMENTS.length;
   return ENVIRONMENTS[index];
+}
+
+/** The GitHub-hosted scene paired with a known table-name permutation. */
+export function sceneUrlFromPermutation(permutation: NamePermutation): string {
+  return `https://github.com/fartwhif/chess-scenes/raw/main/images_small/${sceneNameFromPermutation(permutation)}`;
 }
 
 export function readStoredPreference(key: string): string | null {

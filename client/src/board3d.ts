@@ -5,9 +5,7 @@ import {
   Color,
   DirectionalLight,
   DoubleSide,
-  ExtrudeGeometry,
   Fog,
-  LatheGeometry,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -26,20 +24,12 @@ import {
   WebGLRenderer,
   type BufferGeometry,
 } from "three";
+import { makePieceGeometries, type PieceGeometrySet } from "./pieceGeometry.js";
 import { SQUARES } from "./display.js";
 import type { BoardView } from "./display.js";
 import type { BoardMarks, BoardRenderer, BoardRenderSource, BoardTarget } from "./renderer.js";
 import type { EnvironmentDefinition } from "./environment.js";
 import { planBoardAnimation, type BoardAnimation, type BoardSnapshot } from "./animation.js";
-
-interface PieceGeometrySet {
-  pawn: BufferGeometry;
-  rook: BufferGeometry;
-  bishop: BufferGeometry;
-  queen: BufferGeometry;
-  king: BufferGeometry;
-  knight: BufferGeometry;
-}
 
 interface MarkerGeometries {
   selected: BufferGeometry;
@@ -885,35 +875,4 @@ function makeMarkerMaterials(environment: EnvironmentDefinition): MarkerMaterial
     capture: material("#ffb84d", 0.9),
     focus: material(environment.id === "model" ? "#141e28" : "#ffffff", 1),
   };
-}
-
-function makePieceGeometries(): PieceGeometrySet {
-  const profiles: Record<Exclude<keyof PieceGeometrySet, "knight">, [number, number][]> = {
-    pawn: [[0, 0], [0.34, 0], [0.34, 0.12], [0.25, 0.2], [0.19, 0.55], [0.29, 0.66], [0.29, 0.76], [0.18, 0.8], [0, 0.8]],
-    rook: [[0, 0], [0.38, 0], [0.38, 0.14], [0.28, 0.22], [0.25, 0.85], [0.36, 0.9], [0.36, 1.08], [0.25, 1.08], [0.25, 0.96], [0, 0.96]],
-    bishop: [[0, 0], [0.35, 0], [0.35, 0.12], [0.24, 0.22], [0.2, 0.62], [0.28, 0.76], [0.23, 0.9], [0.12, 1.08], [0, 1.2]],
-    queen: [[0, 0], [0.4, 0], [0.4, 0.14], [0.29, 0.24], [0.24, 0.85], [0.34, 1.02], [0.3, 1.18], [0.18, 1.3], [0, 1.3]],
-    king: [[0, 0], [0.4, 0], [0.4, 0.14], [0.29, 0.24], [0.24, 0.9], [0.34, 1.04], [0.3, 1.2], [0.14, 1.34], [0.14, 1.5], [0, 1.5]],
-  };
-  const geometries = {} as PieceGeometrySet;
-  for (const [kind, points] of Object.entries(profiles)) {
-    geometries[kind as Exclude<keyof PieceGeometrySet, "knight">] = new LatheGeometry(
-      points.map(([x, y]) => new Vector2(x, y)),
-      32,
-    );
-  }
-  const shape = new Shape();
-  shape.moveTo(-0.3, 0);
-  shape.lineTo(0.3, 0);
-  shape.lineTo(0.25, 0.35);
-  shape.lineTo(0.38, 0.65);
-  shape.lineTo(0.28, 1.02);
-  shape.lineTo(0.05, 1.18);
-  shape.lineTo(-0.22, 1.05);
-  shape.lineTo(-0.34, 0.76);
-  shape.lineTo(-0.24, 0.48);
-  shape.closePath();
-  geometries.knight = new ExtrudeGeometry(shape, { depth: 0.22, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.04, bevelSegments: 2 });
-  geometries.knight.translate(0, 0, -0.11);
-  return geometries;
 }

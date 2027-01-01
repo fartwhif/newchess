@@ -228,7 +228,7 @@ export class BoardController {
       this.client.note("you are watching: only the two seated players can move pieces", "info");
       return false;
     }
-    if (targets.length === 0) {
+    if (targets.length === 0 || targets.every((t) => t.promotes)) {
       const normalize = (value: string | null | undefined): string =>
         value?.trim().toLowerCase().replace(/\s+/g, "").replace(/[+#]+$/, "").replace(/=/g, "").replace(/x/g, "") ?? "";
       const promotionTargets = allTargets.filter((t) => {

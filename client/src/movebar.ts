@@ -105,6 +105,9 @@ export class MoveBar {
         void this.send();
       } else if (ev.key === "Escape") {
         ev.preventDefault();
+        if (document.body.classList.contains("console-active")) {
+          ev.stopPropagation();
+        }
         this.close();
       }
     });
@@ -139,9 +142,11 @@ export class MoveBar {
   open(): void {
     show("moveBar", true);
     this.recompute();
+    if (!this.focus.overlayNames().includes("moveBar")) {
+      this.focus.openOverlay("moveBar", () => this.close());
+    }
     this.input.focus();
     this.input.select();
-    this.focus.openOverlay("moveBar", () => this.close());
   }
 
   close(): void {
@@ -151,7 +156,7 @@ export class MoveBar {
     show("moveBar", false);
     clear(this.hints);
     this.matches = [];
-    this.focus.popOverlay();
+    this.focus.removeOverlay("moveBar");
   }
 
   private recompute(): void {
@@ -194,6 +199,7 @@ export class MoveBar {
     // suggestion the player can see), then the controller's resolver.
     const direct = this.matches.find((m) => [m.target.san, m.target.fide, m.target.uci].some((form) => form?.toLowerCase() === typed.toLowerCase()));
     const text = direct !== undefined ? (direct.target.san ?? direct.target.uci) : typed;
+    if (document.body.classList.contains("console-active")) this.close();
     const ok = await this.board.playTyped(text);
     if (!ok) {
       // The board reported no match: the sentence a refused click earns, and

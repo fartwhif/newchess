@@ -76,7 +76,7 @@ export function closeScanner(): void {
   stop();
   show("scanPane", false);
   if (focus !== null) {
-    focus.popOverlay();
+    focus.removeOverlay("scanPane");
   }
 }
 

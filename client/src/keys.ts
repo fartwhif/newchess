@@ -27,6 +27,17 @@ import type { MoveBar } from "./movebar.js";
 /** Everything the dispatch table needs to reach. */
 export interface KeyDeps {
   focus: FocusCursor;
+  /** Visible actions in the full-screen console, when it is active. */
+  console: {
+    move(): void;
+    flip(): void;
+    openReplay(): void;
+    openShare(): void;
+    help(): void;
+    fullscreen(): void;
+    mute(): void;
+    command(type: string, fields?: Record<string, unknown>): void;
+  };
   /** Activate one square: the board's public click path. */
   activateSquare(name: string): void;
   /** Clear the board's selection (Escape's second job). */
@@ -40,7 +51,7 @@ let deps: KeyDeps | null = null;
  *  single source, so the dispatch table never re-derives a condition. */
 function visibleButton(id: string): HTMLElement | null {
   const el = byId(id);
-  if (el === null || el.classList.contains("hidden")) {
+  if (el === null || el.closest(".hidden") !== null) {
     return null;
   }
   return el;
@@ -78,7 +89,14 @@ export function dispatchKey(name: string): void {
       }
       return;
     }
-    case "escape":
+    case "escape": {
+      if (document.body.classList.contains("console-active") && d.focus.closeTopVisibleOverlay()) {
+        return;
+      }
+      if (document.body.classList.contains("console-active") && !byId("btnConsoleScrim")?.classList.contains("hidden")) {
+        byId("btnConsoleScrim")?.click();
+        return;
+      }
       if (d.focus.isActiveOverlay()) {
         // The topmost overlay closes itself (its registered close pops the
         // stack, as the move bar and the help pane both register).
@@ -93,59 +111,64 @@ export function dispatchKey(name: string): void {
         d.moveBar.close();
       }
       return;
+    }
     case "move-bar":
-      d.moveBar.open();
+      if (document.body.classList.contains("console-active")) d.console.move();
+      else d.moveBar.open();
       return;
-    case "flip": {
-      const btn = byId("btnFlipBoard");
-      if (btn) {
-        btn.click();
-      }
+    case "flip":
+      if (document.body.classList.contains("console-active")) d.console.flip();
+      else visibleButton("btnFlipBoard")?.click();
       return;
-    }
-    case "history": {
-      const btn = visibleButton("btnHistory");
-      if (btn) {
-        btn.click();
-      }
+    case "history":
+      if (document.body.classList.contains("console-active")) d.console.openReplay();
+      else visibleButton("btnHistory")?.click();
       return;
-    }
-    case "share": {
-      const btn = visibleButton("btnShare");
-      if (btn) {
-        btn.click();
-      }
+    case "share":
+      if (document.body.classList.contains("console-active")) d.console.openShare();
+      else visibleButton("btnShare")?.click();
       return;
-    }
     case "help":
-      toggleHelp(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      if (document.body.classList.contains("console-active")) d.console.help();
+      else toggleHelp(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      return;
+    case "fullscreen":
+      if (document.body.classList.contains("console-active")) d.console.fullscreen();
+      else visibleButton("btnFullscreen")?.click();
+      return;
+    case "mute":
+      if (document.body.classList.contains("console-active")) d.console.mute();
       return;
     case "ready": {
-      const btn = visibleButton("btnReady");
-      if (btn) {
-        btn.click();
+      if (document.body.classList.contains("console-active")) {
+        d.console.command("ready");
+        return;
       }
+      visibleButton("btnReady")?.click();
       return;
     }
     case "resign": {
-      const btn = visibleButton("btnResign");
-      if (btn) {
-        btn.click();
+      if (document.body.classList.contains("console-active")) {
+        d.console.command("resign");
+        return;
       }
+      visibleButton("btnResign")?.click();
       return;
     }
     case "draw": {
-      const btn = visibleButton("btnDraw");
-      if (btn) {
-        btn.click();
+      if (document.body.classList.contains("console-active")) {
+        d.console.command("propose", { kind: "draw" });
+        return;
       }
+      visibleButton("btnDraw")?.click();
       return;
     }
     case "leave": {
-      const btn = visibleButton("btnLeave");
-      if (btn) {
-        btn.click();
+      if (document.body.classList.contains("console-active")) {
+        d.console.command("leave");
+        return;
       }
+      visibleButton("btnLeave")?.click();
       return;
     }
     default:

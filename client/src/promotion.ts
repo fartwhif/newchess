@@ -106,7 +106,7 @@ export class PromotionPicker {
     // not pop an overlay this picker never pushed.
     if (this.popped) {
       this.popped = false;
-      this.focus.popOverlay();
+      this.focus.removeOverlay("promotionPicker");
     }
   }
 

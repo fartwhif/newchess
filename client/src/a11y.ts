@@ -146,6 +146,12 @@ export class FocusCursor {
 
   /** Every registered target that can currently be focused. */
   private visible(): FocusTarget[] {
+    for (let i = this.targets.length - 1; i >= 0; i--) {
+      if (!this.targets[i].el.isConnected) this.targets.splice(i, 1);
+    }
+    if (this.cur !== null && !this.cur.el.isConnected) {
+      this.paint(null);
+    }
     return this.targets
       .filter((t) => {
         if (t.isHidden !== undefined && t.isHidden()) {
@@ -250,7 +256,7 @@ export class FocusCursor {
 
   /** A remembered target is still on the page, still registered and visible. */
   private isUsable(t: FocusTarget): boolean {
-    if (!this.targets.includes(t)) {
+    if (!t.el.isConnected || !this.targets.includes(t)) {
       return false;
     }
     if (t.isHidden !== undefined && t.isHidden()) {
@@ -282,6 +288,33 @@ export class FocusCursor {
 
   popOverlay(): void {
     this.overlays.pop();
+  }
+
+  /** A named overlay still in the stack, without removing it. */
+  overlayNames(): string[] {
+    return this.overlays.map((overlay) => overlay.name);
+  }
+
+  /** Close the newest visible overlay, leaving hidden registrations alone. */
+  closeTopVisibleOverlay(): boolean {
+    for (let i = this.overlays.length - 1; i >= 0; i--) {
+      const overlay = this.overlays[i];
+      const element = byId(overlay.name);
+      if (element !== null && !element.classList.contains("hidden") && !isCssHidden(element)) {
+        overlay.close();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  removeOverlay(name: string): void {
+    for (let i = this.overlays.length - 1; i >= 0; i--) {
+      if (this.overlays[i].name === name) {
+        this.overlays.splice(i, 1);
+        return;
+      }
+    }
   }
 
   /** The open overlays' closers, innermost last: Escape closes the top one. */
@@ -341,6 +374,10 @@ export class FocusCursor {
    *  square) makes THAT the current target, so the next Enter presses it and
    *  the arrows walk from where the player actually is. */
   syncFrom(el: HTMLElement): void {
+    if (!el.isConnected) {
+      this.paint(null);
+      return;
+    }
     const t = this.targets.find((x) => x.el === el && (x.isHidden === undefined || !x.isHidden()));
     if (t !== undefined) {
       this.paint(t);

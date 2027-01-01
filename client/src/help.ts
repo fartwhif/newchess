@@ -72,7 +72,7 @@ export function closeHelp(): void {
   }
   show("helpPane", false);
   if (focus !== null) {
-    focus.popOverlay();
+    focus.removeOverlay("helpPane");
     if (lastOpener !== null) {
       lastOpener.focus({ preventScroll: true });
       lastOpener = null;

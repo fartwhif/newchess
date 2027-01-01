@@ -640,12 +640,15 @@ function on(id: string, fn: () => void): void {
 }
 
 /** The shipped fullscreen affordance, kept from the 2023 tool bar. */
-async function toggleFullscreen(): Promise<void> {
+export async function toggleFullscreen(): Promise<void> {
   if (document.fullscreenElement) {
     await document.exitFullscreen();
     return;
   }
-  const el = byId("board")?.parentElement ?? document.body;
+  const el = document.body.classList.contains("console-active")
+    ? byId("consoleUI")
+    : byId("board")?.parentElement ?? document.body;
+  if (!el) return;
   try {
     await el.requestFullscreen();
   } catch {

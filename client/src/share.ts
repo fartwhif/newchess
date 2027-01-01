@@ -118,13 +118,21 @@ export class SharePanel {
         void this.setListed(box.checked === true);
       });
     }
-    on("btnShare", () => {
-      this.userClosed = !this.userClosed;
-      const p = this.client.projection();
-      if (p) {
-        this.render(p);
-      }
-    });
+    on("btnShare", () => this.toggle());
+  }
+
+  /** The util row's toggle: keep a dismissed panel closed across repaints. */
+  toggle(): void {
+    this.setOpen(this.userClosed);
+  }
+
+  /** Open or dismiss the panel without relying on a hidden console button. */
+  setOpen(open: boolean): void {
+    this.userClosed = !open;
+    const p = this.client.projection();
+    if (p) {
+      this.render(p);
+    }
   }
 
   /**

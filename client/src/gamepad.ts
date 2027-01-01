@@ -13,7 +13,6 @@
 
 import { FocusCursor, setMode } from "./a11y.js";
 import { dispatchKey } from "./keys.js";
-import { toggleHelp } from "./help.js";
 import { byId } from "./display.js";
 
 const AXIS_THRESHOLD = 0.6;
@@ -110,10 +109,8 @@ function poll(): void {
   }
   if (edge(BTN_START)) {
     any = true;
-    // START opens help everywhere: the `more` disclosure it used to open in a
-    // game is gone (the advanced buttons are always in view), so there is no
-    // second meaning left for it in a game.
-    toggleHelp(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    // START opens help everywhere through the shared dispatch table.
+    press("help");
   }
   if (edge(BTN_SELECT)) {
     press("help");

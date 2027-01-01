@@ -282,6 +282,10 @@ export class Board3D implements BoardRenderer {
     this.resetOrbit();
   }
 
+  layout(): void {
+    this.resize();
+  }
+
   snap(): void {
     this.cancelAnimation();
     this.previousBoard = null;
@@ -564,10 +568,11 @@ export class Board3D implements BoardRenderer {
   }
 
   private positionCamera(): void {
-    const horizontal = this.orbitDistance * Math.sin(this.orbitPolar);
+    const distance = this.orbitDistance * Math.max(1, 1 / Math.max(this.camera.aspect, 0.1));
+    const horizontal = distance * Math.sin(this.orbitPolar);
     this.camera.position.set(
       horizontal * Math.sin(this.orbitAzimuth),
-      this.orbitDistance * Math.cos(this.orbitPolar),
+      distance * Math.cos(this.orbitPolar),
       horizontal * Math.cos(this.orbitAzimuth),
     );
     this.camera.lookAt(0, 0, 0);
@@ -586,6 +591,7 @@ export class Board3D implements BoardRenderer {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.positionCamera();
     this.requestRender();
   }
 
@@ -610,8 +616,10 @@ export class Board3D implements BoardRenderer {
     }
     const tick = (now: number): void => {
       if (!this.ambient || document.hidden || this.disposed) return;
-      const horizontal = (this.orbitDistance * Math.sin(this.orbitPolar)) + Math.sin(now / 5000) * 0.12;
+      const distance = this.orbitDistance * Math.max(1, 1 / Math.max(this.camera.aspect, 0.1));
+      const horizontal = (distance * Math.sin(this.orbitPolar)) + Math.sin(now / 5000) * 0.12;
       this.camera.position.x = horizontal * Math.sin(this.orbitAzimuth);
+      this.camera.position.y = distance * Math.cos(this.orbitPolar);
       this.camera.position.z = horizontal * Math.cos(this.orbitAzimuth);
       this.camera.lookAt(0, 0, 0);
       this.renderer.render(this.scene, this.camera);

@@ -35,6 +35,8 @@ import { Bot } from "./bot.js";
 import { enterCode, fetchGames, hello, isApiError, newCmdId, sendCmd, streamUrl, viewAt, wsUrl } from "./cmd.js";
 import { decodeAnyCode, explainCode, isWatchCode, normCode } from "./codes.js";
 import { BoardView, byId, replaceText, setText, show } from "./display.js";
+import { Console3D } from "./console3d.js";
+import { toggleHelp } from "./help.js";
 import { ENVIRONMENTS, environmentFromPermutation, readStoredPreference, writeStoredPreference, type EnvironmentId } from "./environment.js";
 import type { Board3D } from "./board3d.js";
 import type { NamePermutation } from "./names.js";
@@ -53,7 +55,7 @@ import { asStyle } from "./personality.js";
 import { SharePanel } from "./share.js";
 import { wireScanner } from "./scanner.js";
 import { openStream, type StreamHandle } from "./sse.js";
-import { SidePanel } from "./view.js";
+import { SidePanel, toggleFullscreen } from "./view.js";
 import { WatchDelay } from "./watch.js";
 import { connectSocket, type Frame, type WsSession } from "./ws.js";
 import {
@@ -198,6 +200,7 @@ class Page implements Client {
   /** The quick-match pane: the pool's two buttons and its long-poll. */
   private readonly lobby: LobbyPane;
   private readonly flow: FlowController;
+  private readonly console: Console3D;
   /** The interface layer: one focus cursor over the page's real elements, the
    *  typed-move bar over the board, and the one keydown listener. Built in
    *  the constructor (after the panels exist) and wired in `boot`. */
@@ -224,7 +227,10 @@ class Page implements Client {
     onEnter: (result: DoorResult) => {
       this.startSession(result);
     },
-    onStatus: (message: string, kind: "error" | "info") => setDoorStatus(message, kind),
+    onStatus: (message: string, kind: "error" | "info") => {
+      setDoorStatus(message, kind);
+      if (this.mode3d) this.console.setupStatus(message, kind);
+    },
     onNamePermutation: (permutation: NamePermutation) => {
       this.setEnvironment(environmentFromPermutation(permutation).id);
     },
@@ -251,13 +257,31 @@ class Page implements Client {
     this.movebar = new MoveBar(this.boardCtl, () => this.belief, this.focus, (message, kind) => this.note(message, kind));
     this.door = new Door(this.doorHooks);
     this.tables = new TablesView();
+    this.console = new Console3D(this.focus, {
+      classic: () => {
+        if (this.mode3d) void this.toggleViewMode();
+      },
+      menu: () => this.flow.openMenu(),
+      move: () => this.movebar.open(),
+      closeMove: () => this.movebar.close(),
+      flip: () => this.boardCtl.toggleFlip(),
+      replay: (open) => this.history.setOpen(open),
+      share: (open) => this.share.setOpen(open),
+      help: () => toggleHelp(document.activeElement instanceof HTMLElement ? document.activeElement : null),
+      fullscreen: () => void toggleFullscreen(),
+      mute: () => this.flow.toggleMute(),
+    });
     this.flow = new FlowController({
       onMode: (mode) => this.openFlowMode(mode),
       onMenu: () => {
+        this.console.close();
         this.lobby.stop();
         this.openFlowMenu();
       },
-      onMatch: (active) => this.board3d?.setIdle(!active),
+      onMatch: (active) => {
+        this.console.close();
+        this.board3d?.setIdle(!active);
+      },
       onJoin: () => this.joinFlowQueue(),
       onCancel: () => {
         this.lobby.stop();
@@ -277,7 +301,7 @@ class Page implements Client {
       },
       onStatus: (message, kind) => {
         setDoorStatus(message, kind);
-        if (this.mode3d) this.flow.status(message, kind);
+        if (this.mode3d) this.console.setupStatus(message, kind);
       },
       onReadyFailed: () => this.flow.readyFailed(),
       onJoined: () => this.flow.markJoined(),
@@ -452,18 +476,24 @@ class Page implements Client {
             this.notifyFallback();
           },
         );
+        this.mode3d = true;
+        document.body.classList.add("mode-3d");
+        this.console.setActive(true);
+        this.board3d.layout();
         this.board3d.setAmbient(true);
         this.board3d.setFlipped(this.board.isFlipped());
         this.boardCtl.setView(this.board3d);
-        this.mode3d = true;
-        document.body.classList.add("mode-3d");
         show("board3d", true);
         show("btnResetCamera", true);
         show("appPane", true);
-        if (this.belief) this.boardCtl.render(this.belief);
         this.flow.setActive(true);
-        if (this.belief) this.flow.match(this.belief);
-        else this.flow.openMenu();
+        if (this.belief) {
+          this.boardCtl.render(this.belief);
+          this.flow.match(this.belief);
+          this.console.render(this.belief);
+        } else {
+          this.flow.openMenu();
+        }
       } catch {
         this.mode3d = false;
         document.body.classList.remove("mode-3d");
@@ -471,6 +501,7 @@ class Page implements Client {
         show("btnResetCamera", false);
         this.boardCtl.setView(this.board);
         this.flow.setActive(false);
+        this.console.setActive(false);
         this.board3d?.dispose();
         this.board3d = null;
         if (this.belief) this.boardCtl.render(this.belief);
@@ -486,6 +517,7 @@ class Page implements Client {
       this.board3d = null;
       this.boardCtl.setView(this.board);
       this.flow.setActive(false);
+      this.console.setActive(false);
       if (this.belief) this.boardCtl.render(this.belief);
     }
     writeStoredPreference("newchess-view", this.mode3d ? "3d" : "2d");
@@ -528,6 +560,9 @@ class Page implements Client {
     this.history.renderFrom(p);
     this.paintShell(p, watch);
     if (this.mode3d) this.flow.render(p);
+    this.console.render(p);
+    registerFormControls(this.focus, byId("shareBody"));
+    registerFormControls(this.focus, byId("historyPanel"));
     this.trackStreams(gameNo);
     this.movebar.refresh();
   }
@@ -1028,6 +1063,7 @@ class Page implements Client {
     this.render();
     if (this.mode3d) {
       this.flow.match(session.projection, flowIntro);
+      this.console.render(session.projection);
     }
     if (session.role === "player" && held && !this.resumeCopied) {
       this.note("copy your resume code now - it is the only way back into this seat", "info");
@@ -1200,6 +1236,18 @@ class Page implements Client {
     }
     wireKeys({
       focus: this.focus,
+      console: {
+        move: () => this.console.move(),
+        flip: () => this.console.flip(),
+        openReplay: () => this.console.openReplay(),
+        openShare: () => this.console.openShare(),
+        help: () => this.console.help(),
+        fullscreen: () => this.console.fullscreen(),
+        mute: () => this.console.mute(),
+        command: (type, fields = {}) => {
+          void this.command(type, fields);
+        },
+      },
       activateSquare: (name) => this.boardCtl.activateSquare(name),
       clearSelection: () => this.boardCtl.clearSelection(),
       moveBar: this.movebar,
@@ -1211,7 +1259,8 @@ class Page implements Client {
       this.boardCtl.toggleFlip();
     });
     on("btnTypeMove", () => {
-      this.movebar.open();
+      if (this.mode3d) this.console.move();
+      else this.movebar.open();
     });
     on("btnViewMode", () => {
       void this.toggleViewMode();
@@ -1281,10 +1330,12 @@ class Page implements Client {
     if (this.mode3d) {
       show("appPane", true);
     }
+    show("doorStatus", false);
   }
 
   private openFlowMode(mode: "quick" | "friend" | "code" | "watch"): void {
     if (!this.mode3d) return;
+    this.console.close();
     this.closeFlowPanes();
     if (mode === "quick") {
       if (!this.lobby.isOpen()) {
@@ -1292,15 +1343,16 @@ class Page implements Client {
       }
     } else if (mode === "friend") {
       show("appPane", true);
-      show("newPane", true);
       this.door.show("new");
     } else if (mode === "code") {
       show("appPane", true);
-      show("doorPane", true);
       this.door.show("door");
     } else {
-      location.assign("/tables");
+      show("appPane", true);
+      show("tablesPane", true);
+      this.tables.open();
     }
+    show("doorStatus", false);
   }
 
   private joinFlowQueue(): void {

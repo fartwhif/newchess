@@ -524,7 +524,12 @@ export class HistoryPanel {
    *  on every move, and a bare `watchCode !== null` would reopen it under a
    *  player who dismissed it. */
   toggle(): void {
-    this.userClosed = !this.userClosed;
+    this.setOpen(this.userClosed);
+  }
+
+  /** Open or dismiss the panel without relying on a hidden console button. */
+  setOpen(open: boolean): void {
+    this.userClosed = !open;
     const p = this.client.projection();
     if (p) {
       this.renderFrom(p);

@@ -65,7 +65,7 @@ export function environmentFromPermutation(permutation: NamePermutation): Enviro
 
 /** The GitHub-hosted scene paired with a known table-name permutation. */
 export function sceneUrlFromPermutation(permutation: NamePermutation): string {
-  return `https://github.com/fartwhif/chess-scenes/raw/main/images_small/${sceneNameFromPermutation(permutation)}`;
+  return `https://media.githubusercontent.com/media/fartwhif/chess-scenes/main/images_small/${sceneNameFromPermutation(permutation)}`;
 }
 
 export function readStoredPreference(key: string): string | null {

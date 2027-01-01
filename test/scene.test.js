@@ -14,7 +14,7 @@ test("a generated table name selects its exact GitHub scene", () => {
   assert.equal(sceneNameFromPermutation(permutation), "chilly_attic.webp");
   assert.equal(
     sceneUrlFromPermutation(permutation),
-    "https://github.com/fartwhif/chess-scenes/raw/main/images_small/chilly_attic.webp",
+    "https://media.githubusercontent.com/media/fartwhif/chess-scenes/main/images_small/chilly_attic.webp",
   );
 });
 

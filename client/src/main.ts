@@ -65,6 +65,7 @@ import {
   tableOf,
   tableStreamId,
   gameInPlay,
+  hintsShownFor,
   type Client,
   type CommandOutcome,
   type Projection,
@@ -184,6 +185,7 @@ class Page implements Client {
   private board3d: Board3D | null = null;
   private mode3d = false;
   private start3d = false;
+  private greenDotsEnabled = readStoredPreference("newchess-green-dots") !== "hidden";
   private fallbackNotified = false;
   private viewGeneration = 0;
   private environmentId: EnvironmentId = "wood";
@@ -329,6 +331,10 @@ class Page implements Client {
 
   scrubbing(): boolean {
     return this.scrub;
+  }
+
+  greenDotsShown(): boolean {
+    return this.greenDotsEnabled;
   }
 
   markCopied(): void {
@@ -534,6 +540,23 @@ class Page implements Client {
     replaceText(byId("btnViewMode"), this.mode3d ? "2D view" : "3D view");
   }
 
+  /** Show the local dot switch only when the table allows the current viewer's dots. */
+  private paintGreenDotsControl(p: Projection): void {
+    const control = byId("greenDotsControl");
+    if (!(control instanceof HTMLInputElement)) {
+      return;
+    }
+    const allowed = hintsShownFor(p);
+    control.checked = this.greenDotsEnabled;
+    show("greenDotsLabel", allowed);
+  }
+
+  private setGreenDotsShown(shown: boolean): void {
+    this.greenDotsEnabled = shown;
+    writeStoredPreference("newchess-green-dots", shown ? "shown" : "hidden");
+    this.boardCtl.refreshDots();
+  }
+
   private notifyFallback(): void {
     if (this.fallbackNotified) return;
     this.fallbackNotified = true;
@@ -554,6 +577,7 @@ class Page implements Client {
     if (!p) {
       return;
     }
+    this.paintGreenDotsControl(p);
     this.board3d?.setBackgroundUrl(sceneUrlFromPermutation(namePermutationForTableName(tableOf(p).name)));
     this.boardCtl.render(p, source);
     this.panel.render(p);
@@ -1254,6 +1278,7 @@ class Page implements Client {
     show("doorPane", true);
     show("appPane", false);
     show("tablesPane", false);
+    show("greenDotsLabel", false);
     this.door.show("door");
   }
 
@@ -1303,6 +1328,11 @@ class Page implements Client {
     on("btnViewMode", () => {
       void this.toggleViewMode();
     });
+    const greenDots = byId("greenDotsControl");
+    if (greenDots instanceof HTMLInputElement) {
+      greenDots.checked = this.greenDotsEnabled;
+      greenDots.addEventListener("change", () => this.setGreenDotsShown(greenDots.checked));
+    }
     on("btnResetCamera", () => {
       this.board3d?.resetCamera();
     });
@@ -1353,6 +1383,7 @@ class Page implements Client {
     show("appPane", false);
     show("tablesPane", true);
     show("lobbyPane", false);
+    show("greenDotsLabel", false);
     this.tables.open();
   }
 
@@ -1439,6 +1470,7 @@ class Page implements Client {
     this.lobby.stop();
     show("lobbyPane", false);
     show("doorPane", true);
+    show("greenDotsLabel", false);
     this.door.show("door");
   }
 
@@ -1483,6 +1515,7 @@ class Page implements Client {
     show("doorPane", true);
     show("appPane", false);
     show("tablesPane", false);
+    show("greenDotsLabel", false);
     this.door.show("door");
     this.door.setCode(raw);
     const explained = explainCode(raw);
@@ -1502,6 +1535,7 @@ class Page implements Client {
     show("doorPane", true);
     show("appPane", false);
     show("tablesPane", false);
+    show("greenDotsLabel", false);
     this.door.show("door");
     this.door.setCode(code);
     const explained = explainCode(code);
@@ -1567,6 +1601,7 @@ class Page implements Client {
     this.info = null;
     this.belief = null;
     this.requestedGame = null;
+    show("greenDotsLabel", false);
     show("appPane", false);
     show("doorPane", true);
     this.door.show("door");

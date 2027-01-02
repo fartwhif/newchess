@@ -58,6 +58,9 @@
 		</div>
 		<div id="viewControls" class="viewControls" aria-label="board view">
 			<button class="btn small" id="btnViewMode" type="button">3D view</button>
+			<label class="viewEnvironment hidden" id="greenDotsLabel" for="greenDotsControl">
+				<input id="greenDotsControl" type="checkbox" checked> green dots
+			</label>
 			<label class="viewEnvironment" for="inpEnvironment">environment
 				<select class="inp" id="inpEnvironment">
 					<option value="wood">Carved wood table</option>
@@ -736,7 +739,8 @@
 					<li><b>pace offers</b> - extend and shorten ask both seats for more or less
 						time, mid-game; the minutes you pick ride in the offer itself.</li>
 					<li><b>legal-move dots</b> - little dots that show where a piece can go. A
-						chess aid, not a rule; each seat can have its own.</li>
+						chess aid, not a rule; each seat can have its own. The view controls can
+						hide them in this tab without changing the table's setup.</li>
 					<li><b>dark</b> - you see only what your pieces can see; a piece that walks
 						into the dark is gone from your board until it shows itself.</li>
 					<li><b>listed</b> - the table shows up in the live-now list and /tables, so

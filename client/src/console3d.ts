@@ -77,6 +77,12 @@ export class Console3D {
       this.close();
       this.actions.classic();
     });
+    on("btnConsoleMove", () => this.move());
+    on("btnConsoleFlip", () => this.flip());
+    on("btnConsoleReplay", () => this.openReplay());
+    on("btnConsoleShare", () => this.openShare());
+    on("btnConsoleHelp", () => this.help());
+    on("btnConsoleFullscreen", () => this.fullscreen());
     on("btnConsoleMute", () => this.mute());
     on("btnHistory", (event) => {
       if (!this.active) return;
@@ -124,6 +130,12 @@ export class Console3D {
     const table = tableOf(projection);
     const seated = projection.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1);
     replaceText(byId("consoleStatus"), seated ? projection.status || table.name : table.name);
+    show("btnConsoleMove", seated);
+    show("btnConsoleFlip", seated || projection.myRole === "watcher");
+    show("btnConsoleReplay", true);
+    show("btnConsoleShare", true);
+    show("btnConsoleHelp", true);
+    show("btnConsoleFullscreen", true);
     // Watchers cannot move or rematch, but the Game panel is still their route
     // to the headline, status and completed-game result without the flow modal.
     show("btnConsoleGame", seated || projection.myRole === "watcher");
@@ -142,19 +154,17 @@ export class Console3D {
 
   openReplay(): void {
     if (!this.active) return;
-    const panel = byId("historyPanel");
     const open = byId("consoleReplayPanel")?.classList.contains("hidden") ?? true;
-    this.actions.replay(open);
-    if (open && panel && !panel.classList.contains("hidden")) this.open("consoleReplayPanel");
+    this.actions.replay(true);
+    if (open) this.open("consoleReplayPanel");
     else this.hidePanels();
   }
 
   openShare(): void {
     if (!this.active) return;
-    const panel = byId("sharePanel");
     const open = byId("consoleSharePanel")?.classList.contains("hidden") ?? true;
-    this.actions.share(open);
-    if (open && panel && !panel.classList.contains("hidden")) this.open("consoleSharePanel");
+    this.actions.share(true);
+    if (open) this.open("consoleSharePanel");
     else this.hidePanels();
   }
 

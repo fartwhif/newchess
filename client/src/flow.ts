@@ -514,6 +514,11 @@ export class FlowController {
 }
 
 function resultPaint(projection: Projection, table: TableInfo): ResultPaint | null {
+  // A watcher has no rematch or ready action to collect. Keep the completed
+  // projection on the non-blocking match screen instead of reopening a modal
+  // result over the board on every projection update. The console's Game panel
+  // still exposes the watcher's status and result details.
+  if (projection.myRole === "watcher") return null;
   const series = table.seriesResult;
   if (series) {
     return { outcome: seriesOutcome(table), reason: series.reason, series: `${table.wins[0]} - ${table.wins[1]}` };

@@ -87,7 +87,7 @@ One box accepts any code or a pasted link. The server's `resolve` call has no si
 
 **New tournament:** name, game and variant, format, series length per round, capacity (min and max), seeding (random, join order, or organizer-set), pace (live, async, manual), join mode (open or approval), start trigger (when full, organizer starts, or at a set time), optional "I'm also playing," and an optional webhook. Defaults make it quick.
 
-After creation, a **share panel** shows the Join link, code, and QR (plus the system share sheet), the Watch link, and the creator's own code. Because nothing is stored locally, the app tracks in memory whether the creator has copied their code. If not, `beforeunload` warns before the tab closes.
+After creation, a **share panel** shows the Join link, code, and QR (plus the system share sheet), the Watch link, and the creator's own code. Because nothing is stored locally, the app tracks in memory whether the creator has copied their code for the copy reminder. While a game is in play, `beforeunload` warns before the tab closes.
 
 ## 4. Tournament lifecycle
 

@@ -62,7 +62,7 @@ One box, one verb. The server's `resolve` call has no side effects and returns a
 - the Watch link
 - your Resume code
 
-Since nothing is stored locally, the app tracks in memory whether you've copied your Resume code. If not, `beforeunload` warns you before you close the tab.
+Since nothing is stored locally, the app tracks in memory whether you've copied your Resume code for the copy reminder. While you are playing, `beforeunload` warns before you close the tab. It does not warn in a lobby, between games, after the game is over, or when watching.
 
 ## 4. Lifecycle and play
 

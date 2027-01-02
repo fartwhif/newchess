@@ -465,6 +465,16 @@ export function isSeated(p: Projection): boolean {
   return seatOf(p) !== null && p.myRole === "player";
 }
 
+/** Whether this tab is in a game that is still being played. */
+export function gameInPlay(p: Projection): boolean {
+  const table = tableOf(p);
+  return isSeated(p)
+    && table.status === "live"
+    && !table.intermission
+    && table.seriesResult === null
+    && p.result == null;
+}
+
 /** The seat that has no name yet, or null when both chairs are taken. */
 export function freeSeatOf(p: Projection): SeatOrNone {
   const names = tableOf(p).seatNames;

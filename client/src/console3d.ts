@@ -119,7 +119,9 @@ export class Console3D {
     const seated = projection.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1);
     replaceText(byId("consoleStatus"), seated ? projection.status || table.name : table.name);
     show("consolePlayHud", seated || projection.myRole === "watcher");
-    show("btnConsoleGame", seated);
+    // Watchers cannot move or rematch, but the Game panel is still their route
+    // to the headline, status and completed-game result without the flow modal.
+    show("btnConsoleGame", seated || projection.myRole === "watcher");
     this.registerControls();
   }
 

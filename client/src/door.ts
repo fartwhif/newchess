@@ -371,14 +371,6 @@ export class Door {
     if (startLine !== null) {
       lines.push(startLine);
     }
-    // Hidden information is news for the same reason, and it comes from the preview
-    // (`hides`), not from this file knowing which variant names mean fog: the module
-    // declares that it hides, the preview reports that, and a door that guessed from
-    // the variant string would show a dark table as an ordinary one the day a second
-    // hiding variant appeared.
-    if (preview.hides === true) {
-      lines.push("hidden information - you see only what your pieces can see");
-    }
     // Whether the table is already findable without this code is news about the
     // table, not about the code: an invite into a listed table points at a game
     // anybody could have found from the door anyway, and that is worth knowing

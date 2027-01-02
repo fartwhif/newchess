@@ -150,11 +150,9 @@ export function boardFromFen(fen: unknown): Record<string, string> | null {
  * knowing any rule - a recording, not a re-derivation.
  *
  * A payload that does not NAME the piece changes nothing, because it is not a claim
- * about the board: a log read of a game that hides information nulls `piece` while it
- * keeps `from` and `to` - the squares a move touched are public, which piece moved is
- * not. Folding such a row anyway would blank `from` and blank `to`, inventing a board
- * the file never stated, so the fold stops at what the rows say and `paintMoveList`
- * says on the line that the board is therefore the file's best answer.
+ * about the board. Folding such a row anyway would invent a board the file never
+ * stated, so the fold stops at what the rows say and `paintMoveList` says on the line
+ * that the board is therefore the file's best answer.
  */
 export function foldMoveOnto(board: Record<string, string | null>, payload: Record<string, unknown>): void {
   const from = String(payload.from ?? "");
@@ -183,9 +181,7 @@ export function foldMoveOnto(board: Record<string, string | null>, payload: Reco
  * A takeback row is a checkpoint, not an instruction to walk the board backwards: the
  * row states the position the game returned to, so a recording folds to the same board
  * the server folds to without this file re-deriving anything. `null` answers for the
- * rows that do not carry it - which is not only old files: while a game that hides
- * information is still running, its log read nulls `restored` on purpose, because the
- * field is the whole board and the whole board is what the game is hiding.
+ * rows that do not carry it, including older recordings.
  */
 function boardFromRestored(v: unknown): Record<string, string> | null {
   if (v === null || typeof v !== "object" || Array.isArray(v)) {
@@ -228,8 +224,7 @@ export function boardFromLog(events: StreamEvent[], start?: string | null): Reco
       // Assign, never unwind: the row names the position the game returned to, so an
       // undo cannot drift here and this file needs none of the castling, en-passant
       // or repetition bookkeeping that walking the moves backwards would have to
-      // guess at. A null `restored` (a redacted dark read, or an old file) is not a
-      // claim about the board, so it changes nothing.
+      // guess at. A null `restored` is not a claim about the board, so it changes nothing.
       const restored = boardFromRestored(e.payload.restored);
       if (restored !== null) {
         board = restored;
@@ -262,11 +257,7 @@ function moveUci(payload: Record<string, unknown>): string {
 export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
   const payload = ev.payload;
   if (ev.type === "game.move") {
-    // The copy is the CURRENT belief, and a row that does not name its piece changes
-    // nothing in it (`foldMoveOnto`): a game that hides information keeps the squares
-    // public and withholds which piece moved, so the board this tab holds is the one a
-    // moment ago, not an invented one. `applyEvent` schedules the authoritative refresh
-    // right after this fold, and that read answers the position from this seat's eyes.
+    // `applyEvent` schedules the authoritative refresh right after this fold.
     const board: Record<string, string | null> = { ...boardOf(p) };
     foldMoveOnto(board, payload);
     const colors = p.seatColor;
@@ -291,8 +282,7 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
         uci: moveUci(payload),
         ply: Number(payload.ply ?? 0),
       },
-      // A redacted row states `check: null`, and null is not false: the file is not
-      // telling this reader whether anybody is in check.
+      // Older saved rows may use null for an unknown verdict; current chess sends a boolean.
       check: payload.check === null ? null : payload.check === true,
       legalTargets: [] as LegalTarget[],
       clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
@@ -328,12 +318,8 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
     const restored = payload.restored as Record<string, unknown> | null;
     const board = restored === null ? null : boardFromRestored(restored);
     if (board === null || restored === null) {
-      // The one case a row does not state the board: a log read of a game that hides
-      // information while it is still running nulls `restored` on purpose. The board
-      // this tab is holding is then the PRE-undo one, which is a statement the log no
-      // longer supports, so the dots go and the line says what happened instead of
-      // letting a stale board sit under it. The authoritative refresh re-derives the
-      // position from this seat's own eyes a moment later.
+      // An older row may not state the board. Keep the current board rather than
+      // inventing a restored position; the authoritative refresh answers the position.
       return {
         ...p,
         legalTargets: [] as LegalTarget[],
@@ -358,9 +344,7 @@ export function foldEventInto(p: Projection, ev: StreamEvent): Projection {
       fullmove: Math.max(1, Number(restored.fullmove ?? p.fullmove ?? 1)),
       ply: Number(payload.ply ?? p.ply ?? 0),
       lastMove: null,
-      // `restored` names a board, not a verdict: whether that position is a check is
-      // the server's read of the position, so this says "not stated" and the
-      // authoritative refresh answers it from this seat's own eyes.
+      // A restored row does not carry a check verdict; the refresh supplies it.
       check: null,
       legalTargets: [] as LegalTarget[],
       clocks: (payload.clocks as { w: number; b: number } | null) ?? p.clocks ?? null,
@@ -723,15 +707,14 @@ export class HistoryPanel {
       el.appendChild(make("p", "note", "no moves yet - play one and it appears here"));
       return;
     }
-    // A file read while its game was still hiding information names the squares every
-    // move touched but not the pieces that moved, and this board was folded from those
-    // rows: the reader has to know the board is the file's best answer, not the truth.
+    // Older recordings may name the squares every move touched without naming the
+    // pieces that moved; this board is then the file's best answer, not the truth.
     if (plies.some((e) => e.type === "game.move" && typeof e.payload.piece !== "string")) {
       el.appendChild(
         make(
           "p",
           "note",
-          "this file was read while the game was still hidden - the squares are named, the pieces are not, so this board is the file's best answer",
+          "some pieces are not named in this file - the squares are named, so this board is the file's best answer",
         ),
       );
     }
@@ -801,10 +784,8 @@ export class HistoryPanel {
 /**
  * What one ply's cell says.
  *
- * New rows carry canonical SAN. When a file nulls it - a read of a game that hides
- * information - UCI retains the public coordinates and promotion piece. An old
- * coordinate-only row retains its stored text here: this renderer has no position
- * context from which to derive SAN without guessing.
+ * New rows carry canonical SAN. Older rows may carry only FIDE or UCI text; this
+ * renderer has no position context from which to derive SAN without guessing.
  */
 function plyText(ev: StreamEvent): string {
   const san = ev.payload.san;

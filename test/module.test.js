@@ -3,7 +3,7 @@
 /**
  * The `GameModule` contract (plan §2.1 and §5), driven only through the chess
  * module: the registry that resolves it, `init`'s refusals, `apply`'s verdict
- * codes and event payloads, `view`'s redaction, `tick`'s clocks, `fold`'s
+ * codes and event payloads, `view`'s projection, `tick`'s clocks, `fold`'s
  * equivalence with `apply`, and `result` after each end reason.
  *
  * The contract is exercised through the registry's own error codes
@@ -129,9 +129,9 @@ const TIMED_CONFIG = { ...START_CONFIG, clock: { wMs: 100000, bMs: 100000 } };
 
 test("the registry resolves chess, and lists the variants chess ships", () => {
   assert.equal(registry.getModule("chess"), m, "the leaf registered the module");
-  // F1 added `dark`, so this pins the registry's own inventory: the variants the
-  // module declares, and no module it does not have.
-  assert.deepEqual(registry.listModules(), [{ id: "chess", variants: { standard: "Standard", dark: "Dark" } }]);
+  // This pins the registry's own inventory: the variants the module declares,
+  // and no module it does not have.
+  assert.deepEqual(registry.listModules(), [{ id: "chess", variants: { standard: "Standard" } }]);
   assert.equal(registry.getModule("go"), null);
 
   const ok = registry.resolveModule("chess", "standard");
@@ -153,7 +153,7 @@ test("the registry resolves chess, and lists the variants chess ships", () => {
 
 test("the module's shape is the contract's shape", () => {
   assert.equal(m.id, "chess");
-  assert.deepEqual(m.variants, { standard: "Standard", dark: "Dark" });
+  assert.deepEqual(m.variants, { standard: "Standard" });
   for (const fn of ["init", "apply", "view", "result", "fold", "tick"]) {
     assert.equal(typeof m[fn], "function", `${fn} is implemented`);
   }
@@ -172,10 +172,12 @@ test("the module's shape is the contract's shape", () => {
 // --------------------------------------------------------------------------- init
 
 test("init refuses an unknown variant with the registry's code", () => {
-  const bad = m.init({ variant: "atomic" });
-  assert.ok(registry.isModuleError(bad));
-  assert.equal(bad.code, "unknown_variant");
-  assert.equal(bad.events, undefined, "a refusal carries no event list");
+  for (const variant of ["atomic", "dark"]) {
+    const bad = m.init({ variant });
+    assert.ok(registry.isModuleError(bad), `${variant} should be refused`);
+    assert.equal(bad.code, "unknown_variant");
+    assert.equal(bad.events, undefined, "a refusal carries no event list");
+  }
   // A variant that is not a string at all falls back to the one the module has,
   // which is what lets a table row with no variant in its config still play.
   assert.equal(m.init({ variant: undefined }).variant, "standard");
@@ -647,7 +649,7 @@ test("apply honours the nowMs its fourth argument names", () => {
 
 // -------------------------------------------------------------------------- view
 
-test("view redacts: the side not to move gets no dots, the watcher gets the mover's", () => {
+test("view gives the side to move its dots, and the watcher the same list", () => {
   const st = state({}, { position: false });
   const mover = m.view(st, "player", 0);
   const waiting = m.view(st, "player", 1);
@@ -655,11 +657,15 @@ test("view redacts: the side not to move gets no dots, the watcher gets the move
   const unclaimed = m.view(st, "player", null);
 
   assert.equal(mover.legalTargets.length, 20, "the seat to move gets the full move list");
-  assert.equal(waiting.legalTargets.length, 0, "the other seat has nothing to aim: this is the redaction");
+  assert.equal(waiting.legalTargets.length, 0, "the other seat has nothing to aim because it is not its turn");
   assert.equal(watcher.legalTargets.length, 20, "a watcher sees the mover's dots, so the board still renders");
-  assert.equal(unclaimed.legalTargets.length, 0, "an unclaimed seat is not the mover's seat");
-  assert.deepEqual(watcher.legalTargets.map((t) => t.san).sort(),
-    mover.legalTargets.map((t) => t.san).sort());
+  assert.equal(unclaimed.legalTargets.length, 0, "an unclaimed seat is not a seated player and gets no dots");
+  assert.equal(watcher.check, waiting.check, "every viewer gets the mover's check fact");
+  assert.equal(mover.check, watcher.check);
+  assert.equal(mover.board.a1, watcher.board.a1, "every viewer gets the full board");
+  assert.equal(Object.keys(watcher.board).length, 64);
+  assert.equal(Object.values(watcher.board).includes(null), false, "the full board has no null squares");
+  assert.deepEqual(watcher.legalTargets, mover.legalTargets);
 
   // A target record is a dot, not a whole move: no board, no fold needed.
   assert.deepEqual(Object.keys(mover.legalTargets[0]).sort(),
@@ -679,10 +685,12 @@ test("view redacts: the side not to move gets no dots, the watcher gets the move
   assert.equal(watcher.mySeat, null);
   assert.equal(mover.turn, "white");
   assert.equal(watcher.check, false);
+  assert.equal(waiting.check, false);
+  assert.equal(mover.check, false);
   assert.equal(Object.keys(watcher.board).length, 64, "every viewer gets a full board");
   assert.equal(watcher.board.a1, "rook-white");
   assert.deepEqual(watcher.seatColor, { 0: "white", 1: "black" },
-    "colours are public: what is hidden in chess is credentials, not the board");
+    "the seat-to-colour map is public");
   assert.equal(watcher.game, "chess");
   assert.equal(watcher.variant, "standard");
   assert.deepEqual(Object.keys(mover).sort(), [
@@ -1250,209 +1258,7 @@ test("result is null until something ends the game, then names a reason and a se
   );
 });
 
-// ------------------------------------------------------------------ F1 dark vision
-
-/** A `dark` game from named squares: F1's variant is one flag on the fixture
- *  builder the standard tests use, so a vision test cannot be the wrong variant
- *  by accident. */
-function darkState(pieces, opts) {
-  const o = opts || {};
-  return m.init({
-    variant: "dark",
-    seatColor: o.seatColor ?? { 0: "white", 1: "black" },
-    nowMs: o.nowMs ?? 0,
-    clock: o.clock ?? null,
-    ...(o.position === false
-      ? {}
-      : {
-          position: {
-            board: { ...blankBoard(), ...pieces },
-            turn: o.turn ?? "white",
-            castling: o.castling ?? "",
-            epTarget: o.epTarget ?? null,
-            halfmove: o.halfmove ?? 0,
-            fullmove: o.fullmove ?? 1,
-          },
-        }),
-  });
-}
-
-/** `view`'s `lit` for one viewer, sorted, so a failure names the square that
- *  differs instead of failing on an ordering nobody chose. */
-function lit(st, role, seat) {
-  const v = m.view(st, role, seat);
-  assert.ok(Array.isArray(v.lit), "a dark projection carries lit");
-  return v.lit.slice().sort();
-}
-
-test("a dark board's lit list: each piece class's own squares", () => {
-  // Every name here is this engine's own geometry, measured from the shipped
-  // `litSquares` rather than derived by hand, and recorded as the regression
-  // baseline the plan asks for. The rule has two geometries because the pieces do:
-  // a slider (rook, bishop, queen) walks a direction until something stands in it,
-  // and a knight's or a king's offsets ARE the move - one step each, so each hop
-  // names exactly one square and there is no "further along the line" to block.
-  // A king's vision is therefore its eight neighbours plus its own square (9), NOT
-  // a queen's 28: seeing as far as you may move is the same line for both, and a
-  // king may move one step. Recorded because the 28-square answer is the one a
-  // reader guesses from "rays are the legality geometry".
-  assert.deepEqual(lit(darkState({ d4: "knight-white" }), "player", 0), [
-    "b3", "b5", "c2", "c6", "d4", "e2", "e6", "f3", "f5",
-  ], "a knight lights its own square and the eight squares it may jump to");
-  assert.deepEqual(lit(darkState({ d4: "bishop-white" }), "player", 0), [
-    "a1", "a7", "b2", "b6", "c3", "c5", "d4", "e3", "e5", "f2", "f6", "g1", "g7", "h8",
-  ]);
-  assert.deepEqual(lit(darkState({ d4: "rook-white" }), "player", 0), [
-    "a4", "b4", "c4", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "e4", "f4", "g4", "h4",
-  ]);
-  assert.deepEqual(lit(darkState({ d4: "queen-white" }), "player", 0), [
-    "a1", "a4", "a7", "b2", "b4", "b6", "c3", "c4", "c5", "d1", "d2", "d3", "d4", "d5",
-    "d6", "d7", "d8", "e3", "e4", "e5", "f2", "f4", "f6", "g1", "g4", "g7", "h4", "h8",
-  ]);
-  const king = lit(darkState({ d4: "king-white" }), "player", 0);
-  assert.deepEqual(king, ["c3", "c4", "c5", "d3", "d4", "d5", "e3", "e4", "e5"]);
-  assert.equal(king.length, 9, "a king sees 9 squares, not a queen's 28");
-  assert.deepEqual(lit(darkState({ d4: "king-black" }), "player", 1), king, "and the same for either colour");
-});
-
-test("a ray stops AT the first occupied square, and that square is visible", () => {
-  // The spec's clause, in both directions and for both colours of blocker: the
-  // piece sitting in the way IS seen (that is the point of a blocking ray) and the
-  // square behind it is one the viewer has no evidence about - `null`, and never
-  // an omitted key, because a client paints an absent square the way it paints an
-  // empty one.
-  const own = m.view(darkState({ a4: "rook-white", a6: "pawn-white" }), "player", 0);
-  assert.equal(own.board.a6, "pawn-white", "the blocker's own square carries the piece wire");
-  assert.equal(own.board.a7, null, "the square behind it is fog: null, not blank, not absent");
-  assert.ok(!own.lit.includes("a7"), "and it is out of lit too");
-  assert.equal(Object.keys(own.board).length, 64, "fog is a null key, so the map is still all 64 squares");
-  assert.equal(own.board.b7, "blank", "the blocker's own capture square is known empty, which proves the blocker is being seen as a piece and not as a wall");
-
-  const enemy = m.view(darkState({ a4: "rook-white", a6: "knight-black" }), "player", 0);
-  assert.equal(enemy.board.a6, "knight-black", "an enemy piece in the way is visible");
-  assert.equal(enemy.board.a7, null, "and the square behind it is not");
-
-  // A knight's hops have nothing beyond them, so a blocker on a hop square changes
-  // what that square SAYS and not how many are lit: the count is 9 either way, and
-  // the difference is the piece wire on e6. Sliders are the ones the "stops at the
-  // first occupied square" clause bites; both colours of blocker are covered above
-  // and in the queen case below.
-  const bare = lit(darkState({ d4: "knight-white" }), "player", 0);
-  const hop = m.view(darkState({ d4: "knight-white", e6: "pawn-black" }), "player", 0);
-  assert.deepEqual(hop.lit.slice().sort(), bare, "an enemy on a knight's hop square adds no fog");
-  assert.equal(hop.board.e6, "pawn-black", "and that square carries the piece it holds");
-
-  // Both blockers in one projection: an own pawn on the queen's d-file ray and an
-  // enemy knight on its rank ray, so d7 (behind a friendly) and g4 (behind an
-  // enemy) are both fog while the blockers themselves are known.
-  const both = m.view(darkState({ d4: "queen-white", d6: "pawn-white", f4: "knight-black" }), "player", 0);
-  assert.equal(both.board.d6, "pawn-white");
-  assert.equal(both.board.f4, "knight-black");
-  assert.equal(both.board.d7, null, "behind the own pawn: fog");
-  assert.equal(both.board.g4, null, "behind the enemy knight: fog");
-});
-
-test("both pawn rays: the capture diagonals are visible, the square straight ahead is not", () => {
-  // A pawn's rays are its two capture squares, whether or not anything stands on
-  // them (the spec says so and `rules.ts`'s comment says so), and its forward
-  // squares are NOT rays. That asymmetry is the pawn half of the variant and it is
-  // what players argue about: "I could have taken it" is a claim about a square the
-  // server did say was empty.
-  const lone = m.view(darkState({ e4: "pawn-white" }), "player", 0);
-  assert.deepEqual(lone.lit.slice().sort(), ["d5", "e4", "f5"]);
-  assert.equal(lone.board.e5, null, "the pawn's own forward square is fog");
-  assert.equal(lone.board.e3, null, "and the square behind the pawn, on the same file, is fog");
-  assert.equal(lone.board.d5, "blank", "an empty capture square is blank, not null: the pawn knows it is empty");
-
-  // A blocked pawn sees the same three squares, because the square ahead was never
-  // a ray: the blocker is invisible to the piece it blocks.
-  const blocked = m.view(darkState({ e4: "pawn-white", e5: "pawn-black" }), "player", 0);
-  assert.deepEqual(blocked.lit.slice().sort(), ["d5", "e4", "f5"]);
-  assert.equal(blocked.board.e5, null);
-
-  // A capture square holding an enemy piece IS lit - it is a ray's first occupied
-  // square - which is the case a player has to be able to trust before clicking.
-  const capture = m.view(darkState({ e4: "pawn-white", d5: "knight-black" }), "player", 0);
-  assert.equal(capture.board.d5, "knight-black");
-
-  // The board's edge, and black's rays pointing DOWN: a pawn on the a-file has one
-  // capture square, not two, and a black pawn's rays are the rank below it.
-  assert.deepEqual(m.view(darkState({ a2: "pawn-white" }), "player", 0).lit.slice().sort(), ["a2", "b3"]);
-  assert.deepEqual(m.view(darkState({ a7: "pawn-black" }), "player", 1).lit.slice().sort(), ["a7", "b6"]);
-  assert.deepEqual(m.view(darkState({ h7: "pawn-black" }), "player", 1).lit.slice().sort(), ["g6", "h7"]);
-});
-
-test("the same dark state answers seat 0 and seat 1 with different boards", () => {
-  // F1's whole promise, proved on one state: two views of one board must differ,
-  // or the fog is decoration. The position is the standard start, so the lists are
-  // the ones a player can reason about. Measured, and worth saying out loud: at the
-  // standard start a side's vision is exactly its own back three RANKS - the two
-  // knights' hops and the rank-2 pawns' capture diagonals cover rank 3 completely,
-  // and every slider is blocked by its own rank-2 wall, so neither side sees a
-  // single square in the middle of the board. 24 and 24, with an empty overlap.
-  const st = darkState({}, { position: false });
-  const white = m.view(st, "player", 0);
-  const black = m.view(st, "player", 1);
-  assert.deepEqual(white.lit.slice().sort(), [
-    "a1", "a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "d1", "d2", "d3", "e1", "e2",
-    "e3", "f1", "f2", "f3", "g1", "g2", "g3", "h1", "h2", "h3",
-  ]);
-  assert.deepEqual(black.lit.slice().sort(), [
-    "a6", "a7", "a8", "b6", "b7", "b8", "c6", "c7", "c8", "d6", "d7", "d8", "e6", "e7",
-    "e8", "f6", "f7", "f8", "g6", "g7", "g8", "h6", "h7", "h8",
-  ]);
-  assert.notDeepEqual(white.lit, black.lit, "the two chairs do not see the same board");
-  assert.deepEqual(white.lit.filter((sq) => black.lit.includes(sq)), [],
-    "at the standard start there is no square either side can see");
-  // A piece in the fog is `null` on that viewer's map, and every lit square carries
-  // its wire: the board map and `lit` are one fact, not two answers that can drift.
-  for (const [name, v] of [["white", white], ["black", black]]) {
-    const known = Object.keys(v.board).filter((sq) => v.board[sq] !== null).sort();
-    assert.deepEqual(known, v.lit.slice().sort(), `${name}'s board carries a piece exactly where lit says it can see`);
-  }
-  assert.equal(white.board.e2, "pawn-white", "your own pieces are on your board");
-  // Measured: at the standard start white's rays reach no enemy piece at all, so
-  // the whole enemy half of the board is fog on every one of its squares. What a
-  // ray DOES buy - that a lit square is empty, and that the first occupied square
-  // on it is visible - is the two tests above this one, with a rook's-ray fixture.
-  assert.equal(white.board.d3, "blank", "a lit square carries its wire: rank 3 is empty, and white is told so");
-  assert.equal(white.board.d7, null, "the enemy back rank is fog: white's rays stop at its own rank-2 wall");
-  assert.equal(white.board.d4, null, "the fourth rank is fog to white");
-  assert.equal(black.board.e5, null, "and it is fog to black too");
-});
-
-test("a dark watcher sees exactly the side to move, and follows it", () => {
-  // The promise the tournament spec cares about: watching buys you nothing a player
-  // did not have. "Exactly" is provable only against the mover's own projection,
-  // so that is what is compared - board map, lit list, dots and all - before and
-  // after a move, because a watcher who froze on white's eyes after white moved
-  // would know more than the player now thinking.
-  const st = darkState({ ...blankBoard() }, { position: false });
-  const before = { mover: m.view(st, "player", 0), other: m.view(st, "player", 1), watcher: m.view(st, "watcher", null) };
-  assert.deepEqual(before.watcher.lit, before.mover.lit, "while white is to move the watcher is white");
-  assert.deepEqual(before.watcher.board, before.mover.board);
-  assert.deepEqual(before.watcher.legalTargets, before.mover.legalTargets);
-  assert.notDeepEqual(before.watcher.lit, before.other.lit);
-  assert.equal(before.watcher.status, "spectator", "and it is still a spectator, not a seat");
-
-  run(st, 0, { type: "move", from: "e2", to: "e4" }, 100);
-  const after = { mover: m.view(st, "player", 1), other: m.view(st, "player", 0), watcher: m.view(st, "watcher", null) };
-  assert.deepEqual(after.watcher.lit, after.mover.lit, "after white's move the watcher has black's eyes");
-  assert.deepEqual(after.watcher.board, after.mover.board);
-  assert.deepEqual(after.watcher.legalTargets, after.mover.legalTargets);
-  // Vision is recomputed from where the pieces stand NOW - no cumulative memory,
-  // which the spec calls load-bearing because it is what keeps a fold exact.
-  // Measured after 1.e4: the square straight ahead of the moved pawn is still fog
-  // (a pawn's rays are its capture diagonals, not its march), the square it now
-  // attacks is lit and empty, and e3 - the square behind it - is lit too, by the
-  // pawns still standing on d2 and f2, not by the pawn that used to stand on e2.
-  assert.equal(after.other.board.e5, null, "the square straight ahead of a pawn is not lit by it");
-  assert.equal(after.other.board.d5, "blank", "the square the moved pawn now attacks is lit, and empty");
-  assert.equal(after.other.board.e3, "blank", "e3 is lit by d2 and f2, not by the pawn that left it");
-  // An unclaimed seat is treated like a watcher: the mover's eyes, never a union.
-  const unclaimed = m.view(st, "player", null);
-  assert.deepEqual(unclaimed.lit, after.mover.lit, "a seat nobody sits in sees the mover's board");
-});
+// -------------------------------------------------------------------------- view compatibility
 
 test("an old v1 snapshot upgrades lastMove when replay context exists", () => {
   const st = state({}, { position: false });
@@ -1464,152 +1270,43 @@ test("an old v1 snapshot upgrades lastMove when replay context exists", () => {
   });
 });
 
-test("dark lastMove keeps SAN/FIDE with the player who made the move", () => {
-  const st = darkState({}, { position: false });
-  run(st, 0, { type: "move", from: "g1", to: "f3" }, 100);
-  const white = m.view(st, "player", 0);
-  const black = m.view(st, "player", 1);
-  const watcher = m.view(st, "watcher", null);
-  assert.equal(white.lastMove?.san, "Nf3");
-  assert.equal(white.lastMove?.fide, "Ng1f3");
-  for (const view of [black, watcher]) {
-    assert.equal(view.lastMove?.san, null);
-    assert.equal(view.lastMove?.fide, null);
-    assert.equal(view.lastMove?.uci, "g1f3");
-  }
-
-  run(st, 1, { type: "resign" }, 200);
-  assert.equal(m.view(st, "player", 0).lastMove?.san, "Nf3", "the mover keeps the notation after the end");
-  for (const view of [m.view(st, "player", 1), m.view(st, "watcher", null)]) {
-    assert.equal(view.lastMove?.san, null, "the projection's existing dark boundary is unchanged");
-    assert.equal(view.lastMove?.fide, null);
-    assert.equal(view.lastMove?.uci, "g1f3");
-  }
+test("an old dark snapshot loads as regular chess", () => {
+  const st = { ...state({}, { position: false }), variant: "dark" };
+  const view = m.view(st, "watcher", null);
+  assert.equal(view.variant, "standard");
+  assert.equal(view.board.a1, "rook-white");
+  assert.equal(view.board.a8, "rook-black");
 });
 
-test("dark tells check only to the mover and to watchers", () => {
-  // A player told their OPPONENT is in check has been told where an attacker stands,
-  // which is the information dark chess exists to withhold. `null` is the house's
-  // word for "not telling you", never a quiet `false`, because `false` is a claim a
-  // client would paint as "no check".
-  const st = m.init({
-    variant: "dark",
-    seatColor: { 0: "white", 1: "black" },
-    nowMs: 0,
-    start: "3k4/8/8/R7/8/8/8/7K w - - 0 1",
-  });
-  const mv = run(st, 0, { type: "move", from: "a5", to: "a8" }, 500);
-  assert.equal(mv[0].payload.check, true, "the row says the mover is in check");
-  assert.equal(mv[0].payload.mate, false, "and it is check, not mate: black has three squares to step to");
-  assert.equal(m.view(st, "player", 1).check, true, "black (to move) is told");
-  assert.equal(m.view(st, "player", 0).check, null, "white (not to move) is told nothing");
-  assert.equal(m.view(st, "watcher", null).check, true, "a watcher is told");
-  assert.equal(m.view(st, "player", null).check, true, "an unclaimed seat gets the mover's eyes");
-  assert.equal(m.view(st, "player", 1).status, "black to move - in check");
-  assert.equal(m.view(st, "player", 0).status, "black to move", "the non-mover's status line says nothing about check");
-  // The same rule for the dots: it is not your turn to aim, and in dark the mover's
-  // targets are the mover's information. A watcher gets them, because a watcher has
-  // the mover's eyes.
-  assert.equal(m.view(st, "player", 1).legalTargets.length, 3);
-  assert.deepEqual(m.view(st, "player", 0).legalTargets, []);
+test("the projection keeps the full board, move notation and check fact for every viewer", () => {
+  // Ra8 is check, not mate: black can still move the king, so the mover and the
+  // watcher both receive a real target list while the waiting seat receives none.
+  const st = state({ d8: "king-black", a5: "rook-white", h1: "king-white" });
+  run(st, 0, { type: "move", from: "a5", to: "a8" }, 500);
+  const board = m.view(st, "player", 1).board;
+  assert.equal(board.a8, "rook-white", "the piece that gave check stays visible");
+  assert.equal(board.a5, "blank");
+  assert.equal(Object.keys(board).length, 64);
+  assert.equal(Object.values(board).includes(null), false, "the full board has no null squares");
+  for (const [role, seat] of [["player", 0], ["player", 1], ["watcher", null], ["player", null]]) {
+    const view = m.view(st, role, seat);
+    assert.equal(view.check, true, `${role}/${seat}: the side to move is in check for every viewer`);
+    assert.deepEqual(view.board, board, "every viewer gets the same full board");
+    assert.deepEqual(view.lastMove, {
+      from: "a5", to: "a8", san: "Ra8+", fide: "Ra5a8+", uci: "a5a8", ply: 1,
+    });
+    assert.equal(typeof view.lastMove.san, "string");
+    assert.equal(typeof view.lastMove.fide, "string");
+    assert.equal(view.lastMove.uci, "a5a8");
+    for (const target of view.legalTargets) {
+      assert.equal(typeof target.captures, "boolean", "every target answers the capture question");
+      assert.equal(typeof target.san, "string");
+      assert.equal(typeof target.fide, "string");
+    }
+  }
+  assert.ok(m.view(st, "player", 1).legalTargets.length > 0, "the checked seat still has legal replies");
+  assert.deepEqual(m.view(st, "player", 0).legalTargets, [], "the seat not to move has no dots");
   assert.deepEqual(m.view(st, "watcher", null).legalTargets, m.view(st, "player", 1).legalTargets);
-  // standard chess hides nothing, so every viewer is told, exactly as before F1.
-  const lit_game = state({ d8: "king-black", a5: "rook-white", h1: "king-white" }, { turn: "white" });
-  run(lit_game, 0, { type: "move", from: "a5", to: "a8" }, 500);
-  assert.deepEqual([m.view(lit_game, "player", 1).check, m.view(lit_game, "player", 0).check, m.view(lit_game, "watcher", null).check], [true, true, true]);
-});
-
-test("a capture dot on an unlit square answers null, and a lit one answers the truth", () => {
-  // `captures` is a claim about an occupant. On a square the viewer cannot see the
-  // honest answer is "the server is not telling you" (`null`), because a `false`
-  // there would be the server asserting the square is empty on the strength of a
-  // ray it does not have. This is this engine's own reading, derived from the
-  // geometry: `view` nulls `captures` exactly where the target is out of `lit`, so
-  // a NON-capture onto an unlit square is null too - the pair below is the pair to
-  // read, not the value alone.
-  const FEN = "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1";
-  const dark = m.view(m.init({ variant: "dark", seatColor: { 0: "white", 1: "black" }, nowMs: 0, start: FEN }), "player", 0);
-  const plain = m.view(state({ e8: "king-black", d5: "pawn-black", e4: "pawn-white", e1: "king-white" }), "player", 0);
-  const dot = (v, from, to) => v.legalTargets.find((d) => d.from === from && d.to === to);
-  assert.equal(dot(dark, "e4", "d5").captures, true, "d5 is lit, so the mover is told the pawn there is capturable");
-  assert.equal(dot(dark, "e4", "e5").captures, null, "e5 is fog, so the server claims nothing about it");
-  assert.equal(dot(plain, "e4", "d5").captures, true, "standard says the same thing about d5");
-  assert.equal(dot(plain, "e4", "e5").captures, false, "and standard says false about e5: nothing is hidden there");
-  assert.deepEqual(dark.lit.includes("e5"), false, "the null is about the square being unlit, not about the move");
-  // `promotes` and `castle` stay whatever they were, because they name the mover's
-  // own pieces and a mover always knows where its own pieces stand. A promotion off
-  // a foggy square therefore still says what it promotes to.
-  const promo = m.view(m.init({ variant: "dark", seatColor: { 0: "white", 1: "black" }, nowMs: 0, start: "7k/4P3/8/8/8/8/8/4K3 w - - 0 1" }), "player", 0);
-  assert.deepEqual(promo.lit.includes("e8"), false, "the promotion square is fog");
-  assert.equal(dot(promo, "e7", "e8").promotes, true, "and the dot still says it is a promotion");
-  assert.equal(dot(promo, "e7", "e8").captures, null, "and it still claims nothing about the foggy square it lands on");
-});
-
-test("dark costs a viewer knowledge, not moves", () => {
-  // The dot LIST is the same 20 entries for the dark start and the standard start:
-  // fog hides what is on a square, it does not make the move unplayable. A client
-  // that dropped unlit dots would be refusing clicks the server accepts, which is
-  // the mistake `docs/spec-gap.md` records the platform already made about `hints`.
-  const dark = m.view(darkState({}, { position: false }), "player", 0);
-  const plain = m.view(state({}, { position: false }), "player", 0);
-  assert.equal(dark.legalTargets.length, plain.legalTargets.length, "the same dots");
-  assert.deepEqual(dark.legalTargets.map((d) => d.from + d.to), plain.legalTargets.map((d) => d.from + d.to));
-  // And the nulls are exactly the eight double pushes, whose targets sit on the
-  // fourth rank - the rank no white piece's ray reaches from the start. Every
-  // single push lands on the third rank, which the pusher's own pawn lights.
-  const nulled = dark.legalTargets.filter((d) => d.captures === null).map((d) => d.from + d.to).sort();
-  assert.deepEqual(nulled, ["a2a4", "b2b4", "c2c4", "d2d4", "e2e4", "f2f4", "g2g4", "h2h4"]);
-  assert.equal(dark.legalTargets.filter((d) => d.captures === false).length, 12, "the other twelve dots are known-empty");
-});
-
-test("standard chess's projection carries no lit key at all", () => {
-  // `lit` is ABSENT for standard - not empty, not null - so a bank-only standard
-  // table answers with the bytes it always did and any client can ask "is this game
-  // foggy?" with one `Array.isArray` test instead of a list of variant names. The
-  // `in` test is the assertion; a `null` here would be a different answer.
-  const plain = state({ e4: "pawn-white", e1: "king-white", e8: "king-black" });
-  for (const role of [["player", 0], ["player", 1], ["watcher", null], ["player", null]]) {
-    const v = m.view(plain, role[0], role[1]);
-    assert.equal("lit" in v, false, `${role[0]}/${role[1]}: no lit key on a standard projection`);
-    assert.equal(Object.keys(v.board).length, 64, "and the board map is the whole board");
-    assert.equal(v.board.e4, "pawn-white");
-  }
-  // The counterpart: dark ships `lit` for every role, including a watcher and an
-  // unclaimed seat, so the client's one test never has to guess.
-  const dark = darkState({ e4: "pawn-white", e1: "king-white", e8: "king-black" });
-  for (const role of [["player", 0], ["player", 1], ["watcher", null], ["player", null]]) {
-    assert.ok(Array.isArray(m.view(dark, role[0], role[1]).lit), `${role[0]}/${role[1]}: dark carries lit`);
-  }
-});
-
-test("the module declares which variant hides information, and which fields it hides", () => {
-  // `hidesInformation` is the platform's single read of "should this game's log be
-  // redacted", so getting it wrong redacts a game that hides nothing (a standard
-  // game's log rendered as fog) or leaks one that hides everything. Both directions
-  // are asserted because both are a bug the wire would not notice.
-  assert.equal(m.hidesInformation("dark"), true);
-  assert.equal(m.hidesInformation("standard"), false);
-  assert.equal(m.hidesInformation("atomic"), false, "a variant this module does not even have is not a hidden-information game");
-  // `hiddenLogFields` names the keys the log read nulls. The kept set is a move's
-  // skeleton - ply, at, from, to, from2, to2, halfmove, fullmove, clocks - which is
-  // enough to follow a game and never enough to rebuild a board, so this list is
-  // the boundary of the variant's safety and is pinned exactly, in the module's own
-  // order. `restored` AND `pos` are both here because a takeback's checkpoint row
-  // carries the same position twice: `restored` as a board map, `pos` as the
-  // repetition map whose KEYS are themselves full position strings. Nulling one and
-  // keeping the other would still hand a reader every position the game passed
-  // through, each one named - so a one-key fix here would be a leak, not a tightening.
-  assert.deepEqual(m.hiddenLogFields("dark"), [
-    "piece", "san", "fide", "captures", "ep", "castle", "promotes", "double", "check", "mate",
-    "stalemate", "posKey", "castling", "epTarget", "restored", "pos",
-  ]);
-  assert.deepEqual(m.hiddenLogFields("standard"), [], "a standard game's log is redacted by nothing");
-  // The two lists are consistent with each other, because a field list on a variant
-  // that hides nothing would be redaction of a game the flag says is open.
-  for (const variant of ["standard", "dark"]) {
-    assert.equal(m.hiddenLogFields(variant).length > 0, m.hidesInformation(variant),
-      `${variant}: the flag and the field list agree`);
-  }
 });
 
 // ---------------------------------------------------------------- F3 start position
@@ -1854,19 +1551,11 @@ test("a game played from a pasted mate-in-one reaches mate on ply 1", () => {
   // mated position refuses play like any finished game does.
   refuse(st, 1, { type: "move", from: "g8", to: "h8" }, "game_over");
   refuse(st, 0, { type: "propose", kind: "takeback", arg: { plies: 1 } }, "game_over", 1000);
-  // And in dark, the same pasted position is the same game: fog changes what a
-  // viewer is told, never what the position is.
-  const dark = m.init({ variant: "dark", seatColor: { 0: "white", 1: "black" }, nowMs: 0, start: "6k1/5ppp/8/8/8/8/8/R6K w - - 0 1" });
-  const dmv = run(dark, 0, { type: "move", from: "a1", to: "a8" }, 500);
-  assert.equal(dmv[1].payload.reason, "mate", "dark mates on the same move");
-  // Measured: fog hides the attacker, never the verdict. The mated seat is told it
-  // is mated, told the winner, and is in check - and the square the mate came from
-  // is still fog, because no black piece's ray reaches a1 to a8.
-  assert.equal(m.view(dark, "player", 1).status, "checkmate - white wins", "the mated seat is told, in dark too");
-  assert.equal(m.view(dark, "player", 1).check, true, "and told it is check");
-  assert.equal(m.view(dark, "player", 1).board.a8, null, "but the rook that mated it is fog");
-  assert.deepEqual(m.view(dark, "player", 1).legalTargets, [], "with no dot to aim");
-  assert.equal(m.view(dark, "watcher", null).status, "checkmate - white wins", "and the watcher agrees");
+  assert.equal(m.view(st, "player", 1).status, "checkmate - white wins");
+  assert.equal(m.view(st, "player", 1).check, true);
+  assert.equal(m.view(st, "player", 1).board.a8, "rook-white");
+  assert.deepEqual(m.view(st, "player", 1).legalTargets, [], "a mated seat has no dot to aim");
+  assert.equal(m.view(st, "watcher", null).status, "checkmate - white wins");
 });
 
 // ------------------------------------------------------------------ F5 takeback

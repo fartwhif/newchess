@@ -14,7 +14,7 @@
 
 import { PromotionPicker } from "./promotion.js";
 import { type FocusCursor } from "./a11y.js";
-import { boardOf, checkedKingSquare, hintsShownFor, litOf, targetsOf, type Client, type Projection } from "./types.js";
+import { boardOf, checkedKingSquare, hintsShownFor, targetsOf, type Client, type Projection } from "./types.js";
 import { type BoardRenderer, type BoardRenderSource } from "./renderer.js";
 
 /** What a click on a square is an answer to. */
@@ -81,8 +81,8 @@ export class BoardController {
   }
 
   /**
-   * Render one projection: pieces, the server's dots, the three highlights and the
-   * fog. The flip is a seat view, not a server fact - black's chair reads the board
+   * Render one projection: pieces, the server's dots, and the three highlights.
+   * The flip is a seat view, not a server fact - black's chair reads the board
    * from rank 1 up - so it follows `myColor`, and a watcher keeps white below.
    *
    * The dots are the only part of a projection a seat may be denied: `hintsShownFor`
@@ -90,12 +90,6 @@ export class BoardController {
    * empty board. The click path below still reads the FULL `targetsOf` list, so the
    * knob costs that seat its map, not its legs: a piece it cannot see targeted is
    * still selectable by clicking the piece then the square, which is the whole point.
-   *
-   * The fog is the other kind of not-seeing, and it comes from the server: `litOf` is
-   * `projection.lit`, null for a variant that hides nothing. It goes to the paint only,
-   * for exactly the reason the dots knob does - a dark seat may still click a move its
-   * own geometry named, and a dim square whose click was refused is a fact about the
-   * square, not a reason to make the seat lame.
    */
   render(p: Projection, source: BoardRenderSource = "snap"): void {
     // A selection only means "this piece is picked up" while this seat may still
@@ -112,7 +106,7 @@ export class BoardController {
       selected: this.selectedIsPublic(),
       lastMove: last,
       checkSquare: checkedKingSquare(p),
-    }, hintsShownFor(p), litOf(p), source);
+    }, hintsShownFor(p), source);
     this.view.setFlipped(this.manualFlip !== (p.myColor === "black"));
   }
 

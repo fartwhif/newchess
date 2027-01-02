@@ -165,7 +165,6 @@ function tableRow(t: LiveTable): HTMLElement {
     phase,
     series,
     paceOf(t),
-    t.hides ? "hidden information" : null,
     `last move ${ago(t.lastPlayerAt)}`,
     `listed ${ago(t.listedAt)}`,
   ].filter((s): s is string => s !== null);

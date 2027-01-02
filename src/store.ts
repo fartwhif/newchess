@@ -127,6 +127,21 @@ export function parseStream(streamId: string): { tableId: string; gameNo: number
   return { tableId: m[2], gameNo: m[3] === undefined ? null : Number(m[3]) };
 }
 
+function normalizeTableRow<T extends { gameId: string; variant: string }>(row: T): T {
+  return row.gameId === "chess" && row.variant === "dark" ? { ...row, variant: "standard" } : row;
+}
+
+function normalizeEventPayload(type: string, payload: unknown): unknown {
+  if (type !== "table.created" || payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return payload;
+  }
+  const record = payload as Record<string, unknown>;
+  if (record.game !== "chess" || record.variant !== "dark") {
+    return payload;
+  }
+  return { ...record, variant: "standard" };
+}
+
 function toEventRow(r: {
   seq: number;
   ts: bigint | number;
@@ -135,13 +150,13 @@ function toEventRow(r: {
   payload: string;
   cmdId: string | null;
 }): EventRow {
-  let payload: unknown = null;
+  let payload: unknown;
   try {
     payload = JSON.parse(r.payload);
   } catch {
     payload = r.payload; // never lose a row to one bad field
   }
-  return { seq: r.seq, ts: Number(r.ts), actor: r.actor, type: r.type, payload, cmdId: r.cmdId };
+  return { seq: r.seq, ts: Number(r.ts), actor: r.actor, type: r.type, payload: normalizeEventPayload(r.type, payload), cmdId: r.cmdId };
 }
 
 /** The counter row a stream's seq lives in, or null when the stream has none. */
@@ -178,22 +193,7 @@ export interface CommitOptions {
   /** The next-free seq the writer believes in. Checked, not trusted. */
   expectedSeq: number;
   events: NewEvent[];
-  /**
-   * The ack body to store for `cmdId`. A command that spans two streams
-   * (a mating move, an accepted `endSeries`, a `ready` that starts the next
-   * game) does not know its own final body yet at this moment - the tail it
-   * will commit on the table stream has no seq until it is written - so what is
-   * stored here is the best answer available now and `settleAck` replaces it
-   * with the delivered one. A command whose whole effect is this one commit is
-   * already exact, and `settleAck` writes the same bytes it did.
-   *
-   * Two things the body MUST carry, because a retry reads this column back verbatim and
-   * answers a person from it: the log's WHOLE rows (never a rendering of them - a stored
-   * rendering freezes what a hiding variant was saying at commit time into a record that
-   * outlives the game, and then a retry disagrees with a read of the same seqs), and the
-   * `gameNo` those rows were answered against, which is what the actor renders them with
-   * on a retry. `src/actors.ts`'s `ackKeys` is the consumer; `docs/spec-gap.md` #23.
-   */
+  /** The ack body to store for `cmdId`; `settleAck` replaces it with the delivered ack. */
   ack: unknown;
   /**
    * For a game stream: the envelope to stamp on the series row, and the game
@@ -657,49 +657,6 @@ export async function sweepExpired(
   return { expired, dropped };
 }
 
-/**
- * When did this game have its last word, or null when it has not (or was never played)?
- *
- * `src/hiding.ts` needs exactly this answer for every copy of a game's rows on its way
- * to a socket, and it needs it from a row rather than from an actor's memory: a hiding
- * rule that depended on a resident actor would let one table read one way while it is
- * loaded and another way after a restart, and the transports (which live inside the
- * actor) and the routes (which do not) would then be two answers to one question.
- *
- * `series.endedAt` and the `game.ended` row are the same fact written in the same
- * guarded transaction, so reading the column is not a second opinion about whether the
- * game ended - it is the log's own statement, read by primary key instead of by a scan
- * of the stream. That is why this replaces the `game.ended`-row probe this build used
- * for the log read alone: the row-scan answer was correct but could not be afforded on
- * a per-ply fan-out, and "correct but too expensive to reuse" is how a rule ends up
- * applied to one transport and forgotten by the other four.
- */
-export async function gameEndedAt(tableId: string, gameNo: number): Promise<number | null> {
-  const row = await prisma.series.findUnique({
-    where: { tableId_gameNo: { tableId, gameNo } },
-    select: { endedAt: true },
-  });
-  // Prisma reports a nullable BigInt column as `bigint | null`, and the plain() helper's
-  // number conversion does not apply to a bare `select`, so the narrowing is here.
-  return row === null ? null : row.endedAt === null ? null : Number(row.endedAt);
-}
-
-/**
- * Has this table played any game to its last word?
- *
- * The start position's hiding rule asks this and nothing else: one finished game is
- * enough to make the opening position reconstructible from that game's whole rows, so
- * the secret is worth keeping only while every game of the table is still undecided.
- * Served by the `series` primary key's `tableId` prefix, never by the log's length.
- */
-export async function hasEndedGame(tableId: string): Promise<boolean> {
-  const row = await prisma.series.findFirst({
-    where: { tableId, endedAt: { not: null } },
-    select: { gameNo: true },
-  });
-  return row !== null;
-}
-
 /** One row of the live-now list: the table's own columns, the two seat names, and
  *  the watch code a reader would click. `createdAt` and `lastPlayerAt` ride along
  *  because a directory that cannot say WHEN anything happened cannot say whether a
@@ -785,26 +742,29 @@ export async function listListed(limit: number): Promise<ListedRow[]> {
       }
     }
   }
-  return plainRows(rows).map((r) => ({
-    id: r.id,
-    name: r.name,
-    gameId: r.gameId,
-    variant: r.variant,
-    status: r.status,
-    format: r.format,
-    seriesLen: r.seriesLen,
-    pending: r.pending,
-    listed: r.listed,
-    listedAt: r.listedAt,
-    expiresAt: r.expiresAt,
-    clockWMs: r.clockWMs,
-    clockBMs: r.clockBMs,
-    clockPMs: r.clockPMs,
-    seatNames: names.get(r.id) ?? [null, null],
-    createdAt: r.createdAt,
-    lastPlayerAt: r.lastPlayerAt,
-    watch: watch.get(r.id) ?? null,
-  }));
+  return plainRows(rows).map((row) => {
+    const r = normalizeTableRow(row);
+    return {
+      id: r.id,
+      name: r.name,
+      gameId: r.gameId,
+      variant: r.variant,
+      status: r.status,
+      format: r.format,
+      seriesLen: r.seriesLen,
+      pending: r.pending,
+      listed: r.listed,
+      listedAt: r.listedAt,
+      expiresAt: r.expiresAt,
+      clockWMs: r.clockWMs,
+      clockBMs: r.clockBMs,
+      clockPMs: r.clockPMs,
+      seatNames: names.get(r.id) ?? [null, null],
+      createdAt: r.createdAt,
+      lastPlayerAt: r.lastPlayerAt,
+      watch: watch.get(r.id) ?? null,
+    };
+  });
 }
 
 /**
@@ -832,7 +792,7 @@ export async function loadTable(tableId: string): Promise<{ table: TableRow; sea
     where: { tableId },
     orderBy: { seat: "asc" },
   });
-  return { table: plain(table), seats: plainRows(seats) };
+  return { table: normalizeTableRow(plain(table)), seats: plainRows(seats) };
 }
 
 export async function loadSeries(tableId: string, gameNo: number): Promise<SeriesRow> {
@@ -1115,12 +1075,7 @@ export async function findCommand(tableId: string, cmdId: string): Promise<Comma
  * makes. The settle runs once per command, from the actor's own serialized
  * link, after the last commit has landed.
  *
- * The `body` is written verbatim, so this is where the two promises about the record are
- * either kept or broken: the actor sends the log's whole rows plus the `gameNo` they belong
- * to, and `src/actors.ts` re-renders them when a retry asks - fog while that game is still
- * secret, whole after. See `CommitOptions.ack` above and `docs/spec-gap.md` #23.
- *
- * Only called for a `cmdId` that just committed (the actor's replay path
+ * The body is written verbatim. Only called for a `cmdId` that just committed (the actor's replay path
  * short-circuits before its handlers run), so the row is always there.
  */
 export async function settleAck(

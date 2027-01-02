@@ -1,7 +1,7 @@
 # Where this build differs from the specs
 
 `docs/table-spec.md` (the two-seat table, M1), `docs/tournament-spec.md`
-(brackets, M2-M4) and `docs/feature-specs.md` (the seven features this build
+(brackets, M2-M4) and `docs/feature-specs.md` (the six features this build
 implements) are design sources, not contracts. This file records every
 place the shipped code does something other than what those say, and for each
 question they left open, the default this build took. The wire format, the
@@ -79,18 +79,13 @@ table stream.
 
 **4. `watchDelay` is a client-side hold, not a server-side fan-out delay.**
 table-spec section 6 frames an optional `watchDelay` (0/30/60 s) as part of
-fan-out, to protect streamed games with hidden information. In this build the
-server pushes every event as it commits and applies no delay (protocol section 6
-states this plainly: `watchDelay` is not in the wire contract). The hold is the
-client's: `client/src/watch.ts` keeps 0/30/60/120 s in `sessionStorage` and
-delays only its own render. It did nothing useful for the only variant that
-existed when it was written, because chess:standard has no hidden information to
-delay (`src/chess/module.ts`'s redaction note said as much). `chess:dark` (#12) is
-the variant that needed the hidden information protected, and what protects it is
-row-level redaction, not a delay: `watchDelay` stays exactly the client-side render
-hold this entry describes, and a watcher's delay changes nothing about which fields
-a row carries. The default it took still stands - the affordance is harmless, and
-the server never holds a frame back.
+fan-out. In this build the server pushes every event as it commits and applies no
+delay (protocol section 6 states this plainly: `watchDelay` is not in the wire
+contract). The hold is the client's: `client/src/watch.ts` keeps the 0/30/60 s
+selector choice in `sessionStorage` and delays only its own render, mainly to keep
+a spectator from seeing a move before the players in the room react to it. Regular
+chess has no hidden board information to delay, and the server never holds a frame
+back.
 
 **5. A session token is 256 bits, not 128.**
 table-spec section 6 says session tokens are "random 128-bit." `src/actors.ts`
@@ -238,100 +233,12 @@ ranking, the promotion read against SAN/FIDE/UCI spellings (knight promotion is
 `e8=N`/`e7e8N`/`e7e8n`), and each dropdown label against the blurb in `personality.ts`
 it is generated from.
 
-## Decisions the seven-feature slice took
+## Decisions the six-feature slice took
 
-Entries 12-23 are the rulings `docs/feature-specs.md` asked for and the ones its
-build had to make: each names the decision, the reason, and the function that
-implements it. Where a feature came out other than as that file described it, that
-is said too. #22 and #23 are the two that only appeared once the shipped features
-were being run rather than designed: #22 about one more thing the hiding rule has
-to withhold, #23 about which copy of a row the idempotency record may keep.
-
-**12. A game that hides information redacts its *log read* while it runs,
-and is whole afterwards.**
-table-spec section 6 makes the log the transparency mechanism - its "replay comes
-nearly free" line is why a watch door also serves the whole log - and this build's own
-claim is that every board a browser shows is a fold out of that log. The watch code that
-opens a board opens the log too. But a
-`game.move` row names the piece that moved, whether something was captured, the
-position key and the castling and en-passant state, so a spectator who asked
-`?from=1` on a running `chess:dark` game learned the whole position in one request -
-the exact fact the variant withholds on the board. Decision: for a variant the
-module says hides information, a read of that game's stream answers its rows with
-the information-bearing fields nulled and says so in the body (`redacted: true`
-plus a `note`) while three things hold: the variant hides something, **this** game
-has not had its last word, and the table is still `lobby` or `live`; the instant
-the game ends the same read answers whole rows, to every reader, seated or
-anonymous. Hidden information is only worth hiding while it is an advantage, and
-the post-mortem audit is what keeps the log honest, so the redaction is a window on
-the game, not a property of the rows. The third condition is what keeps the rule
-honest rather than merely safe: an accepted `abandon` awards a series with a TABLE
-commit and nothing on the abandoned game's own stream, and a table whose TTL runs
-out mid-game leaves its log standing with no actor behind it - in both cases
-nobody could gain from the withheld keys, so the record of a dead table reads whole.
-
-The kept set is the move's skeleton - `ply`, `at`, `halfmove`, `fullmove`, `clocks`,
-`from`, `to`, `from2`, `to2` - because those are what a client needs to draw a
-record and a clock, and not one of them names a piece or states that something was
-taken. Everything nulled either names a piece, states whether it was taken, or lets
-a reader compute repetition and check from the truth. SAN and FIDE are nulled
-because they name the moving piece; UCI remains coordinate-only. A takeback's
-checkpoint is redacted by the SAME rule and needs TWO keys
-nulled, `restored` and `pos`: #13 makes that row carry the position twice, once as
-a board map and once as the repetition map whose keys are themselves position
-strings, so nulling `restored` while `pos` survived would hand a reader every
-position the game passed through, each one named. Two rulings a reader would
-otherwise guess wrong: **the end of a game is never redacted** - `game.ended` names
-the flag and the winner, so a hidden-information game's end is public the moment it
-happens - and **a seated player reading their own game's log mid-play is answered
-exactly as a spectator is**, because a player is not entitled to more than their own
-board said and one rule for both is the cheapest rule that is true for both. What
-the redaction depends on is whether *this stream's game* has ended and whether the
-table is still playing, never who is asking, so it introduces no per-reader variance
-and the caching model gains no `Vary`; the freshness question a dark table raises is
-the same one the pgn export answers - can this rendering change again - and a game
-with a `game.ended` row, or a table that has stopped playing, can not, which is also
-why every row of such a game is served whole.
-
-**Five copies of a row, and one rule.** The redaction that shipped first covered the
-log route alone, and the four copies left unredacted were the loud ones: a dark
-game's HTTP log read was fog while its live socket frames, its reconnect catch-up
-tails (`hello`'s `lastSeen`, `Last-Event-ID`), its command acks (which are also what
-a `cmdId` replay serves back out of the `commands` table) and its projection each
-carried the whole payload, one message per ply, to every watcher. A rule with five
-copies and one implementation is not a rule. The decision is therefore that
-redaction is a RENDERING applied to every copy on its way out, from one
-implementation - `src/hiding.ts`, whose `redactRows` is the only place anything is
-nulled and whose per-table handle is carried on the actor's state so the
-transports and the routes consult the same object. Two consequences worth stating:
-the log is never nulled on its way IN (a redaction that nulled in place would leave
-a finished game with a log that no longer says what was played), and no verdict may
-come from an actor's memory (a hiding rule that depended on a resident actor would
-read one way while the table is loaded and another after a restart), so every
-verdict is an indexed read of the rows and then memoized only for facts that never
-change afterwards.
-
-Why the flag is a function of the variant rather than a boolean on the module or a
-route: a module ships several variants and only one of them hides anything, so a
-boolean would redact the log of a game that hides nothing, and a variant-name switch
-in `src/api.ts` would have the platform remembering a game's rules - which is what
-the module contract exists to prevent. `hidesInformation` (may this reader be told?) and
-`hiddenLogFields` (exactly which fields) are the contract's own two members on the
-subject; the module names the fields and the platform only nulls what it is told.
-
-Anchor: `hiddenLogFields` and `hidesInformation` in `src/chess/module.ts` (the field
-list, and `[]` for a variant that hides nothing), both declared as optional members in
-`src/games/index.ts`; and in `src/hiding.ts` the handle (`hidingFor`), the two
-per-stream answers (`keysForGame`, `keysForTable`), the render (`redactRows`) and the
-freshness answer a cache header is judged from (`gameIsFinal`), which the row-level
-hiding rules use for fan-out, tails, acks and projections. `src/api.ts` now applies a
-separate table-status rule to PGN: only `expired`/`cancelled` is immutable because an
-accepted rematch can return a finished table to `live`; it applies on the read that
-answers `GET /w/:code/events`, whose rows also serve
-`GET /w/:code/stream`'s catch-up tail. `store.gameEndedAt` / `store.hasEndedGame` are
-the two indexed reads the verdicts are built from; they read the `series.endedAt`
-that the transaction writing a game's `game.ended` row stamps, so "this game has had
-its last word" is one fact asked two ways, never a second truth.
+Entries 12-24 are the rulings `docs/feature-specs.md` asked for and the ones its
+build had to make. Current entries describe regular chess. #23 records the
+idempotency record's current shape and its compatibility with records written
+before variant normalization.
 
 **13. A `game.undone` row is a checkpoint row.**
 A takeback could have been built the obvious way - keep the plies and un-apply them
@@ -460,9 +367,9 @@ the rules were decided. The FEN paste (#17) is the text input this build needs;
 "import a PGN" remains out of scope; move text input accepts SAN, FIDE algebraic,
 and UCI, but importing a PGN file is a separate feature.
 
-Anchor: `exportFile` in `src/chess/module.ts` (the writer, and the refusal it returns
-for a hidden game still in play), the `?format=pgn` leg of `router.get("/w/:code/events"`
-in `src/api.ts` (which builds what it is handed via `exportContext` there), and
+Anchor: `exportFile` in `src/chess/module.ts` (the writer; regular chess has no
+hidden-game refusal), the `?format=pgn` leg of `router.get("/w/:code/events"` in
+`src/api.ts` (which builds what it is handed via `exportContext` there), and
 `toMoveRec` in `src/chess/rules.ts` (the spellings it renders).
 
 **17. `start` is stored as a normalized FEN string in the `table.created` row.**
@@ -554,33 +461,25 @@ a watcher exists), `seatPresent` in that file's `projection` (the same kind of f
 already not a row), and `listListed` in `src/store.ts` (the query that never names
 it).
 
-**20. A dark game keeps no client-side memory of squares it has seen.**
-Vision is a pure function of the board: what a seat sees is what its pieces can see
-*now*, not what they have seen. That is the load-bearing decision of the variant,
-and the reason is the fold. A seen-set would have to live in the module state,
-because the fold must reproduce everything a board is drawn from - and it could only
-be derived from rows, which for a redacted read (#12) is impossible: the client is
-the only party that ever saw the square lit, and a client's memory is a tab that
-closes, while this build's whole storage promise is one session token. So the
-variant adds no state field, no fold case and no change to replay determinism, and a
-rewind of a dark game is exactly as exact as a rewind of a standard one - the
-existing fold invariants are untouched rather than extended.
+### Removed dark-chess history
 
-The cost is real and is what a player must opt into: you do not remember the bishop
-that was on f6 three moves ago. You know where it went, because this server's move
-text names squares in UCI, and you do not know what is standing on d6 now. A
-piece that walks into a square you cannot see leaves your board map entirely, with
-`null` rather than an omitted key, because "the server is not telling you" is a
-different claim from "this square is empty" and this build uses `null` for the first
-and a real value for the second. The watcher sees the side to move's eyes rather
-than the union of both players' vision, because a watcher who knew more than either
-player would make the "watchers never see hidden information" promise a concession
-rather than a proof.
+The former `chess:dark` variant is not registered or selectable; regular chess is
+the only shipped chess variant. These removed entries remain only to explain old
+saved logs, event payloads, and references.
 
-Anchor: `litSquares` in `src/chess/rules.ts` (the whole vision read, built from the
-same geometry legality uses), `view` in `src/chess/module.ts` (which decides what a
-role and a seat are told), and `boardFromLog` in `client/src/history.ts` (a
-recording folded with no seen-set to remember).
+**20. Removed history: dark chess's no-memory vision rule.**
+The removed `chess:dark` variant used a pure vision function and no client-side
+seen-set. It is not selectable and has no current projection or redaction behavior.
+Regular chess uses the full board for every role, subject to credential scoping.
+The former variant also withheld `piece`, `san`, and `fide` from game rows; those
+redactions are not current behavior.
+
+**12. Removed history: the dark variant's log redaction is no longer current.**
+The former `chess:dark` variant hid information and redacted running game rows.
+Regular chess has no hidden-information variant. Current event reads return stored
+rows, and the current cache and PGN rules are in protocol sections 5 and 6.
+
+### Current decisions (continued)
 
 **21. The engine's move text is canonical SAN, with FIDE and UCI conversions.**
 New `game.move` rows carry `san` in PGN SAN (`e4`, `Nf3`, `Qh4#`, `e8=Q`),
@@ -590,107 +489,37 @@ three from the same legal move and position; it does not rewrite a coordinate st
 into a different move. Legacy coordinate `san` values remain readable in stored rows
 and are rendered as SAN when export can replay their position.
 
-The piece letter is exactly what a dark game withholds: `piece`, `san`, and `fide`
-are on the redaction list because they name a piece or check/mate. `uci` stays
-public because it contains only coordinates and the promotion piece. The mover and
-the watcher (using the side to move's eyes) still receive SAN/FIDE in `legalTargets`;
-the non-mover receives `null` for those fields. `test/notation.test.js` pins generation
-and parsing for ordinary moves, castling, mate, promotion, en passant, and SAN
-disambiguation; `test/module.test.js` and `test/api.test.js` pin the wire payload and
-PGN output. `client/scripts/check-bot.mjs` reads promotion letters from UCI and SAN.
+`test/notation.test.js` pins generation and parsing for ordinary moves, castling,
+mate, promotion, en passant, and SAN disambiguation; `test/module.test.js` and
+`test/api.test.js` pin the wire payload and PGN output. `client/scripts/check-bot.mjs`
+reads promotion letters from UCI and SAN. Removed-history entry #20 explains the
+former variant's SAN/FIDE redaction; it is not current behavior.
 
 Anchor: `src/chess/notation.ts`, `toMoveRec` in `src/chess/rules.ts`, and
 `movePayload`/`moveText` in `src/chess/module.ts`.
 
-**22. A hidden-information table's opening position is withheld until one of its
-games has had its last word.**
-`table.created.start` is the one payload key the PLATFORM withholds, and it is not
-in `hiddenLogFields`: that list is a module's answer about its own rows, and the
-start belongs to the table, so `src/hiding.ts` keeps `start` as its own key and
-rejects a module that puts it in its list (the two rules would otherwise fight over
-the table stream). The reason it is a thing to hide at all is a consequence of #12's
-kept set: `game.move` rows keep `from` and `to` because a log that could not name
-the squares a ply touched could not be replayed, so a reader who ALSO knows the
-opening position can put every piece back where it ever stood - the whole game, out
-of the log alone. Publishing the start of a dark table that pasted a position would
-therefore leak exactly what its board is withholding, and it would leak it before
-the reader had even been seated: `POST /api/resolve` answers before the first row is
-asked about, and `table.created` is the table stream's seq 1, i.e. the first row
-every reconnect reads. So the answer is nulled - `preview.start`,
-`projection.table.start` and the row read alike, from the create call onward - until
-the table has played ONE game to its last word. That moment is chosen because it is
-exactly when the log stops hiding: from then on that game's rows are answered whole
-(`posKey`, `castling`, `epTarget`, and after a takeback the `restored`/`pos`
-checkpoint), so the opening position is already reconstructible and a start kept
-hidden past it would hide nothing but its own existence. A table that opens from the
-standard start is `null` in every copy from the start: there is nothing to withhold,
-and `null` there is the public answer rather than a redaction - which is why "the
-table stream is never redacted" is the wrong rule to state and this one is the right
-one (protocol §5).
+**22. `start` is stored and exported as the normalized FEN; no opening is withheld.**
+`table.created.start` is the normalized FEN string for a pasted position, or `null`
+for the standard start. Regular chess has no hidden-information opening to withhold:
+the preview, projection and stored row read the same value, and PGN can include
+`[SetUp]`/`[FEN]` for a non-standard start.
 
-Anchor: `START_KEY`, `startIsSecret` and `keysForTable` in `src/hiding.ts` (the key,
-the verdict and the table-stream nulling), `playedOneGame` (the monotone fact the
-verdict reads, via `store.hasEndedGame`), and the two answers in `src/actors.ts`
-(`preview` and the projection's `table.start`) that run the verdict instead of
-reading the config column. A door never infers either fact: `preview` carries
-`start` (the verdict) beside `hides` (the module's answer about the variant).
+Anchor: `startOf` and `TableActor.create` in `src/actors.ts`, `preview` and
+`projection` in the same file, and `exportContext`/`exportFile` in the chess module.
 
 **23. The idempotency record keeps the log's whole rows and the game they belong
-to; the hiding is applied on the way out.**
-`commands.ack` is not a log of what was answered, it is the thing a retry is
-*answered from* (`docs/protocol.md` §3), so its shape is a wire promise and not a
-detail. Two wrong shapes sit behind the one that shipped, and the second was
-created by fixing the first. At the table platform's own tip the record held whole
-rows but nothing else on the table was rendered: the ack a dark mover got, the live
-push and a reconnect's tail each carried the whole `game.move` payload while the log
-route hid it - one rule with five copies and one implementation, four of them
-leaking. The round that fixed that rendered every copy on the way out, which is
-right, except that it also handed the rendered rows to the settle: a rendering that
-was correct when the answer left then became the answer forever. A record outlives
-the window in which its rows were hidden, so a retry of a dark ply answers fog
-*after* that game has had its last word - disagreeing with a range read of the very
-same seqs, which is the one place this platform promises the two copies agree. For a
-table that hides nothing the two shapes are the same bytes either way, which is why
-every cmdId-replay measurement in this repository passed while both were wrong: every
-one of them is a `standard` table.
+to.**
+`commands.ack` is the thing a retry is answered from (`docs/protocol.md` §3). The
+record holds the log's **whole** rows plus `gameNo` (`{ok,seq,gameNo,events}`), and
+`commitGame`/`commitTable` return unrendered rows so a retry answers those rows.
+`gameNo` keeps series replay and compatibility with older records meaningful. For
+regular chess, a live ack and its `cmdId` replay carry the same event payloads.
+For compatibility, old records with rendered or nulled fields remain readable as
+historical data; they do not imply a current fog or redaction promise. See the
+removed-dark entries below.
 
-Decision: the record holds the log's **whole** rows plus the `gameNo` they were
-answered against (`{ok,seq,gameNo,events}`), and §5's rendering is computed when an
-answer leaves - for the live ack and for the replay alike, from the same hiding
-handle. `commitGame` and `commitTable` return unrendered rows for exactly this
-reason: what they hand back is two things at once, the copy a reader is answered
-from now and the copy a retry will be answered from for as long as the record
-stands, and only the first of those is a moment.
-
-`gameNo` is load-bearing, not decoration. An ack's rows no longer name the stream
-they came from, and a series has several games with several windows, so the only
-answer left without it is "this table's current game" - wrong in both directions:
-game 1's rows go on being fogged after game 2 opens (a game that has had its last
-word, hidden by a game that has not), and a retry of a finished game cannot be
-answered whole while a later game is still secret. The number also cannot be
-reconstructed afterwards from the rows themselves: an ack's row SET is positional -
-it interleaves another stream's rows, and `ready`'s `game.started` is written with
-a null `cmdId` - so it is stamped when the answer is assembled and never derived.
-Where a record names no game (anything written before this change), `ackKeys` takes
-the strictest reading it has and hides.
-
-Measured on this deployment's volume before the rebuild: 5,573 command rows, of
-which 19 dark ones still carry the rendered copy (13 on a table still `live`, 6 on
-finished ones). Those records' `san` is already `null` in the stored bytes, so the
-new code answers them fog either way and the fallback cannot undo a fog that is in
-the record itself; what this change affects is records written after it. That is
-the acceptable direction of the leftover - a retry of a pre-change record may keep
-hiding a game whose log read now tells the truth, the same direction every other
-gap in this rule falls in. A rewrite of the 19 is not worth a migration: the rows
-are the log's own, so a client that needs the whole truth asks the log.
-
-Anchor: `settle`, `ackKeys` and `eventsFromAck` in `src/actors.ts` (the stamp, the
-rendering choice, and the lenient read of a record that names no game), `settleAck`
-plus `CommitOptions.ack` in `src/store.ts` (what the write does and what a body MUST
-carry). Gates: `test/api.test.js` pins the record's contents and both flips,
-including a finished game's retry staying whole while the series' next game is
-secret, `test/store.test.js` pins that `settleAck` writes the body it is handed, and
-`scripts/verify.sh` §10 proves the whole chain over HTTP against the deployed image.
+Anchor: `settle`, `eventsFromAck` in `src/actors.ts`, and `settleAck` plus
+`CommitOptions.ack` in `src/store.ts`.
 
 **24. The live-now list is a destination, not a strip: `/tables`, and the status
 column is written by the commit that knows the phase.**
@@ -715,14 +544,13 @@ and a crash between the two writes cannot leave a row claiming a phase the log
 never entered.
 
 The second is the browse itself. The row carried the facts a reader needed and
-showed none of them: `gameNo` and `pending`'s envelope were in the row, the
-variant's fog flag was in the module's registry, the pace was in columns, and
-`createdAt`/`lastPlayerAt` were columns - and a row showed a headline and a
-watcher count. A TTL of 30 days means an abandoned listing is still a row, and
-without the two instants nothing distinguished a lobby from a table everybody
-forgot about. So the row states them (`gameNo`, `hides`, `clocks`, `createdAt`,
-`lastPlayerAt`; no credential, no table id - the guessing-cost rule of #18
-holds), `lineFor` says `between games` rather than the next game's number, and
+showed none of them: `gameNo` and `pending`'s envelope were in the row, the pace
+was in columns, and `createdAt`/`lastPlayerAt` were columns - and a row showed a
+headline and a watcher count. A TTL of 30 days means an abandoned listing is still
+a row, and without the two instants nothing distinguished a lobby from a table
+everybody forgot about. So the row states them (`gameNo`, `variant`, `clocks`,
+`createdAt`, `lastPlayerAt`; no credential, no table id - the guessing-cost rule of
+#18 holds), `lineFor` says `between games` rather than the next game's number, and
 the strip became what a strip should be: the most-watched five, and a *see all*
 link. The destination is `/tables` - the app's own page on its own path, one
 pane up, reading the same route at the cap, with sort (newest listed / most
@@ -790,22 +618,11 @@ keeps it (`actors.ts:718`); the takeover case (a resume onto the seat from a
 second device) bumps the generation and sends the first device `session.taken`,
 while the *same* device resuming keeps its name untouched.
 
-**Is the projection redaction actually proven against a game that hides
-information?** The `view(state, role)` contract exists and reveal is gated
-server-side (a watcher's session is never handed another principal's sealed code;
-`actors.ts` reveal scoping, decryption via `store.revealCode`), but until `chess:dark`
-**no game shipped in this build exercised it**: chess:standard has perfect
-information, so the only watcher in the system already saw everything the players
-saw, and the honest verdict was "correct mechanism, declared unproven". Answered as
-of dark chess: **yes, and it is gated**. `test/module.test.js` asserts the redaction
-as a property of the same state - the two seats' `board` maps differ, a watcher's
-equals the side to move's, `check` is `null` for the seat not to move, and a capture
-onto an unlit square is `null` - and `verify.sh` §10 asserts it over HTTP on a live
-two-seat table: the seats' boards differ, the spectator's differs from both, the log
-read answers `redacted: true` with the named fields nulled and flips to whole rows
-at `game.ended`, and a standard table's bytes are unchanged. The mechanism is no
-longer a promise about a game that does not exist; the redaction rule is one rule a
-future hidden-information module inherits (#12).
+**Is the projection role-scoped?** Yes: `view(state, role, seat)` runs server-side
+and credential reveal is gated server-side (a watcher's session is never handed
+another principal's sealed code; `actors.ts` reveal scoping, decryption via
+`store.revealCode`). Regular chess has a full board and no hidden-information board
+or row redaction. Watchers still never receive private player codes.
 
 **May seat 0 publish a table?** Nobody's seat does: the **organizer code** is what
 lists a table, and a session admitted by any other credential is refused

@@ -5,7 +5,6 @@ import {
   initialGameState,
   inCheck,
   legalMoves,
-  litSquares,
   perft,
   positionString,
   stateFromParts,
@@ -52,22 +51,15 @@ import {
  *   them decidable: `pos` (position key -> how many times it has occurred) and
  *   the halfmove clock `rules.ts` already maintains. The server awards them
  *   because the server owns the log.
- * - **What a seat may see.** `standard` hides nothing. `dark` hides nearly
- *   everything, and `rules.ts`'s `litSquares` is what decides it: the variant adds
- *   no state field and no fold case, because vision is a pure function of the board
- *   and the state already holds the whole board. `view` is where a variant's eyes
- *   are applied, and `hidesInformation`/`hiddenLogFields` are where the platform
- *   learns that a LOG read needs the same treatment `view` already gives a board.
  *
  * Module-pure: no `Date`, no DB, no transport. `tick` and `init` take `nowMs`
  * as data from the caller, which is what makes `test/module.test.js` able to
  * drive a 15 s clock flag without waiting 15 s.
  */
 
-/** The two variants this module ships: `dark` is `standard`'s rules with vision. */
+/** Regular chess is the only variant this module ships. */
 const VARIANT = "standard";
-const DARK = "dark";
-const VARIANTS: Record<string, string> = { [VARIANT]: "Standard", [DARK]: "Dark" };
+const VARIANTS: Record<string, string> = { [VARIANT]: "Standard" };
 
 /** How many times a position must occur before the repetition draw is offered
  *  (threefold: the third occurrence awards it immediately, per FIDE Art. 9.2.0.1
@@ -94,31 +86,6 @@ const PACE_MS_MAX = 86_400_000;
  *  largest integer a JSON number states exactly - far past any chess clock,
  *  and comfortably inside the column. */
 const BANK_MS_MAX = 2 ** 53 - 1;
-
-/** The fields a variant hides from a log read, in the order the spec lists them. */
-const HIDDEN_LOG_FIELDS = [
-  "piece",
-  "san",
-  "fide",
-  "captures",
-  "ep",
-  "castle",
-  "promotes",
-  "double",
-  "check",
-  "mate",
-  "stalemate",
-  "posKey",
-  "castling",
-  "epTarget",
-  // The two `game.undone` keys. A checkpoint row carries the whole position TWICE:
-  // `restored` spells it as a board map, `pos` as the repetition map - and that map's
-  // KEYS are full FEN strings, so nulling `restored` while `pos` survived would hand a
-  // reader every position the game has passed through, each one named. Both are on the
-  // list because both ARE the position; keeping either is keeping the whole truth.
-  "restored",
-  "pos",
-];
 
 type Color = Side;
 
@@ -207,7 +174,7 @@ function proposalId(state: ChessState, kind: string, bySeat: Seat, openedAt: num
  *
  * | key | meaning |
  * |---|---|
- * | `variant` | `standard` or `dark` |
+ * | `variant` | `standard` |
  * | `seatColor` | `{"0":"white","1":"black"}` — the actor derives it from the table's `sides` policy and seed and passes it in, so a replay reproduces the same mapping |
  * | `clock` | `{wMs, bMs, perMoveMs}` (each optional, the bank both-or-neither) or absent/null for no pace |
  * | `nowMs` | the ms at which the game starts (clocks, the first deadline and proposal expiry are measured from it) |
@@ -392,6 +359,9 @@ function asState(v: GameStateLike): ChessState {
   const s = v as ChessState;
   if (!s || s.v !== 1 || !s.st || !s.seatColor) {
     throw new Error("chess module received state it did not make");
+  }
+  if (s.variant !== VARIANT) {
+    s.variant = VARIANT;
   }
   return s;
 }
@@ -1203,9 +1173,7 @@ function fold(state: GameStateLike, ev: ModuleEvent): GameStateLike {
       // the position, the repetition map and the clocks as of the takeback, so a
       // fold assigns them instead of re-deriving them from the plies it removed -
       // which would mean re-running the legality the log already judged. A row that
-      // states no board (a log read of a game that hides information while it is
-      // still running nulls `restored` on purpose) states nothing about the
-      // position, so it changes nothing about it.
+      // states no board states nothing about the position, so it changes nothing.
       const restored = p.restored as Record<string, unknown> | null;
       if (!restored || typeof restored !== "object") {
         return s;
@@ -1443,13 +1411,6 @@ export function statusText(
   return inCheck(s.st, s.st.turn) ? `${turnName} to move - in check` : `${turnName} to move`;
 }
 
-/** Which colour's eyes a viewer gets: a seat sees its own colour, a watcher (or an
- *  unclaimed seat) sees the side to move's. One table viewpoint, so a watcher never
- *  knows more than whichever player is thinking. */
-function eyesOf(s: ChessState, role: "player" | "watcher", seat: SeatOrNone): Color {
-  return role === "watcher" || seat === null ? s.st.turn : sideOf(seat, s);
-}
-
 function view(
   state: GameStateLike,
   role: "player" | "watcher",
@@ -1457,32 +1418,20 @@ function view(
 ): Projection {
   const s = asState(state);
   const mover = s.st.turn;
-  const previousMover = mover === "white" ? "black" : "white";
-  const hidden = hidesInformation(s.variant);
-  const eyes = eyesOf(s, role, seat);
-  const lit = hidden ? litSquares(s.st.board, eyes) : null;
-  // Redaction: whose dots do you get? For chess:standard the watcher sees the side to
-  // move's targets so the dots still render, and the player whose seat is not to move
-  // sees none, because it is not their turn to aim anything. In dark the same rule
-  // gives the watcher the mover's eyes, which is what makes the promise provable: a
-  // spectator sees exactly what the player to move sees, never the union of both.
+  // The watcher sees the side to move's targets so the dots still render, and the
+  // player whose seat is not to move sees none, because it is not their turn to aim.
   const maySeeTargets =
     !s.result && (role === "watcher" ? true : seat !== null && sideOf(seat, s) === mover);
   const legal = maySeeTargets ? legalMoves(s.st, mover) : [];
   const targets = legal.map((m) => {
     const notation = moveNotation(s.st, legal, m);
-    const revealText = !hidden || eyes === mover;
     return {
       from: m.from,
       to: m.to,
-      san: revealText ? notation.san : null,
-      fide: revealText ? notation.fide : null,
+      san: notation.san,
+      fide: notation.fide,
       uci: notation.uci,
-      // A capture claims an occupant, and an unlit square is one the viewer has no
-      // evidence about: the answer there is "the server is not telling you", not
-      // `false`. `promotes` and `castle` stay - they name the mover's own pieces,
-      // which the mover always knows where they stand.
-      captures: lit && !lit[SQUARES.indexOf(m.to as Square)] ? null : m.captures,
+      captures: m.captures,
       ep: m.ep,
       castle: m.castle,
       promotes: m.promotes,
@@ -1491,32 +1440,15 @@ function view(
 
   return {
     game: "chess",
-    variant: s.variant,
+    variant: VARIANT,
     ply: s.ply,
     turn: mover,
-    // Dark chess's board: the piece wire at every square the viewer can see, and
-    // `null` - never an omitted key, never `blank` - at the ones it cannot. A piece
-    // that walks into an unlit square leaves the viewer's map, because the viewer has
-    // no evidence it is anywhere at all.
-    board:
-      lit === null
-        ? arrayToBoardMap(s.st.board)
-        : Object.fromEntries(
-            SQUARES.map((name, i) => [name, lit[i] ? s.st.board[i] : null] as [string, string | null]),
-          ),
-    // ABSENT (not empty, not null) when nothing is hidden, which is what lets
-    // chess:standard ship the bytes it always did and lets any client ask "is this
-    // game foggy?" with one `Array.isArray` test instead of a list of variant names.
-    ...(lit === null ? {} : { lit: SQUARES.filter((_, i) => lit[i]) }),
+    board: arrayToBoardMap(s.st.board),
     castling: s.st.castling,
     epTarget: s.st.epTarget,
     halfmove: s.st.halfmove,
     fullmove: s.st.fullmove,
-    // Whether the mover is in check is a fact about the mover's position, so it is
-    // told to the mover and to watchers only: a player told their OPPONENT is in
-    // check has been told where an attacker stands, which dark chess is the game of
-    // not telling them. `null` is the vocabulary for that, never a quiet `false`.
-    check: !hidden || eyes === mover ? inCheck(s.st, mover) : null,
+    check: inCheck(s.st, mover),
     legalTargets: targets,
     clocks: s.st.clocks,
     clockAtMs: s.clockAtMs,
@@ -1547,39 +1479,11 @@ function view(
       mine: seat !== null && p.bySeat === seat,
     })),
     result: s.result,
-    lastMove: (() => {
-      const last = completeLastMove(s);
-      return last === null
-        ? null
-        : {
-            ...last,
-            ...(hidden && eyes !== previousMover ? { san: null, fide: null } : {}),
-          };
-    })(),
+    lastMove: completeLastMove(s),
   };
 }
 
-// ------------------------------------------------- the platform's four questions
-
-/** `dark` is the variant with hidden information; `standard` has none, and a flag
- *  on the module would redact the log of a game that hides nothing. */
-function hidesInformation(variant: string): boolean {
-  return variant === DARK;
-}
-
-/**
- * The keys a running dark game answers `null` at, named by the file that wrote them.
- *
- * The kept set is a move's skeleton (`ply`, `at`, `from`, `to`, `from2`, `to2`,
- * `halfmove`, `fullmove`, `clocks`) plus the ply counter: enough to follow a game,
- * never enough to reconstruct a board. Everything here either names a piece, states
- * whether something was taken, or lets a spectator compute repetition and check from
- * the truth. SAN and FIDE name the moving piece; UCI retains only coordinates and the
- * promotion piece, so it remains public.
- */
-function hiddenLogFields(variant: string): string[] {
-  return hidesInformation(variant) ? [...HIDDEN_LOG_FIELDS] : [];
-}
+// ------------------------------------------------- start position and export
 
 /**
  * Validate a pasted start position and return its canonical spelling.
@@ -1698,9 +1602,6 @@ function pgnValue(v: string): string {
 
 function exportFile(ctx: ExportContext): { text: string; mediaType: string } | ModuleError {
   const rows = ctx.events;
-  if (hidesInformation(ctx.variant) && !rows.some((e) => e.type === "game.ended")) {
-    return moduleError("bad_command", "that game is still hidden - the file would say more than the board is telling you");
-  }
   const ended = rows.find((e) => e.type === "game.ended");
   const endPayload = ended ? (ended.payload as Record<string, unknown>) : null;
   const dated = dateHeaders(rows.length > 0 ? rows[0].ts : 0);
@@ -1853,10 +1754,9 @@ function result(state: GameStateLike) {
  * exported through the module so the test suite can prove a generator through
  * the same interface a real game runs on.
  *
- * The four optional fields are the platform's four questions, each answered by
- * the only thing that can answer it: does this variant hide information, which of
- * its own payload keys does that hide, what is a legal start position, and what
- * does one of its games look like as a file.
+ * The optional fields are the platform's questions, each answered by the only thing
+ * that can answer it: what is a legal start position, and what does one of its games
+ * look like as a file.
  */
 export const chessModule: GameModule = {
   id: "chess",
@@ -1871,8 +1771,6 @@ export const chessModule: GameModule = {
   result,
   fold,
   tick,
-  hidesInformation,
-  hiddenLogFields,
   normalizeStart,
   exportFile,
   snapshotEvery: 50,

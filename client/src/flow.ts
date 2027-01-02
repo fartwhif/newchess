@@ -1,6 +1,5 @@
 import { byId, formatClock, replaceText, show } from "./display.js";
 import {
-  codesOf,
   colorOfSeat,
   runningClock,
   tableOf,
@@ -230,7 +229,6 @@ export class FlowController {
     this.paint();
     this.paintClocks();
     this.paintOffer();
-    this.paintResume();
     if (nextIntro !== null) this.scheduleIntro();
     if (this.active) this.startClock();
   }
@@ -263,7 +261,6 @@ export class FlowController {
     this.paint();
     this.paintClocks();
     this.paintOffer();
-    this.paintResume();
     this.startClock();
   }
 
@@ -498,16 +495,6 @@ export class FlowController {
     const seated = projection.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1);
     show("flowOfferActions", !mine && seated);
     show("flowOffer", true);
-  }
-
-  private paintResume(): void {
-    const projection = this.lastProjection;
-    let code: string | null = null;
-    if (projection?.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1)) {
-      code = codesOf(projection).find((entry) => entry.kind === "resume" && entry.seat === projection.mySeat)?.code ?? null;
-    }
-    replaceText(byId("flowResume"), code ? `resume code: ${code}` : "");
-    show("flowResume", Boolean(code) && this.active && (this.state.screen === "match" || this.state.screen === "result"));
   }
 
   private sound(): void {

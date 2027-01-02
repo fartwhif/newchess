@@ -9,7 +9,7 @@ export function chessLlamaLevel(raw: string | null | undefined): ChessLlamaLevel
     easy: "easy", "2": "easy",
     "very easy": "veryEasy", veryeasy: "veryEasy", "3": "veryEasy",
   };
-  return aliases[name] ?? "hard";
+  return aliases[name] ?? "intermediate";
 }
 
 export function chessLlamaLevelIndex(level: ChessLlamaLevel): number {

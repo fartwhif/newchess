@@ -33,8 +33,8 @@ export const WATCH_DELAYS: DelayChoice[] = [
 
 /** The buttons every table screen offers, whatever else is true of it. The
  *  auto button is NOT among them and NOT in this row any more: it lives inside
- *  the auto player's own card (`#autoRow`), and `paintShell` toggles that whole
- *  card - settings and button together - on every render. */
+ *  the running auto player's status and stop action (`#autoRow`). Setup lives in
+ *  the Play vs bot new-table form, not on this screen. */
 const ALWAYS = ["btnHelp", "btnAbout", "btnFullscreen"];
 
 const SERIES_LABELS: Record<string, string> = {

@@ -362,6 +362,13 @@ form {
   gap: 0 14px;
 }
 
+.botSetup {
+  grid-column: 1 / -1;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+}
+
 .note {
   margin: 0 0 10px;
   color: #5b5347;
@@ -1737,7 +1744,24 @@ body.flow-active .flowPane { display: block; background: rgba(10, 12, 14, .22); 
 .consoleDialog { position: absolute; z-index: 7; top: 72px; right: 16px; bottom: 16px; width: min(440px, calc(100vw - 32px)); padding: 18px; overflow-y: auto; overscroll-behavior: contain; background: rgba(18, 20, 22, .97); border: 1px solid #8b765b; border-radius: 6px; box-shadow: 0 18px 60px rgba(0,0,0,.45); }
 .consoleDialogHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .consoleDialogHead h2 { margin: 0; font-size: 1.1rem; letter-spacing: .08em; text-transform: uppercase; }
-.consoleDialog #sidePanel, .consoleDialog #historyPanel, .consoleDialog #sharePanel, .consoleDialog #viewControls, .consoleDialog #watchControls, .consoleDialog #autoRow { margin: 0; padding: 12px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+.consoleDialog #sidePanel, .consoleDialog #historyPanel, .consoleDialog #sharePanel, .consoleDialog #viewControls, .consoleDialog #watchControls { margin: 0; padding: 12px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+
+.consolePlayHud #autoRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  color: #d8d0c4;
+  background: transparent;
+  border: 0;
+}
+
+.consolePlayHud #botNote {
+  margin: 0;
+  color: #d8d0c4;
+  font-size: .75rem;
+}
 .consoleDialog #viewControls { justify-content: flex-start; margin-bottom: 12px; }
 .consoleDialog #moveBar { margin: 0; }
 .flowPane.consoleFlow { z-index: 4; }

@@ -10,7 +10,6 @@ import {
   type Seat,
   type SeatOrNone,
 } from "./games/index.js";
-import { hidingFor, redactRows, type Hiding } from "./hiding.js";
 // One constant from the chess side, and the platform's entire knowledge of FEN: it
 // recognizes "this table starts where chess starts" by string comparison and stores
 // `null` for that, never parsing a FEN. See the comment on that constant in
@@ -255,18 +254,7 @@ interface TableConfig {
    *  stores and re-hands-over the string, which is how a table's games, its replay
    *  and its export can all be read off the same bytes. */
   start: string | null;
-  /**
-   * `hints[seat]` is whether that seat's legal-target dots are painted: `false` means
-   * the seat plays sighted-blind, the handicap the owner asked for as "a per player
-   * handicap option when setting up the table". It is a PAINT decision, not a legality
-   * decision, and the reason it cannot be a redaction is the click path: a move is
-   * accepted only if the pair the player clicked is in `legalTargets`, so clearing the
-   * list would leave a sighted-blind player unable to move at all rather than unable to
-   * be told where to move. The list therefore still travels to that seat (chess has no
-   * hidden information to protect anyway), and what the flag governs is the client's
-   * marker - which is why the flag itself is in the projection for both seats to see: a
-   * handicap one player cannot see is not a handicap, it is a bug.
-   */
+  /** Whether this seat's legal-target dots are painted. The click path always uses the full list. */
   hints: [boolean, boolean];
 }
 
@@ -556,10 +544,6 @@ interface ActorState {
   table: store.TableRow;
   cfg: TableConfig;
   module: GameModule;
-  /** This table's hidden-information rules, built from its row and shared by every copy
-   *  of its rows on the way out: the fan-out, a reconnect's tail, a command's ack and the
-   *  projection all ask THIS object, so one table has one answer at one instant. */
-  hiding: Hiding;
   env: Envelope;
   /** The table stream's next-free seq. */
   seq: number;
@@ -668,7 +652,6 @@ export class TableActor {
       table,
       cfg: configOf(table),
       module: resolved.module,
-      hiding: hidingFor(table),
       env,
       seq: Number(table.seq),
       seats: [0, 1].map((i) => {
@@ -945,21 +928,9 @@ export class TableActor {
         sides: st.cfg.sides,
         clocks: st.cfg.clock,
         hints: st.cfg.hints,
-        // Three facts a door must not guess at: whether this table opens from a pasted
-        // position, whether its variant hides information, and whether somebody has put
-        // it on the list anybody can browse. The second is the module's own answer
-        // (`hides` is its verdict about the variant); inferring it from the variant NAME
-        // would have the platform keeping its own list of which games mean fog. `listed`
-        // is the column, so the door says exactly what the directory does.
-        //
-        // `start` is the hiding rule's answer rather than the column's. On a table that
-        // hides information and has not yet played a game to its last word the opening
-        // position IS the thing the board is withholding - the move rows name every square
-        // they touch, so a reader holding the start and the log holds the whole game - and
-        // the preview is the read a stranger gets before they are ever seated, before they
-        // have earned the fog. The null here is the same null that row carries to them.
-        start: (await st.hiding.startIsSecret(st.table.status)) ? null : st.cfg.start,
-        hides: st.module.hidesInformation?.(st.table.variant) === true,
+        // The door reports whether this table opens from a pasted position and whether
+        // somebody has put it on the list anybody can browse.
+        start: st.cfg.start,
         listed: st.table.listed === true,
         seat,
         seatNames: st.seats.map((s) => s.displayName),
@@ -1232,13 +1203,9 @@ export class TableActor {
     for (const streamId of streams) {
       const head = await this.streamHead(st, streamId);
       const from = Math.max(1, Math.trunc(Number(seen[streamId]) || 0) + 1);
-      // The catch-up copy of the log goes through the same rule as the live push it
-      // resumes into: a reconnect that replayed a running dark game whole would be told
-      // the whole position by the frames it was sent to catch up, and then shown the fog
-      // from the next ply on.
       session.tails[streamId] = {
         seq: head,
-        events: from > head ? [] : redactRows(await store.readEvents(streamId, from, head), await this.keysForStream(st, streamId)),
+        events: from > head ? [] : await store.readEvents(streamId, from, head),
       };
     }
     const tableTail = session.tails[tableStreamId];
@@ -1368,14 +1335,8 @@ export class TableActor {
       }
       const replayed = await store.findCommand(this.tableId, cmdId);
       if (replayed) {
-        // A retry of a committed command gets the stored ack and writes
-        // nothing, so a client that lost the ack can resend safely. The record
-        // holds the log's WHOLE rows plus the game number they were answered
-        // against, and the rendering is computed now: the rows of a game that is
-        // still secret are fog here exactly as they are to a read of the same
-        // seqs on the log route, and whole once that game has had its last word.
-        // Freezing whichever rendering was current when the command first landed
-        // is what made a retry disagree with that read about one seq.
+        // A retry of a committed command gets the stored ack and writes nothing,
+        // so a client that lost the ack can resend safely.
         const stored = eventsFromAck(replayed.ack);
         const projection = await this.projection(st, "player", seat);
         if (stored.rotated && (stored.rotated.kind === "watch" || stored.rotatedBy === seat)) {
@@ -1384,7 +1345,7 @@ export class TableActor {
         return {
           ok: true,
           seq: replayed.seq,
-          events: redactRows(stored.events as { payload: unknown }[], await this.ackKeys(st, stored.gameNo)),
+          events: stored.events,
           projection,
           replayed: true,
         };
@@ -1451,18 +1412,9 @@ export class TableActor {
       // Every event this command was ANSWERED with is in the log now, so the
       // idempotency record is rewritten to say exactly that: a retry of a lost
       // ack gets the same seq and the same rows it would have got the first
-      // time, not the first commit's partial view of a two-commit command. The
-      // game number goes in beside them because the rendering of those rows is
-      // a question about a GAME, and a retry must answer it as of the retry.
+      // time, not the first commit's partial view of a two-commit command.
       await this.settle(cmdId, ack, st.env.gameNo);
-      // This is where this reader's rendering of those rows is chosen - on the way
-      // out, from the answer the hiding rule gives right now, exactly as the log
-      // route chooses it for the same seqs. The rows themselves were committed
-      // whole, because the log is the record and must stay one.
-      return {
-        ...ack,
-        events: redactRows(ack.events as { payload: unknown }[], await this.ackKeys(st, st.env.gameNo)),
-      };
+      return ack;
     });
   }
 
@@ -1571,28 +1523,13 @@ export class TableActor {
     }
     g.state = next;
     g.seq = committed.seq + 1;
-    // The commit IS the event that makes a finished game finished, and the hiding memo may
-    // hold this game's answer from a ply ago, when it was `false`. Say so here, in the same
-    // turn, or every reader this table serves afterwards - a reconnect's tail, a fresh
-    // subscriber's catch-up - would be shown the rows of a game that has had its last word
-    // as though it were still in play.
-    if (ended) {
-      st.hiding.recordGameEnd(gameNo);
-    }
     // A replayed command wrote nothing, so it must fan out nothing either: the
     // sockets that saw the first commit would render that ply a second time.
     if (!committed.replayed) {
       await this.maybeSnapshot(st, gameNo, committed.seq, next);
       await this.fanout(streamId, committed.events);
     }
-    // The rows leave UNRENDERED, and that is the whole point of returning them here
-    // rather than a reader's copy of them: they are two things at once - the copy this
-    // command's answer is built from, and the copy a `cmdId` retry will be answered from
-    // for as long as this table's record stands - and a rendering chosen at this moment
-    // would be frozen into the second of those, which outlives the game's hiding by as
-    // long as you like. What a reader sees is decided on the way out (`command`), from the
-    // answer the rule gives then; `docs/protocol.md` §5 is the promise that makes this
-    // the right answer rather than merely a possible one.
+    // Return the committed rows. A retry reads the same whole stored ack.
     return { seq: committed.seq, events: committed.events };
   }
 
@@ -2031,10 +1968,11 @@ export class TableActor {
     const res = await this.commitTable(
       [{ actor: `seat${seat}`, type: "table.listed", payload: { on, bySeat: seat } }],
       cmdId,
-      { on, at },
+      { on, at, include: on },
     );
     st.table.listed = on;
     st.table.listedAt = on ? at : null;
+    st.table.includeInSet = on;
     return { seq: res.seq, events: res.events, projection: await this.projection(st, "player", seat) };
   }
 
@@ -2234,14 +2172,9 @@ export class TableActor {
   /**
    * Rewrite the committed command's idempotency record with the ack this
    * handler actually delivered. `store.settleAck` explains why what was written
-   * inside the first commit is not the answer for a command that committed
-   * twice. What is written here is the log's WHOLE rows plus the number of the game
-   * they were answered against - never a rendering of them - because the record
-   * outlives the window in which those rows were hidden, and a retry must be free to
-   * answer them the way a read of the same seqs does today. A settle that fails on a
-   * table the sweep has just taken away must not turn a landed command into a 500: the
-   * events are already in the log, and a retry re-renders from `projection`, which is
-   * the complete word.
+   * inside the first commit is not the answer for a command that committed twice.
+   * A settle that fails on a table the sweep has just taken away must not turn a
+   * landed command into a 500: the events are already in the log.
    */
   private async settle(cmdId: string, ack: Ack, gameNo: number): Promise<void> {
     try {
@@ -2312,14 +2245,20 @@ export class TableActor {
 
   // ------------------------------------------------------------ projections
 
-  /** The only read: a role-scoped projection assembled from the rows. */
-  async projectionFor(role: "player" | "watcher", seat: SeatOrNone): Promise<Record<string, unknown>> {
+  /** The only read: a role-scoped projection assembled from the rows. An
+   *  explicitly named game is loaded from its series row; an omitted one keeps
+   *  the table's current-game projection. */
+  async projectionFor(
+    role: "player" | "watcher",
+    seat: SeatOrNone,
+    requestedGameNo?: number,
+  ): Promise<Record<string, unknown>> {
     const st = await this.enqueue("projection", async () => {
       const s = await this.load();
       await this.maybeStartGame(s);
       return s;
     });
-    return await this.projection(st, role, seat);
+    return await this.projection(st, role, seat, requestedGameNo);
   }
 
   /**
@@ -2335,11 +2274,23 @@ export class TableActor {
     st: ActorState,
     role: "player" | "watcher",
     seat: SeatOrNone,
+    requestedGameNo?: number,
   ): Promise<Record<string, unknown>> {
-    const gameNo = st.env.gameNo;
-    const slot = gameNo > 0 ? st.games.get(gameNo) : undefined;
+    const selected = requestedGameNo !== undefined;
+    const gameNo = selected ? requestedGameNo : st.env.gameNo;
+    let slot = gameNo > 0 ? st.games.get(gameNo) : undefined;
+    if (selected && gameNo > 0 && !slot) {
+      // A replay link can name a finished game while the table is playing its
+      // next one. Load that game's own series row instead of rendering the
+      // current game under the requested game number.
+      slot = (await this.loadGame(st, gameNo)) ?? undefined;
+      if (slot) {
+        st.games.set(gameNo, slot);
+      }
+    }
+    const currentGame = !selected || gameNo === st.env.gameNo;
     const gameView = slot
-      ? st.module.view(slot.state, role, st.env.intermission ? null : seat)
+      ? st.module.view(slot.state, role, !currentGame || st.env.intermission ? null : seat)
       : null;
     const present = this.present();
     // The same clock the *Claim the win* button is judged by, so a seat shown as
@@ -2348,6 +2299,8 @@ export class TableActor {
     const w = winsOf(st.env);
     return {
       ...(gameView ?? {}),
+      // The envelope belongs to the table stream; `viewAt` replaces this with
+      // the selected game's head when it answers a game replay.
       seq: st.seq,
       mySeat: seat,
       myRole: role,
@@ -2366,7 +2319,7 @@ export class TableActor {
         games: st.env.games,
         wins: w,
         seriesResult: st.env.seriesResult,
-        intermission: st.env.intermission,
+        intermission: currentGame && st.env.intermission,
         offer: st.env.offer ? { ...st.env.offer, mine: seat !== null && st.env.offer.bySeat === seat } : null,
         seatNames: st.seats.map((s) => s.displayName),
         seatReady: st.seats.map((s) => s.readyAt !== null),
@@ -2377,18 +2330,15 @@ export class TableActor {
         expiresAt: st.table.expiresAt,
         expiresInDays: Math.max(0, Math.ceil((st.table.expiresAt - nowMs()) / 86_400_000)),
         serverTime: nowMs(),
-        headline: headlineFor(st),
+        headline: currentGame
+          ? headlineFor(st)
+          : `${st.seats[0].displayName ?? "(waiting)"} vs ${st.seats[1].displayName ?? "(waiting)"} - game ${gameNo}`,
         // The nudge and the list flag, both read straight off the actor. The cooldown
         // sentence a refusal quotes and this pair must be the same fact, and a door or
         // a share panel that guessed from the rows instead would be a second answer to
         // the same question - and the one a tab would get wrong after a rotation.
         lastNudge: st.env.lastNudge,
-        // The opening position, answered by the hiding rule rather than read off the
-        // config: on a table that hides information it is null until one of its games has
-        // had its last word, which is the same moment its log rows go whole. The client's
-        // "from a position you pasted" line and the door's preview therefore flip together
-        // instead of one of them getting the FEN early.
-        start: (await st.hiding.startIsSecret(st.table.status)) ? null : st.cfg.start,
+        start: st.cfg.start,
         listed: st.table.listed === true,
       },
       codes: await this.codesFor(role, seat),
@@ -2405,6 +2355,7 @@ export class TableActor {
     gameNo: number,
     role: "player" | "watcher",
     seat: SeatOrNone,
+    selectedGame = true,
   ): Promise<{ seq: number; projection: Record<string, unknown> }> {
     return this.enqueue("viewAt", async () => {
       const st = await this.load();
@@ -2417,9 +2368,12 @@ export class TableActor {
       // seq (>= 1) still clamps to the head and folds to it, which is the scrub.
       const asked = Math.trunc(Number(seq));
       const at = Number.isFinite(asked) && asked > 0 ? Math.max(1, Math.min(asked, head)) : head;
-      const full = await this.projection(st, role, seat);
+      // The stream's tail was folded to `gameNo`, so its head projection must
+      // name that game too. An unqualified watch read keeps the table's current
+      // game; an explicit `g` keeps the requested one even when it is finished.
+      const full = await this.projection(st, role, seat, selectedGame ? gameNo : undefined);
       if (at === head) {
-        return { seq: at, projection: full };
+        return { seq: at, projection: { ...full, seq: at } };
       }
       const streamId = store.gameStream(this.tableId, gameNo);
       const snap = await store.loadSnapshot(streamId, at);
@@ -2458,45 +2412,24 @@ export class TableActor {
     });
   }
 
-  /**
-   * The whole-truth range read: every payload as it was committed. `?format=pgn`
-   * renders through this and nothing else, because a file the server is willing to hand
-   * over at all is a file it has already refused to fog (a hidden-information game's
-   * export is refused until its game ends), and the renderer must never be shown a null
-   * it would then write out as a move nobody can read.
-   *
-   * `readRows` is the reader's read; this is the truth behind it. Nothing that goes OUT
-   * to a reader uses this method.
-   */
+  /** Read a complete game stream for export. */
   async eventsFrom(streamId: string, from: number, to: number | null): Promise<EventRow[]> {
     const read = await this.readRows(streamId, from, to);
     return read.rows;
   }
 
-  /**
-   * One stream's rows as a reader is entitled to see them, plus the two facts the route
-   * needs in order to describe that answer honestly: the stream's head (which decides
-   * whether the range it asked for is immutable) and whether anything was withheld (which
-   * decides both the body's `redacted`/`note` and whether the response may be cached at
-   * all). Answering them here rather than re-deriving them in the route is what keeps the
-   * flag, the sentence and the bytes a product of ONE rule; a route that computes them
-   * separately can say `redacted` about rows it withheld nothing from, and can pin a
-   * range whose rendering is about to flip.
-   *
-   * `to` clamps to the head exactly as `eventsFrom` did; a range above the head is empty.
-   */
+  /** Read one stream's rows and its current head, clamped to that head. */
   async readRows(
     streamId: string,
     from: number,
     to: number | null,
-  ): Promise<{ rows: EventRow[]; head: number; withheld: boolean }> {
+  ): Promise<{ rows: EventRow[]; head: number }> {
     return this.enqueue("events", async () => {
       const st = await this.load();
       const head = await this.streamHead(st, streamId);
       const end = to === null ? head : Math.min(to, head);
-      const keys = await this.keysForStream(st, streamId);
-      const raw = from > end ? [] : await store.readEvents(streamId, Math.max(1, from), end);
-      return { rows: redactRows(raw, keys), head, withheld: keys !== null };
+      const rows = from > end ? [] : await store.readEvents(streamId, Math.max(1, from), end);
+      return { rows, head };
     });
   }
 
@@ -2556,7 +2489,7 @@ export class TableActor {
     if (game === 0) {
       throw new CommandError("bad_command", "nothing has been played on this table yet");
     }
-    return await this.viewAt(seq, game, who.role, who.seat);
+    return await this.viewAt(seq, game, who.role, who.seat, gameNo !== null);
   }
 
   /** Which codes this principal may see: never one they do not already hold. */
@@ -2659,7 +2592,7 @@ export class TableActor {
   private async commitTable(
     events: { actor: string; type: string; payload: unknown }[],
     cmdId: string | null = null,
-    listed: { on: boolean; at: number } | null = null,
+    listed: { on: boolean; at: number; include?: boolean | null } | null = null,
     status: string | null = null,
   ): Promise<{ seq: number; events: EventRow[] }> {
     const st = this.state;
@@ -2695,10 +2628,7 @@ export class TableActor {
     st.seq = res.seq + 1;
     await this.fanout(store.tableStream(this.tableId), res.events);
     // Whole rows, for the same reason `commitGame` returns them: this caller's ack is
-    // also what a retry is answered from. The table stream is where a hiding variant's
-    // one platform key lives (`start`, on `table.created`), and no ack carries that row
-    // - the create response does - so nothing here changes shape; the render at the
-    // boundary still asks `keysForGame`, and a table row carries no key either list names.
+    // also what a retry is answered from.
     return { seq: res.seq, events: res.events };
   }
 
@@ -2716,69 +2646,20 @@ export class TableActor {
   }
 
   /**
-   * The rows one stream should show, as a key set or null for "show them whole". Both the
-   * fan-out and a catch-up tail ask here, so a stream's rendering has one answer; the
-   * status is read from `st.table.status`, which every path that changes it updates in the
-   * same turn it wrote the row.
-   */
-  private async keysForStream(st: ActorState, streamId: string): Promise<Set<string> | null> {
-    if (!st.hiding.fields) {
-      return null;
-    }
-    const gameNo = store.parseStream(streamId).gameNo;
-    return gameNo === null
-      ? await st.hiding.keysForTable(st.table.status)
-      : await st.hiding.keysForGame(st.table.status, gameNo);
-  }
-
-  /**
-   * The keys to render an ACK's rows with - the same question `keysForStream` answers for a
-   * live push or a tail, asked of rows that no longer name the stream they came from.
-   *
-   * One answer for a whole ack rather than one per row, because an ack's rows cannot tell
-   * two renderings apart: a game-stream row is the only kind carrying a key the module
-   * names, and the table-stream rows that ride along with one (a superseded offer, an
-   * `intermission.started`, a `table.finished`) carry none of those keys - so asking about
-   * the game the command was answered against decides nothing about them. `start`, the one
-   * key the TABLE stream hides, lives on `table.created`, which no ack carries.
-   *
-   * `gameNo` is the number stored in the ack record. Null means the record predates acks
-   * naming a game, and this table's current game is the strictest answer it has: on a rule
-   * about withholding, the safe reading of "I cannot tell which game" is the one that hides.
-   */
-  private async ackKeys(st: ActorState, gameNo: number | null): Promise<Set<string> | null> {
-    if (!st.hiding.fields) {
-      return null;
-    }
-    const target = gameNo === null ? st.env.gameNo : gameNo;
-    return target > 0 ? await st.hiding.keysForGame(st.table.status, target) : null;
-  }
-
-  /**
    * One serialized payload per event to every subscriber of that stream: the
    * bytes are built once per event, not once per socket. A socket that cannot
    * keep up is dropped and resumes by seq, rather than costing memory (or the
    * actor's queue) for the rest of the game.
-   *
-   * The payload written is the RENDERED one, so a dark game's live frames carry the same
-   * rows its log read does. The copy in the `event` table and in a stored ack is the whole
-   * one - this nulls a copy of the payload, never the row it came from - which is what lets
-   * the same rows answer whole the moment the game ends.
    */
   private async fanout(streamId: string, events: EventRow[]): Promise<void> {
     if (events.length === 0 || this.subs.size === 0) {
       return;
     }
-    const st = this.state;
-    if (!st) {
-      return;
-    }
     const gameNo = store.parseStream(streamId).gameNo;
     const label = gameNo === null ? "table" : `game:${gameNo}`;
-    const shown = redactRows(events, await this.keysForStream(st, streamId));
     // Serialized once per event, not once per socket: eight watchers of one
     // board pay for one stringify per ply.
-    const frames = shown.map((e) => ({
+    const frames = events.map((e) => ({
       seq: e.seq,
       json: JSON.stringify({
         seq: e.seq,
@@ -2858,14 +2739,6 @@ export class TableActor {
         );
         g.state = next;
         g.seq = committed.seq + 1;
-        // A clock that ran out IS the game's last word, and a server-awarded flag is not
-        // something a seat can argue with by saying it could not see the board: the end
-        // goes public on the game's own stream, in the row that names the flag. Record the
-        // fact before the fan-out so the flagging ply's own row is not fogged by this
-        // actor's own memo.
-        if (ended) {
-          st.hiding.recordGameEnd(gameNo);
-        }
         await this.maybeSnapshot(st, gameNo, committed.seq, next);
         await this.fanout(streamId, committed.events);
         if (ended) {
@@ -2928,9 +2801,7 @@ function seatToMoveFrom(module: GameModule, state: unknown): SeatOrNone {
 }
 
 /**
- * The ack body a committed command stored, read back for a retry: its rows, and the game
- * number they were answered against (`null` for a record written before an ack named one,
- * which `ackKeys` reads as "hide as much as this table currently hides").
+ * The ack body a committed command stored, read back for a retry.
  */
 function eventsFromAck(
   ack: string,
@@ -2975,7 +2846,7 @@ function eventsFromAck(
     }
   }
   return { events: rows, gameNo: at === null || at < 1 ? null : at, rotated: validRotated, rotatedBy };
- }
+}
 
 /**
  * `revokedAt` is one write with two meanings, and a holder needs the right one:
@@ -3070,10 +2941,6 @@ export interface Preview {
    * about whose normalization decides what counts as the standard start.
    */
   start: string | null;
-  /** Whether this table's VARIANT hides information. The module declares it and the
-   *  preview reports it, so the door never keeps its own list of which variant names
-   *  mean fog and never shows a dark table as though a player saw the whole board. */
-  hides: boolean;
   /** Whether this table is on the live list anybody can browse: the door says so,
    *  because a preview should admit that the table it is previewing can already be
    *  found without this code. */

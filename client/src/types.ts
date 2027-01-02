@@ -22,14 +22,8 @@ export interface LegalTarget {
   san: string | null;
   fide: string | null;
   uci: string;
-  /**
-   * Whether this target takes something. `null` is not `false`: a variant that hides
-   * information answers `null` when the target square is one this viewer cannot see,
-   * because a capture implies an occupant and the server will not guess at one. A
-   * `null` has to be ranked as unknown - no bonus, no penalty - by anything that
-   * prices a target, which is the honest handicap `client/src/personality.ts` states.
-   */
-  captures: boolean | null;
+  /** Whether this target takes something. */
+  captures: boolean;
   ep: boolean;
   castle: boolean;
   promotes: boolean;
@@ -184,32 +178,13 @@ export interface Projection {
   variant?: string;
   ply?: number;
   turn?: Side;
-  /**
-   * The board as the server drew it for THIS viewer. A variant that hides information
-   * answers `null` at the keys it is not describing, which is why nothing may read a
-   * null as a claim that the square is empty - see `boardOf`.
-   */
+  /** The regular chess board; older recordings may contain null squares. */
   board?: Record<string, string | null>;
-  /**
-   * The squares this viewer can see, in a variant that hides information. ABSENT (not
-   * empty, not `null`) for a variant that hides nothing, so a standard game ships the
-   * bytes it always did and `Array.isArray` is the only hides-information test a client
-   * needs - no list of variant names to keep up to date. The server names the lit
-   * squares; anything outside that list is fog, and the board map carries `null` at
-   * those keys rather than `"blank"`, because "no evidence anything is here" is a
-   * different statement from "nothing is here".
-   */
-  lit?: string[];
   castling?: string;
   epTarget?: string | null;
   halfmove?: number;
   fullmove?: number;
-  /**
-   * Whether the side to move is in check. `null` means the server is not telling this
-   * seat: in a hiding variant the verdict goes to the mover and to watchers only,
-   * because telling a player that their OPPONENT is in check names where an attacker
-   * stands. Never a quiet `false`.
-   */
+  /** Null is retained only when reading older saved logs. */
   check?: boolean | null;
   legalTargets?: LegalTarget[];
   clocks?: { w: number; b: number } | null;
@@ -254,13 +229,6 @@ export interface Preview {
    */
   start: string | null;
   /**
-   * Whether this table's variant hides information (dark chess). The module declares
-   * it; the preview reports it, so the door never keeps its own list of which variant
-   * names mean fog and never shows a dark table as though the player would see the
-   * whole board.
-   */
-  hides: boolean;
-  /**
    * Whether the table this code points at is on the live list anybody can browse.
    * The door reports it, so a preview says whether the table it is previewing can
    * already be found without this code - the same sentence the organizer's checkbox
@@ -281,8 +249,8 @@ export interface Preview {
  * subscriber count rather than a log row - both are stated by the server and
  * repeated by nobody here. Everything else the row carries is the table's own
  * facts, stated so a reader can CHOOSE rather than parse: the phase words
- * (`status`), which game of the series is in play (`gameNo`), the variant and
- * its fog flag, the pace, and the two instants that say whether the table is
+ * (`status`), which game of the series is in play (`gameNo`), the variant, the
+ * pace, and the two instants that say whether the table is
  * still anyone's business. The strip paints `line` plus the watcher count; the
  * tables page sorts and filters on the rest.
  */
@@ -299,14 +267,51 @@ export interface LiveTable {
   gameNo: number;
   game: string;
   variant: string;
-  /** The module's answer about the variant, never a name match. */
-  hides: boolean;
   format: string;
   seriesLen: number;
   seatNames: (string | null)[];
   /** `{wMs, bMs, perMoveMs}`: null bank is "no bank", null deadline is none. */
   clocks: { wMs: number | null; bMs: number | null; perMoveMs: number | null } | null;
   listedAt: number;
+  createdAt: number;
+  lastPlayerAt: number;
+  expiresInDays: number;
+}
+
+/**
+ * One row of `GET /api/games`: a game whose log saw a `game.move` or
+ * `game.undone` in the last 24 hours, in the server's activity order. Same
+ * public facts as a `LiveTable` row, but the unit is the GAME: `gameNo` names
+ * the game the activity belongs to (the link is `/w/<watch>?g=<gameNo>`), and
+ * `lastActivityAt`/`completed` are the feed's own facts. `completed` is
+ * informational - the server does not filter on it.
+ */
+export interface GameListRow {
+  /** The public watch code: without it the row is not a link. */
+  watch: string;
+  tableId: string;
+  line: string;
+  watchers: number;
+  /** The organizer's label for the table. */
+  name: string;
+  /** Which game of the series the activity belongs to. */
+  gameNo: number;
+  game: string;
+  variant: string;
+  format: string;
+  seriesLen: number;
+  seatNames: (string | null)[];
+  /** `{wMs, bMs, perMoveMs}`: null bank is "no bank", null deadline is none. */
+  clocks: { wMs: number | null; bMs: number | null; perMoveMs: number | null } | null;
+  /** Series wording for the row: "one game", "best of N" or "play N". */
+  series: string;
+  /** The newest qualifying move/undo ts of this game, epoch ms. */
+  lastActivityAt: number;
+  /** Whether the game has ended; informational only, never a filter. */
+  completed: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+  result: unknown;
   createdAt: number;
   lastPlayerAt: number;
   expiresInDays: number;
@@ -364,6 +369,8 @@ export interface Client {
   note(message: string, kind?: "error" | "info"): void;
   /** True while a panel renders a past point instead of the head. */
   scrubbing(): boolean;
+  /** This tab's local legal-target dot preference, independent of the table's hints. */
+  greenDotsShown(): boolean;
   markCopied(): void;
   /** Live head again after a scrub. */
   followHead(): void;
@@ -423,32 +430,12 @@ export function tableOf(p: Projection): TableInfo {
   };
 }
 
-/**
- * The board map as the server drew it for THIS viewer.
- *
- * A variant that hides information leaves every key present and answers `null` at the
- * ones it is not describing: "I stopped telling you what stands here", not "nothing
- * stands here". Nothing may read a null as a claim about the square, which is why the
- * paint paths use `?? "blank"` (draw the absence, then dim it) and why a log fold skips
- * a move whose `piece` the file does not name instead of inventing one.
- */
+/** The board map, with null retained for older saved logs. */
 export function boardOf(p: Projection): Record<string, string | null> {
   return typeof p.board === "object" && p.board !== null ? p.board : {};
 }
 
-/**
- * The lit squares as a set, or null when nothing is hidden.
- *
- * `null` means "paint every square normally", which is a different instruction from "no
- * square is lit", so a caller can tell an ordinary game from a foggy one without naming
- * a variant. The list is the server's own: this client never works out visibility from
- * the board, because that is a rules question and the rules live on the server.
- */
-export function litOf(p: Projection): Set<string> | null {
-  return Array.isArray(p.lit) ? new Set(p.lit.map((s) => String(s))) : null;
-}
-
-/** The mover's own legality list, with `captures: null` where the target is unlit. */
+/** The mover's own legality list. */
 export function targetsOf(p: Projection): LegalTarget[] {
   return Array.isArray(p.legalTargets) ? p.legalTargets : [];
 }
@@ -463,6 +450,16 @@ export function seatOf(p: Projection): SeatOrNone {
 
 export function isSeated(p: Projection): boolean {
   return seatOf(p) !== null && p.myRole === "player";
+}
+
+/** Whether this tab is in a game that is still being played. */
+export function gameInPlay(p: Projection): boolean {
+  const table = tableOf(p);
+  return isSeated(p)
+    && table.status === "live"
+    && !table.intermission
+    && table.seriesResult === null
+    && p.result == null;
 }
 
 /** The seat that has no name yet, or null when both chairs are taken. */
@@ -619,7 +616,6 @@ export function liveTablesOf(res: unknown): LiveTable[] | null {
       gameNo: Number.isFinite(Number(r.gameNo)) ? Math.trunc(Number(r.gameNo)) : 0,
       game: typeof r.game === "string" ? r.game : "",
       variant: typeof r.variant === "string" ? r.variant : "",
-      hides: r.hides === true,
       format: typeof r.format === "string" ? r.format : "",
       seriesLen: Number.isFinite(Number(r.seriesLen)) ? Math.trunc(Number(r.seriesLen)) : 1,
       seatNames: [
@@ -642,6 +638,91 @@ export function liveTablesOf(res: unknown): LiveTable[] | null {
             }
           : null,
       listedAt: Number.isFinite(Number(r.listedAt)) ? Number(r.listedAt) : 0,
+      createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : 0,
+      lastPlayerAt: Number.isFinite(Number(r.lastPlayerAt)) ? Number(r.lastPlayerAt) : 0,
+      expiresInDays: Number.isFinite(Number(r.expiresInDays)) ? Number(r.expiresInDays) : 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * The rows of a `GET /api/games` answer, in the order the server sent them:
+ * newest move/undo activity first, and this client does not re-sort. `null`
+ * means the answer is not a game feed at all, which is a different sentence
+ * from "the list is empty" - the first says the server and this page disagree
+ * about the route, the second says no game has moved recently.
+ *
+ * `line` is used verbatim when the row carries it, with the same seats-only
+ * fallback as `liveTablesOf`. `series` is the server's wording when it sends
+ * one; otherwise it is spelled from the row's own format and series length,
+ * never guessed from the game number.
+ */
+export function liveGamesOf(res: unknown): GameListRow[] | null {
+  if (res === null || typeof res !== "object" || Array.isArray(res)) {
+    return null;
+  }
+  const raw = (res as Record<string, unknown>).games;
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const out: GameListRow[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") {
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    // A row with no watch code has nothing to open, so it is not a row.
+    if (typeof r.watch !== "string" || r.watch === "") {
+      continue;
+    }
+    const names = Array.isArray(r.seatNames) ? r.seatNames : [];
+    const seats =
+      `${typeof names[0] === "string" ? names[0] : "(waiting)"} vs ` +
+      `${typeof names[1] === "string" ? names[1] : "(waiting)"}`;
+    const clocksRaw = (r.clocks ?? null) as Record<string, unknown> | null;
+    const format = typeof r.format === "string" ? r.format : "";
+    const seriesLen = Number.isFinite(Number(r.seriesLen)) ? Math.trunc(Number(r.seriesLen)) : 1;
+    const series =
+      typeof r.series === "string" && r.series !== ""
+        ? r.series
+        : format === "single"
+          ? "one game"
+          : `${format === "bestOf" ? "best of" : "play"} ${seriesLen}`;
+    out.push({
+      watch: r.watch,
+      tableId: typeof r.tableId === "string" ? r.tableId : "",
+      line: typeof r.line === "string" && r.line !== "" ? r.line : seats,
+      watchers: Number(r.watchers) > 0 ? Math.trunc(Number(r.watchers)) : 0,
+      name: typeof r.name === "string" ? r.name : "",
+      gameNo: Number.isFinite(Number(r.gameNo)) ? Math.trunc(Number(r.gameNo)) : 0,
+      game: typeof r.game === "string" ? r.game : "",
+      variant: typeof r.variant === "string" ? r.variant : "",
+      format,
+      seriesLen,
+      seatNames: [
+        typeof names[0] === "string" ? names[0] : null,
+        typeof names[1] === "string" ? names[1] : null,
+      ],
+      clocks:
+        clocksRaw !== null && typeof clocksRaw === "object"
+          ? {
+              // `Number(null)` is 0, so the finite test alone reads "no bank" as
+              // "a bank of zero milliseconds". Null is tested for null, first.
+              wMs: typeof clocksRaw.wMs === "number" && Number.isFinite(clocksRaw.wMs) ? clocksRaw.wMs : null,
+              bMs: typeof clocksRaw.bMs === "number" && Number.isFinite(clocksRaw.bMs) ? clocksRaw.bMs : null,
+              perMoveMs:
+                typeof clocksRaw.perMoveMs === "number" && Number.isFinite(clocksRaw.perMoveMs)
+                  ? clocksRaw.perMoveMs
+                  : null,
+            }
+          : null,
+      series,
+      lastActivityAt: Number.isFinite(Number(r.lastActivityAt)) ? Number(r.lastActivityAt) : 0,
+      completed: r.completed === true,
+      startedAt: typeof r.startedAt === "number" && Number.isFinite(r.startedAt) ? r.startedAt : null,
+      endedAt: typeof r.endedAt === "number" && Number.isFinite(r.endedAt) ? r.endedAt : null,
+      result: r.result ?? null,
       createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : 0,
       lastPlayerAt: Number.isFinite(Number(r.lastPlayerAt)) ? Number(r.lastPlayerAt) : 0,
       expiresInDays: Number.isFinite(Number(r.expiresInDays)) ? Number(r.expiresInDays) : 0,

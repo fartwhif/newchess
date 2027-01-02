@@ -1,12 +1,11 @@
 // The board renderer contract shared by the 2D and 3D views.
 //
-// Rendering is always driven by the server projection. In particular, `lit`
-// is the server's visibility list, not a client-side rules decision.
+// Rendering is always driven by the server projection.
 
 export interface BoardTarget {
   from: string;
   to: string;
-  captures: boolean | null;
+  captures: boolean;
 }
 
 export interface BoardMarks {
@@ -23,7 +22,6 @@ export interface BoardRenderer {
     targets: BoardTarget[],
     marks: BoardMarks,
     showDots: boolean,
-    lit: Set<string> | null,
     source?: BoardRenderSource,
   ): void;
 

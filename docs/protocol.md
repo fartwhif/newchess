@@ -238,7 +238,8 @@ it is rate-limited in the `enter` class.
 
 `GET /api/health` -> `{ok,version,actors}`; `GET /api/version` ->
 `{ok,version,games:[{id,variants}]}` (`version` is `dev` unless the container
-bakes `APP_VERSION`).
+bakes `APP_VERSION`). The chess module registers only `standard`; a create for
+another chess variant is refused `unknown_variant`.
 
 `GET /api/live[?limit]` -> `{ok,limit,tables:[{…}]}`: the live-now directory,
 the one read on this server that asks for **no credential** and names tables the
@@ -251,8 +252,7 @@ Each row is the table's own facts, stated so a reader can choose rather than
 parse: `watch` (the click), `name`, `status` (`lobby`/`live`/`intermission` -
 the column's own phase words, written in the same commit as the row that
 describes the phase), `gameNo` (which game of the series is in play; 0 for a
-lobby's first game), `game`, `variant`, `hides` (the module's answer about the
-variant, never a name match), `format`, `seriesLen`, `seatNames`, `line` (the
+lobby's first game), `game`, `variant`, `format`, `seriesLen`, `seatNames`, `line` (the
 composed headline), `watchers` (live subscriber count, 0 when no process holds
 the table), `listedAt` (the ordering key), `createdAt` and `lastPlayerAt` (the
 two instants that make an old listing honest: when the table was made and when
@@ -266,24 +266,16 @@ the cap. One bundle, one stylesheet, one router; the directory is a face of the
 app rather than a second file.
 
 `POST /api/resolve` answers `{ok,preview:{kind,tableId,name,status,game,variant,`
-`format,seriesLen,sides,clocks,hints,start,hides,listed,seat,seatNames,myRole,`
+`format,seriesLen,sides,clocks,hints,start,listed,seat,seatNames,myRole,`
 `expiresInDays,headline}}` and changes nothing on the table - it is the read a door
-runs before it spends anything. Three of those fields exist only because a door
+runs before it spends anything. Two of those fields exist only because a door
 cannot infer them: `start` (does this table open from a pasted position, and what
-is it), `hides` (does this variant hide information, i.e. should the door promise
-fog at all) and `listed` (is this table on the directory anybody can browse).
-`hides` is the MODULE's answer about the variant, never a name match - the
-platform keeping its own list of which games mean fog is what the module contract
-exists to prevent. `myRole` is what the presented code buys (`player` for an
+is it) and `listed` (is this table on the directory anybody can browse).
+`myRole` is what the presented code buys (`player` for an
 Invite/Resume/Organizer, `watcher` for a Watch) and `seat` which chair, so a
 second tab on an Invite code learns it will be refused before it spends the code.
-`start` is the one field in this answer that the hiding rule may null: on a table
-whose variant hides information and that has not yet played one game to its last
-word, the opening position IS what the board is withholding, and this is the read
-a stranger gets before they are seated and before they have earned the fog. The
-`null` here is the same null the same reader gets from `table.created` and from
-`projection.table.start` (§5). A null `start` is also the ordinary answer for a
-table that opens from the standard start, which has no opening to withhold.
+`start` is the normalized FEN for a pasted position, or `null` for the standard
+start. It is the same value in `table.created` and `projection.table.start` (§5).
 
 Reads, all keyed by a **watch** code in the path - the one credential allowed
 in a URL, because it is public and shareable, and what makes chat unfurling
@@ -340,11 +332,10 @@ to the standard start would be about two different games.
 Because the position is a fact of the whole SERIES, it is stored on one row: the
 normalized string goes into `table.created` (the table stream's seq 1) and the
 module's `init` opens from the config key the actor passes down, which is the same
-string. A reader's copy of that row may be nulled (§5); the STORED row is never
-nulled, so a replay, a takeback-fold and a text export all open on the board the
-game actually opened on. The export can afford to print it - `[FEN "..."]` in the
-file - precisely because a hidden-information game exports nothing until nothing
-is hidden any more.
+string. A replay, a takeback-fold and a text export read the stored row, so they
+open on the board the game actually opened on. The export can print it as
+`[FEN "..."]` when it is not the standard start; regular chess can be exported
+while a game is running or after it ends.
 
 `hints` is the per-seat legal-move-dots handicap, `[seat 0, seat 1]`: whose board
 paints the target dots. `hintsOf` (`src/actors.ts`) is the one reader, and it is
@@ -360,6 +351,12 @@ remove the seat's ability to move rather than its map (measured both ways in
 server). The value reaches BOTH chairs identically - seat 1 reads the same two
 booleans the creator set - and it rides on `table.created`, every ack and every
 preview, so an invitee sees a handicap before spending the code.
+
+The board's view controls also carry a per-tab `green dots` checkbox. It is a
+second paint preference, not another table setting: it starts shown, is stored in
+`sessionStorage`, and survives switching between the 2D and 3D renderers. It is
+available only while the viewer's `hints` entry allows dots; it never removes
+`legalTargets` or changes whether a move can be played.
 
 ### Commands
 
@@ -473,20 +470,11 @@ that lost the ack can resend and rebuild exactly the rows it missed. Treat
 `projection` as the complete word for a command, not `events` - a command that
 ends the series acks only its final commit (see §9).
 
-What the record KEEPS is the log's whole rows plus the number of the game they
-were answered against (`{ok,seq,gameNo,events}`), and the rendering §5 describes is
-chosen when the answer leaves, not when the row was committed. On a table that hides
-nothing that is the same bytes either way, and every replay measurement in this
-repository is such a table. On one that hides information the two are different
-statements, and the difference is the promise: a retry of a dark game's ply answers
-those rows fog while that game is still secret - the same answer a range read of the
-same seqs gives - and whole once the game has had its last word, which is also when
-that read goes whole. `gameNo` is why the second half works: the record says which
-game's hiding its rows are subject to, so a reply for a later game of the series
-cannot be fogged by an earlier game's answer, and a reply of a finished game cannot
-be fogged by a table that is still playing. A stored rendering would have frozen one
-moment into a row that outlives it; #23 in `docs/spec-gap.md` is the decision and its
-reasoning.
+The record KEEPS the log's whole rows plus the number of the game they were
+answered against (`{ok,seq,gameNo,events}`). A replay returns those stored rows.
+`gameNo` remains part of the record for series replay and compatibility with old
+saved records; #23 in `docs/spec-gap.md` records that decision and removed-dark
+compatibility history.
 
 Failure: JSON with **no body echo**, `{ok:false, code, message}`. The no-echo
 rule is load-bearing for `enter`, whose body *is* a claim-once credential: an
@@ -685,93 +673,13 @@ A game-ending command writes the game's rows on the game stream and the
 table's tail (`game.ended` with `gameNo`, then `intermission.started` or
 `table.finished`) on the table stream, in one queue turn per stream.
 
-### What a read may not show
+### What a read shows
 
-A variant that hides information says which fields it hides: `hidesInformation`
-names the variant and `hiddenLogFields` names the keys. The platform switches on
-neither name, and never on a variant - the module answers, and the read nulls the
-keys it was told to null on **every row of that game's stream** and adds one
-body-level `redacted:true` plus one `note`. Three things must hold for a row to
-be redacted: the variant hides something, **this** game has not had its last
-word, and the table is still `lobby` or `live`. A series awarded by an accepted
-`abandon`, or a table whose TTL ran out mid-game, leaves a game stream with no
-end row of its own, and its rows are answered whole: nobody is left with an
-advantage to protect. **The end of a game is never redacted**: once that game's
-stream holds its `game.ended` row the same read answers whole rows to every
-reader, including a seated player, because the result and the final position are
-already public. A finished game is a record; the promise was about the game while
-it runs, and that is the only window in which a move carried information nobody
-had yet been given.
-
-|what the read does|the keys|
-|---|---|
-|**kept**, for every reader, in both states|`ply`, `seat`, `at`, `from`, `to`, `uci`,|
-||`from2`, `to2`, `clocks`, `clockAtMs`,|
-||`gameNo`, `proposalId`, `accept`, `taken`,|
-||`bySeat`, `reason`, `winnerSeat`, `flagged`,|
-||`acceptedBy`, `proposedBy`, `by`|
-|**nulled** while the game runs, **kept** once|`piece`, `san`, `fide`, `captures`, `promotes`,|
-|its game has had its last word - for every|`ep`, `castle`, `double`, `check`, `mate`,|
-|reader, a seated player included in both|`stalemate`, `posKey`, `castling`,|
-|directions|`epTarget`, `restored`, `pos`|
-
-Why that line. A hidden-information game's hiding place is the board a player is
-shown, not that game's own log: a log that could not say which square a piece left
-cannot be replayed at all, so `from` and `to` stay. The nulled keys name the
-piece, the destination's contents, or the position itself - `piece`, `san`, `fide`,
-`captures` and `promotes` say what moved and what was taken; `ep`, `castle` and
-`double` prove where the mover's pieces had been, which names them; `check`,
-`mate` and `stalemate` announce a threat a watcher should not own yet; and
-`posKey`, `castling` and `epTarget` **are** the position - `posKey` is a full
-board spelled out, and a watcher who can read it has been handed the engine's
-view. `restored` and `pos` are on the list together because a takeback's payload
-is the same position written twice: `restored` as a board map, `pos` as the
-repetition map whose **keys are themselves full position strings**. Nulling one
-and keeping the other would hand a reader every position the game has passed
-through, each one named. A key is **nulled, never deleted** - a reader that asked
-for a field must be able to tell "the server is not telling you" from "this move
-had no such field", which is the contract the projection already keeps.
-
-The one key the **platform** withholds is `start`, the table's opening position,
-and it lives on the table stream's `table.created` row. It is not in
-`hiddenLogFields` (that list is the module's answer about its own rows) and a
-module that named it there is rejected at startup. While it is secret it is nulled
-on the table stream too - the projection's `table.start`, the door's preview and
-the row read alike - and it goes public the moment the table has played one game
-to its last word, which is also the moment that game's rows go whole. The reason
-it is a key at all: `game.move` rows keep `from` and `to`, so a reader who knows
-the opening position can put every piece back where it ever stood, i.e. replay the
-whole game out of the log. A table that opens from the standard start has nothing
-to withhold and its `start` is `null` in every copy - the public answer, not a
-redaction. So the accurate rule is: a dark table's **game** stream carries the
-module's keys nulled while its game is secret, and its **table** stream carries
-exactly one key, `start`, nulled while the opening is secret. Nothing else on
-either stream is ever touched.
-
-This is applied to **every copy of a row on its way to a reader**, not to the log
-route alone, because there are more copies of a row than there are routes: the
-HTTP log read; the live frame a commit fans out; a reconnect's catch-up tail
-(`hello`'s `lastSeen`, `Last-Event-ID`); the command ack that hands the mover the
-rows its own command wrote; and the projection. `src/hiding.ts` is the single
-implementation and `src/hiding.ts:redactRows` the single application, so the flag,
-the sentence and the bytes are one rule's output. The log itself is never edited on
-the way out - a redaction that nulled in place would null it on the way in as well,
-and a game would end with a log that no longer says what was played.
-
-The ack's copy deserves its own sentence, because it is the one copy that is stored
-twice. `commands.ack` holds the log's **whole** rows plus the `gameNo` they belong
-to, and the rendering a `cmdId` replay answers with is computed from the rule's
-answer at the moment of the replay (§3) - so the copy a retry reads out of the
-commands table agrees with a range read of the same seqs in both directions, fog
-while the game is secret and whole after, instead of keeping whichever rendering was
-current when the command first landed. That record is also what the ack a client saw
-was built from, so a retry and its original differ at most by the flip of the rule
-between the two moments, never by which rows were chosen or by their seqs.
-
-The same coupling is why a text export of a hidden-information game is refused
-until its game ends: the file is one render of the log that every reader gets the
-same copy of, so the redaction cannot be per-reader, and a file that said `1. e4`
-would leak in the one form nobody can un-read.
+Event reads return the stored rows, and projections use the module's regular-chess
+view. `table.created.start` remains the normalized FEN or `null` for the standard
+start. PGN export is available while a game is running and after it ends. Watchers
+still do not receive private player codes; credential reveal and role-scoped
+projections remain server-side.
 
 ### Transport-only frames
 
@@ -904,10 +812,8 @@ which is also the server's evidence that a seat is present (see section 8).
 |`GET /api/live` successful response|`no-cache`, and **no** `Vary`: one|
 ||url, one byte sequence, for every reader; errors keep `no-store`|
 |the door and `/events` at or above the head|`no-cache`|
-|`/events` with `to` below the head|`public, max-age=31536000,`|
-||`immutable` - **except** on a range whose|
-||read withheld anything, which is `no-cache`. A sealed response|
-||reports the requested `to` as its stable `head`.|
+|`/events` with `to` below the head|`public, max-age=31536000, immutable`;|
+||a sealed response reports the requested `to` as its stable `head`.|
 |`/events?format=pgn` when the table is `expired` or `cancelled`|`public, max-age=31536000, immutable`; otherwise `no-cache`|
 |`/w/<watch>/view?seq=` (a replay read)|`no-cache` plus `Vary: Authorization`|
 |`/main.<content-hash>.js`|`public, max-age=31536000, immutable`|
@@ -916,9 +822,7 @@ which is also the server's evidence that a seat is present (see section 8).
 Measured on a scratch table with head 3: `?from=1&to=1` is `immutable`,
 `?from=1&to=99` and `?from=1` are `no-cache`. The immutability test is on the
 `to` the client asked for, not on the clamped range it got back - asking for a
-range that reaches the head is asking for something that can still change - and a
-below-head range of a game that is still hiding information is `no-cache` for the
-same reason: what flips is the RENDERING, not the stored bytes. A
+range that reaches the head is asking for something that can still change. A
 replay scrub is a sequence of immutable below-head reads plus
 `GET /w/<watch>/view?seq=N`, which is why "rewind" needs no client-side undo
 stack. `?download` returns the same JSON as an attachment
@@ -931,9 +835,8 @@ of it with `filename="newchess-<tableId>-game<N>.pgn"`, `?g=N` picking the game
 exactly as it picks one for the JSON read (an absent `g` means the game being
 played now, and a lobby table has no such game and says so). The bytes come from
 the module that wrote the rows (`exportFile`), because a text format is a game
-fact: a platform that rendered them would have to know what a ply is. A game of a
-variant that hides information exports nothing (`409 bad_command`) until its game
-has had its last word. `format=json` is
+fact: a platform that rendered them would have to know what a ply is. Regular
+chess can be exported while a game is running or after it ends. `format=json` is
 today's JSON, and an absent `format` is byte-for-byte what it is today. A format
 the game does not answer is 400 `bad_command`.
 
@@ -941,12 +844,8 @@ The render's cache rule follows the stored table status. PGN is immutable only
 when the table is `expired` or `cancelled`; otherwise it is `no-cache`. A finished
 table can accept a rematch and return to `live`, and seat names can change during
 intermission, so neither a finished game nor a finished table makes its file immutable.
-A below-head
-JSON range whose game is still hiding information is also `no-cache`, because the
-day that game ends the same URL answers whole rows and an immutable copy taken
-that morning would otherwise serve a finished game as still hidden. For a sealed
-JSON range, `head` is the requested range end rather than the stream's current
-head; for an open or head-reaching read it remains the current head.
+For a sealed JSON range, `head` is the requested range end rather than the stream's
+current head; for an open or head-reaching read it remains the current head.
 
 `Vary` on the replay read is not decoration: ONE url now has two answers. Seat 0
 sees white below and seat 1 sees black below, because `myColor` (and the status

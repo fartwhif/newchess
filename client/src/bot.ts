@@ -68,11 +68,11 @@ export interface BotOptions {
   /** The PRNG seed: the same seed plays the same game. */
   seed: number;
   /**
-   * How to order the server's target list. Omitted (or anything the page could not
-   * recognise) is `blind`, which is the pick this build shipped with before
-   * personalities existed - so an old seed with no style still replays the old game.
+   * How to order the server's target list. Omitted or empty uses Chess Llama;
+   * an unrecognised explicit style falls back to `blind`.
    */
   style?: string;
+  /** Chess Llama's rank selection; omitted defaults to intermediate. */
   llamaDifficulty?: string;
   transport: BotTransport;
   onNote(message: string, kind: "error" | "info"): void;
@@ -120,7 +120,8 @@ export class Bot {
   private belief: Projection | null = null;
   /** The token `enter` answered with, which every later handshake proves. */
   private token = "";
-  private tableId = "";
+  /** The table this bot holds; exposed for the page's status/resume guard. */
+  tableId = "";
   /** Highest seq applied per stream, which is what a reconnect resumes from. */
   private lastSeen: Record<string, number> = {};
   /** The game number the current registration names (0: only the table stream). */
@@ -146,7 +147,7 @@ export class Bot {
   constructor(opts: BotOptions) {
     this.opts = opts;
     this.seed = opts.seed >>> 0;
-    this.style = asStyle(opts.style);
+    this.style = opts.style === undefined || opts.style.trim() === "" ? "chessLlama" : asStyle(opts.style);
     this.next = rng(this.seed);
     this.model = this.style === "chessLlama" ? opts.chessLlama ?? new WorkerChessLlamaClient() : null;
     this.llamaDifficulty = chessLlamaLevel(opts.llamaDifficulty);

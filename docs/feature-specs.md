@@ -1,28 +1,27 @@
-# newchess: seven features, specified
+# newchess: six features, specified
 
-**This is the spec this build implements.** All seven features below are shipped and each
+**This is the spec this build implements.** All six features below are shipped and each
 has its own `scripts/verify.sh` section; the decisions that came out of building them, and
-every place the landed code differs from what is written here, are recorded as #12–#21 of
-`docs/spec-gap.md`. The `file:line` anchors below were read off the tree before the work
-started and name extension points, so they describe the shape the code had then rather than
-the line a change landed on; `docs/spec-gap.md` names functions instead, for that reason.
+every place the landed code differs from what is written here, are recorded as #12–#24 of
+`docs/spec-gap.md`. The `file:line` anchors below were read off the tree before the
+work started and name extension points, so they describe the shape the code had then
+rather than the line a change landed on; `docs/spec-gap.md` names functions instead,
+for that reason.
 
 Scope, as chosen: **design spec** — the wire shape (commands, events, projection
 fields, routes), the copy, and every design decision. *How* each is built
 (function names, file edits, migration mechanics) is deliberately left open. Each
 feature is independently deployable and gets its own `scripts/verify.sh` section.
 
-Flavour, as chosen: **a mix** — three close refusals and gaps the repo itself
-declares (`docs/spec-gap.md`, `docs/protocol.md` §9, `docs/tournament-spec.md`),
-three net-new ideas that lean on the existing invariants, and one hidden-information
-variant (the only way the `view(state, role)` redaction promise stops being
-"declared, unproven" — `docs/spec-gap.md`'s projection-redaction question).
+Flavour, as chosen: **a mix** — close refusals and gaps the repo itself declares
+(`docs/spec-gap.md`, `docs/protocol.md` §9, `docs/tournament-spec.md`) and net-new
+ideas that lean on the existing invariants. Regular chess is the only shipped chess
+variant.
 
 ## The set
 
 | # | feature | kind | new commands | new events | schema |
 |---|---|---|---|---|---|
-| F1 | `chess:dark` — hidden-information chess | closes the declared-unproven redaction gap | — | — | none |
 | F2 | `listed` + `GET /api/live` + watcher count | roadmap M3 slice | `setListed` | `table.listed` | 2 columns + 1 index |
 | F3 | start a table from a position (FEN in) | net-new | — | — (payload field) | none |
 | F4 | PGN-flavoured export of a game | net-new | — | — | none |
@@ -31,153 +30,23 @@ variant (the only way the `view(state, role)` redaction promise stops being
 | F7 | the nudge: ask the away seat to come back | net-new | `nudge` | `presence.nudged` | none |
 
 Order of the sections below is the suggested shipping order: F3 → F7 → F5 → F6 →
-F1 → F4 → F2. Dependencies: F4 needs F3 (`[FEN]` headers) and F5 (what a move list
-renders after an undo). F1 after F5/F6 so its coupling rules land on settled
-behaviour. F2 last because it is the only schema migration and the only new public
-anonymous surface (the one feature with a guessing-cost argument to make).
+F4 → F2. Dependencies: F4 needs F3 (`[FEN]` headers) and F5 (what a move list
+renders after an undo). F2 last because it is the only schema migration and the only
+new public anonymous surface (the one feature with a guessing-cost argument to make).
+F1 (`chess:dark`) was removed; see the explicitly labeled removed-feature note below.
 
 Everything quoted below as a literal was read this session from the tree;
 `file:line` anchors name the extension points, not a prescribed edit.
 
 ---
 
-## F1 — `chess:dark`: hidden-information chess
+## Removed feature: F1 — `chess:dark`
 
-The mechanism is already shipped and idle: `view(state, role, seat)` (`src/games/index.ts:107`)
-and its comment in `src/chess/module.ts:776-781` say redaction exists but is
-vacuous for chess. `variants` is a map the door reads straight off `/api/version`
-(`src/chess/module.ts:838`, `client/src/door.ts:470-490`), so **a new variant is a
-registry key plus a vision function** — no new platform mechanism, no markup change
-(`fillVariants` clears and rebuilds `#inpVariant`, so `index.html:44-46`'s static
-option is only the no-`/api/version` fallback).
-
-### The rule, and the decisions inside it
-
-**Vision, not memory.** A square is *lit* for a colour if it is occupied by that
-colour's piece, or lies on one of that colour's pieces' movement rays, stopping at
-the first occupied square — which is included (you see the piece that is sitting
-there). Rays are the same geometry `src/chess/rules.ts` already uses for legality,
-so no second move generator is needed; only the "does this ray stop here" read.
-
-- No cumulative memory: what you see is what your pieces can see *now*. This is the
-  load-bearing decision, and the reason for it is the fold. Vision is a pure
-  function of the board, so a redacting variant needs **no new state field, no new
-  fold case, and no change to replay determinism** (`docs/spec-gap.md`'s fold
-  invariants stay untouched, and a rewind of a dark game is exactly as exact as a
-  rewind of a standard one). The stated cost: you do not remember the bishop that
-  was on f6 three moves ago; you know where it went (the move list names squares,
-  never pieces — see below) and you do not know what is on d6 now.
-- The watcher sees **the side to move's eyes** — one "table viewpoint", which is
-  the reading of "watchers never see hidden info" that makes the promise
-  *provable* rather than merely safe (`docs/tournament-spec.md:24`,
-  `docs/table-spec.md:25`). Decision, with its reason: a watcher who saw the union
-  of both players' vision would know more than either player, and the promise's
-  whole point is that watching buys you nothing a player did not have.
-- `check` is told only about the side to move, and only to the mover and to
-  watchers. A non-mover who learns the opponent "is in check" has learned where an
-  attacker stands. Projection field becomes `null` for that seat — the repo's
-  vocabulary for "the server is not telling you", never a quiet `false`
-  (`src/actors.ts:213-222` is the same lesson in the other direction: `hints` is a
-  paint decision, because a cleared `legalTargets` would refuse a click).
-- A piece that walks into a square the viewer cannot see **leaves the viewer's
-  board map** (`null`, not `blank`): the viewer has no evidence it is anywhere.
-  `client/src/display.ts:217` already paints `board[name] ?? "blank"`, so an absent
-  key paints the same tile an empty square does — which is what dark chess looks
-  like, and it needs no new client rule.
-
-### Wire shape
-
-- Registry: `variants: { standard: "Standard", dark: "Dark" }`; the door's option
-  becomes `chess - Dark` by itself.
-- New `GameModule` field: `hidesInformation?: boolean` (absent = `false`). Declared
-  by the module, read by the platform in exactly one place (the log-read rule
-  below) — the same shape of opt-in `snapshotEvery` already uses
-  (`src/games/index.ts:113-115`, `src/actors.ts:2073-2078`). It is what makes the
-  redaction *rule* one rule that any future card game inherits, instead of a
-  variant-name switch in `src/api.ts`.
-- `view()` for `dark` returns a smaller `board` map (only lit squares carry a key,
-  `null` for the rest — use `null`, not omission, so the client cannot read "absent"
-  as "empty" by accident), plus one new field: `lit`, an array of square names that
-  are currently visible to this viewer. `lit` is **absent** (`undefined`) for a
-  non-redacting variant, so chess:standard ships unchanged bytes.
-  - `lit` exists so the board can *show* fog instead of showing blank: one new CSS
-    rule (`.sq-unlit` or the house's equivalent) dims an unseen square without
-    claiming it is empty. `verify.sh` §1's pairing gate (every markup class needs
-    its css rule, `scripts/verify.sh:426-467`) applies, and it is the gate that
-    catches a dim class nobody styled.
-- `legalTargets` for the mover stay whole (that player's own geometry leaks nothing
-  about enemy placement), except per-target `captures` becomes `null` when the
-  target square is unlit: a capture implies an occupant. `promotes` and `castle`
-  stay (they name the mover's own pieces). The bot's target ranker
-  (`client/src/bot.ts`, `client/src/personality.ts:63`) treats a null capture as
-  unknown — no bonus, no penalty — which is the honest handicap, and worth a test.
-- `myColor`, `mySeat`, `status`, `proposals`, `result`, `clocks`, `seatColor`
-  unchanged. The watcher's `status` is the sentence the mover sees;
-  `client/src/board.ts:129`'s "you are watching" copy stays.
-
-### The log rule (this is the decision that matters most)
-
-The log stays the truth and stays readable — that is the repo's transparency claim
-(README: "every board a browser shows is a projection the server folded out of an
-append-only event log"). But `game.move` rows carry `piece`, `check`, `posKey`,
-`castling`, `epTarget` and a `captures` flag, so a spectator who reads
-`/w/<watch>/events` during a running dark game learns the whole position at once.
-
-Decision: **for a variant that declares `hidesInformation`, a read of a game stream
-that has no `game.ended` row yet answers its `game.move` rows with the
-information-bearing fields nulled, and says so in the body.** The instant the game
-ends, the same read serves whole rows: hidden information is only worth hiding while
-it is an advantage, and the post-mortem audit is what keeps the log honest.
-
-| kept | nulled while the game runs | why |
-|---|---|---|
-| `ply, at, halfmove, fullmove, clocks, from, to, from2, to2, uci` | `piece, san, fide, captures, ep, castle, promotes, double, check, mate, stalemate, posKey, castling, epTarget` | the kept set is the move's skeleton, the ply counter, the clock and UCI coordinates; everything nulled either names a piece, states whether something was taken, or lets a spectator compute repetition and check from the truth |
-| body gains `"redacted": true` and `"note": "…"` | | the reader is never silently handed a false statement |
-
-- `san` and `fide` are nulled because they name the moving piece and check/mate;
-  `uci` remains public because it is coordinates plus the promotion piece. The
-  mover and the watcher (who use the side to move's eyes) still receive SAN/FIDE
-  in `legalTargets`; the non-mover does not.
-- Applies to `GET /w/<code>/events`, its `?download`, `?format=pgn` (below) and the
-  `?from`/`?to` ranges; `Vary`/`Cache-Control` rules from `docs/protocol.md:583-617`
-  keep working because the redaction depends on the stream's head, not on the
-  bearer: a seated player reading the log gets whole rows only once the game is
-  over, same as a spectator. (A *player* reading their own game's log mid-play is
-  not entitled to more than their board said, and this is the cheapest rule that is
-  true for both. Say it plainly in protocol §5, because it surprises people.)
-- `watchDelay` is unaffected and stays exactly what `docs/spec-gap.md` entry 4 calls it: a
-  client-side render hold. Row-level redaction, not a delay, is what protects a dark game.
-
-### Copy
-
-- Door: `chess - Dark` in the game box; the create card gains nothing (a variant is
-  a variant). The preview line for a dark table: `hidden information - you see only
-  what your pieces can see`.
-- In-play note when a dark table seats you (one-shot, same channel as
-  `client/src/board.ts:129`): `dark chess: you see your pieces and what they can
-  reach; a piece that walks into the dark is gone from your board until it shows
-  itself`.
-- Spectator line: `you are seeing this game from the side to move's eyes`.
-- Refusal (from the log-read/PGN rule): `that game is still hidden - the file would
-  say more than the board is telling you` (409, `bad_command`, no new code).
-
-### Tests / proof
-
-- `test/module.test.js`: the vision function (each piece class, ray blocked by own
-  piece and by enemy piece, king ray, pawn rays), the two seats' `board` maps
-  differing on the same state, a watcher's map equal to the mover's, and `check`
-  null for the seat not to move.
-- `test/api.test.js`: `/w/<watch>/view` on a running dark table carries `lit` and
-  nulls; the same read after `game.ended` does not; `/w/<watch>/events` during play
-  answers `redacted: true` and the null fields; after the end it does not.
-- `verify.sh` new section (numbered after 9, i.e. **10 dark variant**, renumbering
-  the rest if the repo prefers — record the choice in README's prove list): drives
-  a two-seat dark table over HTTP, asserts the two seats' boards differ, asserts
-  the spectator's differs from both, asserts the log's redaction flips at the end,
-  and asserts standard chess's bytes are unchanged (`lit` absent).
-- This is also the first test that proves the redaction the platform already ships, so
-  `docs/spec-gap.md`'s "Is the projection redaction actually proven against a game that hides
-  information?" question got an *answered* entry.
+The former hidden-information chess variant is removed. It is not registered or
+selectable; new chess tables use `chess:standard`, and old saved chess rows and event
+payloads normalize to `standard`. Its old vision, fog, and row-redaction design is
+historical only. The current regular-chess wire and cache rules are in
+`docs/protocol.md`.
 
 ---
 
@@ -185,7 +54,7 @@ it is an advantage, and the post-mortem audit is what keeps the log honest.
 
 Roadmap M3 promised "the `listed` flag and a 'live now' list" (and `docs/tournament-spec.md`
 wants it with viewer counts); this slice delivered it early, so the milestone plan carries it
-on its own F1–F7 row. Who may list, without accounts: M1 already mints an `organizer` code
+on its own feature row. Who may list, without accounts: M1 already mints an `organizer` code
 per table (`docs/spec-gap.md` entry 1) with seat 0's resume powers and no authority of its
 own, and listing is that authority's first exercise (#18 in the same file).
 
@@ -283,8 +152,8 @@ which reads the same route at the cap (`?limit=50`) and presents it the way a
 browse needs it: sort (newest listed / most watching / last player action /
 name), filter (every table / in play / between games / waiting for players /
 somebody is watching / a clock is running), a search box over name/line/players/
-variant/format, and every fact the row carries — `gameNo`, `hides` (the module's
-answer), the pace, `listedAt`, `createdAt`, `lastPlayerAt`. One read per face:
+variant/format, and every fact the row carries — `gameNo`, the pace, `listedAt`,
+`createdAt`, `lastPlayerAt`. One read per face:
 the controls re-present the rows the read answered, so a keystroke spends no
 rate-bucket token. The row's own fields are stated rather than parsed because a
 TTL of 30 days means an abandoned listing is still a row, and without the two
@@ -472,12 +341,10 @@ Headers, every one derived from rows only:
   `{move text is Standard Algebraic Notation (SAN); the JSON export carries the
   authoritative fields}`.
 
-### Redaction coupling
+### Export timing
 
-For a variant declaring `hidesInformation` (F1), `?format=pgn` on a game with no
-`game.ended` row is refused 409 `bad_command`: `that game is still hidden - the file
-would say more than the board is telling you`. After the end, the export is whole.
-No new code, one sentence in protocol §5 next to the redaction rule.
+Regular chess PGN export is available while a game is running and after it ends;
+no hidden-game refusal applies.
 
 ### Import: deliberately out
 
@@ -781,50 +648,26 @@ button already tells you the other seat has been away for 4 hours
 
 ## Cross-feature rules (decisions, not details)
 
-These are the interactions that each need a ruling; all are cheap once stated.
-
-1. **dark × start position (F1×F3).** Vision is seeded from *the position*, so a
-   dark game from a pasted position starts with nobody having seen anything but what
-   the pieces on that board can see. No special case: F1 chose no memory, so there is
-   no "initial seen set" to reason about.
-2. **dark × takeback (F1×F5).** The takeback row carries the *whole truth* board, and
-   every viewer's `board`/`lit` are re-derived by `view()` from it. An undo therefore
-   cannot leak a hidden piece to the wrong viewer, and cannot un-see anything (nothing
-   is remembered). Worth a test, because it is the kind of coupling a reviewer
-   worries about and it costs one assertion.
-3. **dark × pace (F1×F6).** A deadline flag is server-awarded (`timeout`/`flagged`),
-   so "I could not see the board" is not a defence against a missed deadline; and
-   `game.ended`'s own payload names the flag, so a hidden-information game's end is
-   public the moment it happens. One line in protocol §5's redaction rule: **the end
-   of a game is never redacted.**
-4. **dark × live now (F1×F2).** The directory row names the variant, so a spectator
-   clicking a `chess:dark` row knows they are getting the table viewpoint. No new
-   field is needed for that (the row already carries `variant`) — state it so nobody
-   adds a `hidden` boolean to a listing.
-5. **takeback × PGN (F5×F4).** The PGN renders the *resulting* move list: an undone
+1. **takeback × PGN (F5×F4).** The PGN renders the *resulting* move list: an undone
    ply simply is not in it, and the takeback itself is not a move. The log-JSON
    export is the rendering of the history; the PGN is the rendering of the outcome.
-   Record the split in `docs/spec-gap.md` — it is the sort of "why is this missing
-   from the file?" question that otherwise becomes a bug report.
-6. **start position × PGN (F3×F4).** `[SetUp] 1` + `[FEN]` for a non-standard start,
+2. **start position × PGN (F3×F4).** `[SetUp] 1` + `[FEN]` for a non-standard start,
    from the row, never from a re-derivation.
-7. **nudge × pace (F7×F6).** A nudge's copy is where a deadline is most worth saying:
+3. **nudge × pace (F7×F6).** A nudge's copy is where a deadline is most worth saying:
    when a seat is away *and* a deadline is running, the nudge's `title` names both
    (`they have been away 3 h 12 min - their move is due in 41 s`). One composed
    sentence, taken from two projection fields.
-8. **listed × every feature (F2).** `listed` is dropped by the same commit that
-   finishes a series, so no feature has to think about the directory; and the
-   directory composes `line` from rows only, so a dark table's listing leaks nothing
-   (`line` names players and a status, never a piece).
-9. **`cmdId` and idempotency (F5, F6, F7, F2).** Every command here is an ordinary
-   command: its ack is stored and replayable (`docs/protocol.md:325-340`), and
+4. **listed × every feature (F2).** `listed` is dropped by the same commit that
+   finishes a series, so no feature has to think about the directory; the directory
+   composes `line` from rows only, so a listing names players and a status, never a
+   piece.
+5. **`cmdId` and idempotency (F5, F6, F7, F2).** Every command here is an ordinary
+   command: its ack is stored and replayable (`docs/protocol.md`), and
    `setListed`/`nudge` write rows like everything else, so a retry writes nothing.
-   No feature needs a new idempotency story.
-10. **`seq` (F1, F5, F7).** `game.undone` is a game-stream row; a nudge is a
-    table-stream row. `docs/protocol.md` §4's measured warning ("a command that
-    writes on both streams reports the table-stream row in its ack `seq`") already
-    covers the clients, and each new event type gets its row in §5's catalog with
-    its stream named, which is where clients learn it.
+6. **`seq` (F5, F7).** `game.undone` is a game-stream row; a nudge is a
+   table-stream row. `docs/protocol.md` §4's measured warning about a command that
+   writes on both streams covers the clients, and each new event type gets its row
+   in §5's catalog with its stream named.
 
 ---
 
@@ -836,27 +679,16 @@ because "the kinds a client can drive to a verdict are `draw`, `endSeries` and
 `abandon`" becomes `draw`, `takeback`, `extend`, `shorten`, `endSeries`, `abandon`,
 and `swapSides`/`rematch` are what remains refused; §5 gains `table.listed`,
 `presence.nudged`, `game.undone`, `table.created.start`,
-`table.created.clocks.perMove`, the redaction rule and its "kept/nulled" table; §6
-gains the `?format=pgn` rendering and its cache rule; §7 gains the `list` bucket and
-the no-guard argument for `/api/live`; §9's gap list **shrinks** — `takeback`,
-`extend`, `shorten` leave it (each moves to the body with a test), `rematch` and
-`swapSides` stay, and the section gains the dark-log-redaction note if the repo wants
-it stated as a gap rather than a rule.
+`table.created.clocks.perMove`; §6 gains the `?format=pgn` rendering and its cache
+rule; §7 gains the `list` bucket and the no-guard argument for `/api/live`; §9's gap
+list **shrinks** — `takeback`, `extend`, `shorten` leave it (each moves to the body
+with a test), and `rematch` and `swapSides` stay.
 
-`docs/spec-gap.md` (decisions, numbered from 12): (12) a game that hides information
-redacts its *log read* while it runs and is whole afterwards — the deviation from
-"the log is public to anybody with a watch code"; (13) a `game.undone` row is a
-checkpoint row; (14) a per-move deadline does not roll over; (15) `extend`/`shorten`
-are game-scope and live in the module, `swapSides` remains refused because colours are
-derived; (16) the PGN export renders canonical SAN and imports are not PGN; (17) `start` is stored as a normalized FEN
-string in the `table.created` row; (18) `listed` is a column pair plus an index, i.e.
-an index on the log, cleared by finish and by sweep; (19) `watchers` in a listing is
-ephemeral live state, not a log row; (20) no client-side memory of seen squares in a
-dark game. A twenty-first came out of the build rather than out of this list: the
-engine's canonical SAN move text, with FIDE/UCI conversions and legacy-row replay.
-And the "Open questions" section gained answers for *is redaction proven*
-(yes, as of F1: `verify.sh` §10 and `test/module.test.js`), and *may seat 0 publish a
-table* (the organizer code, not the seat).
+`docs/spec-gap.md` records the decisions numbered from 12. Current entries cover the
+checkpoint row, pace, PGN, start storage, listing, watcher counts, move notation,
+idempotency, and the live-now directory. Clearly labeled removed-dark entries explain
+old saved logs; the open-questions section also records the organizer-code rule for
+publishing a table.
 
 `NEWCHESS_MILESTONE_PLAN.md` + `public/about.html`'s three tiers moved lines: the async pace
 arrived in its two-seat form and the manual pace is still open, `webhooks` and tournaments
@@ -877,7 +709,7 @@ a default with its policy sentence, matching the file's existing comment style.
 
 `scripts/bundle-sha256.txt` + §1's pairing gate: every new control (`pgn` export link,
 `start position` field, `move deadline` field, `nudge` button, the live-now strip) must be
-named by the rebuilt bundle, and the fog-dim class must have its css rule. That gate is the
+named by the rebuilt bundle. That gate is the
 repo's defence against a client change that never got rebuilt (`scripts/verify.sh:426-467`
 says so) and it had to be updated in the same commit as the markup, not after.
 
@@ -885,7 +717,7 @@ says so) and it had to be updated in the same commit as the markup, not after.
 
 ## Verification summary, feature by feature
 
-New `verify.sh` sections **10–16** (10 dark, 11 live now, 12 start position, 13
+`verify.sh` sections **10–16** (10 regular chess, 11 live now, 12 start position, 13
 export, 14 takeback, 15 pace, 16 nudge), each a single gate that prints `SKIP` with
 its reason when the box cannot run it — the file's own rule (line 7-8). Each feature
 also names its unit file (`test/module.test.js`, `test/rules.test.js`,
@@ -893,11 +725,9 @@ also names its unit file (`test/module.test.js`, `test/rules.test.js`,
 run on the container's Node as §0 does, because a suite on a different Node is worth
 what it proves about the runtime that ships.
 
-Two of them are load-bearing beyond their own feature and are the reason to ship
-this set rather than a set of UI garnish: §10 asserts the redaction the platform
-shipped and never proved, and §14 asserts that rows `1..k` digest the same before and
-after a feature that "undoes" something — the append-only claim, tested instead of
-asserted.
+Section §14 is load-bearing beyond its own feature: it asserts that rows `1..k`
+digest the same before and after a feature that "undoes" something — the append-only
+claim, tested instead of asserted. Section §10 covers the regular-chess wire gate.
 
 ---
 
@@ -915,9 +745,9 @@ asserted.
    *Fixed: the comment now names the envelope.*
 2. **The engine now uses canonical SAN with explicit FIDE/UCI conversions.** New
    rows carry all three forms; legacy coordinate rows remain readable and are
-   reconstructed during replay/export. Dark chess withholds SAN/FIDE because they
-   name the moving piece, while UCI remains coordinate-only.
-   *Recorded: #21 of `docs/spec-gap.md`, with the coupling stated there.*
+   reconstructed during replay/export. The removed variant's SAN/FIDE redaction is
+   labeled as removed history.
+   *Recorded: #21 of `docs/spec-gap.md`.*
 
 ## What is deliberately not in the set
 

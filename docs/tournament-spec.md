@@ -1,8 +1,8 @@
 Tournament design spec, pasted by the owner on 2026-11-29 and copied here as
-the design source for M2. Content is verbatim except that typographic
-punctuation was folded to plain ASCII (arrows, dashes, quotes, ellipses, box
-drawing, superscripts) to satisfy the repo's ASCII invariant; no wording was
-changed, and the line structure is upstream's.
+the design source for M2. Typographic punctuation was folded to plain ASCII
+(arrows, dashes, quotes, ellipses, box drawing, superscripts) to satisfy the
+repo's ASCII invariant. The design text is historical; current-build notes
+below describe regular chess.
 
 ---
 
@@ -20,7 +20,7 @@ Promises to players:
 2. **Nothing lives on your machine.** No account, cookie, localStorage, or IndexedDB. The only client state is one session token in `sessionStorage`, which dies with the tab.
 3. **Paste a code, land where you belong.** Any device, any time before expiry. Your code takes you to your current match, or to the bracket if you are waiting.
 4. **No surprise forfeits.** Deadlines exist only if the organizer chose them. They are shown before you join, counted down on screen, and overridable by the organizer. Quick matches have none.
-5. **Watchers are free and harmless.** Unlimited, anonymous, read-only, and never shown hidden information.
+5. **Watchers are free and harmless.** Unlimited, anonymous, read-only, and see the regular-chess projection; they never receive private player credentials.
 6. **No secret decisions.** Seeding, walkovers, overrides, and code reissues all appear in the public feed.
 
 ## 1. Model
@@ -38,7 +38,7 @@ Promises to players:
 
 **Pluggable modules**
 
-- **Game module:** `init(config)`, `apply(state, seat, move) -> events | error`, `view(state, role) -> projection`, `result(state)`. `view` is what keeps hidden information away from watchers and from the opponent. Assumes the game is turn-based or can pause as a whole when a seat is absent.
+- **Game module:** `init(config)`, `apply(state, seat, move) -> events | error`, `view(state, role) -> projection`, `result(state)`. `view` supplies the server-side, role-scoped projection. The only shipped chess variant is regular (`standard`). Assumes the game is turn-based or can pause as a whole when a seat is absent.
 - **Format module:** `seed(entrants) -> bracket`, `onMatchComplete(bracket, match, result) -> changes`, `standings(bracket)`. v1 ships single elimination (optional third-place match), double elimination, and round robin. Swiss and group-stage-into-knockout fit the same interface later.
 - **Match rules** (per tournament): series length per round (for example Bo3 with a Bo5 final), side assignment (alternate each game; first side to the higher seed or random), and tiebreaks.
 
@@ -87,7 +87,7 @@ One box accepts any code or a pasted link. The server's `resolve` call has no si
 
 **New tournament:** name, game and variant, format, series length per round, capacity (min and max), seeding (random, join order, or organizer-set), pace (live, async, manual), join mode (open or approval), start trigger (when full, organizer starts, or at a set time), optional "I'm also playing," and an optional webhook. Defaults make it quick.
 
-After creation, a **share panel** shows the Join link, code, and QR (plus the system share sheet), the Watch link, and the creator's own code. Because nothing is stored locally, the app tracks in memory whether the creator has copied their code. If not, `beforeunload` warns before the tab closes.
+After creation, a **share panel** shows the Join link, code, and QR (plus the system share sheet), the Watch link, and the creator's own code. Because nothing is stored locally, the app tracks in memory whether the creator has copied their code for the copy reminder. While a game is in play, `beforeunload` warns before the tab closes.
 
 ## 4. Tournament lifecycle
 
@@ -173,7 +173,7 @@ outbox(id, tournament_id, match_id, result_seq, processed_at)
 - **Players** use a WebSocket. The first frame is `enter{code}` or `hello{token, lastSeq}`; the reply is `session{token, caps}`, then a role-projected `snapshot` plus the tail of events. A session carries the entrant's tournament dashboard stream and, when seated, the match stream.
 - **Watchers** use SSE, with `Last-Event-ID` set to the stream `seq`, so a dropped connection resumes for free. The **tournament stream** carries only match-level changes (ready, started, game ended, ended), so a 64-match bracket stays cheap. **Per-move detail is on the match stream only**, opened when a watcher clicks into a match.
 - **Replay:** event ranges below the head are immutable, so `GET /w/{code}/m/{id}/events?from&to` is cacheable. Scrubbing and replay are nearly free.
-- **Fan-out:** serialize each public event once and write the same bytes to every watcher. A slow watcher is dropped to a resync instead of being buffered. An optional `watchDelay` (0, 30, or 60 seconds) helps streamed games with hidden information.
+- **Fan-out:** serialize each public event once and write the same bytes to every watcher. A slow watcher is dropped to a resync instead of being buffered. The optional `watchDelay` is a client-side render hold, not a server-side fan-out delay; it can keep a spectator from seeing a move before the players in the room react.
 - **Client storage:** exactly one item, the session token in `sessionStorage`. No cookies, no localStorage or IndexedDB, no service worker, no analytics ID. `Cache-Control: no-store` on the API.
 - **Session tokens:** random 128-bit, stored hashed, revoked on takeover, rotate, reissue, or leave, with a 24-hour idle expiry.
 
@@ -183,7 +183,7 @@ outbox(id, tournament_id, match_id, result_seq, processed_at)
 - **Guess odds:** a random guess at a 60-bit code hits roughly 1 in 1012 even with a million live codes. A 40-bit Join code, with 100,000 open ones, is about 1 in 107 per guess behind the rate limit.
 - **Join flooding:** capacity caps, approval mode, per-IP join rate limits, and rotating the Join code.
 - **Reissue transparency:** every reissue, override, and walkover is in the public feed. The affected entrant's live session is told immediately.
-- **Redaction:** `view()` runs server-side per role. Watchers never receive any credential.
+- **Redaction:** `view()` runs server-side per role. Watchers never receive private player credentials.
 - **Data minimization:** the DB holds game state, display names, and timestamps. IPs live only inside the rate-limit window. No cookies, no tracking.
 - **Display names:** free text, non-unique, per tournament, escaped on output. The UI disambiguates duplicates with the seed number.
 

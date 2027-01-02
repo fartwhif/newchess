@@ -88,6 +88,11 @@ main {
   background: #fff;
 }
 
+#greenDotsLabel {
+  min-height: 44px;
+  cursor: pointer;
+}
+
 .board3d {
   position: absolute;
   inset: 0;
@@ -360,6 +365,13 @@ form {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0 14px;
+}
+
+.botSetup {
+  grid-column: 1 / -1;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 4px;
 }
 
 .note {
@@ -944,21 +956,6 @@ form {
   box-shadow: inset 0 0 0 4px var(--bad);
 }
 
-/* Dark chess: a square the server's `lit` list does not name. The dim is the whole
-   statement. The board map carries `null` at that key, which paints a piece-free tile,
-   and this rule is what keeps "the server is not telling me about this square" from
-   reading as "this square is empty" - a viewer who could not tell those apart would
-   refuse to move into the dark.
-
-   Brightness rather than a box-shadow ring or a second background, because a square can
-   be dimmed AND selected, last-moved or checked at the same time: those three are all
-   `box-shadow` rules and `box-shadow` is one property, so a shadow here would replace
-   whichever highlight the board also painted. A filter composes with all of them and
-   dims the tile and the sprite together, which is what fog does. */
-.sq-unlit {
-  filter: brightness(0.42) saturate(0.55);
-}
-
 /* The promotion picker sits over the board, at the promotion row's own height,
    because the choice has to be made before the command goes. */
 #promotionPicker {
@@ -1016,7 +1013,6 @@ form {
 #nudgeLine,
 #connectionLine,
 #moveDue,
-#fogLine,
 #scoreRow,
 #delayLine,
 #botNote,
@@ -1737,7 +1733,24 @@ body.flow-active .flowPane { display: block; background: rgba(10, 12, 14, .22); 
 .consoleDialog { position: absolute; z-index: 7; top: 72px; right: 16px; bottom: 16px; width: min(440px, calc(100vw - 32px)); padding: 18px; overflow-y: auto; overscroll-behavior: contain; background: rgba(18, 20, 22, .97); border: 1px solid #8b765b; border-radius: 6px; box-shadow: 0 18px 60px rgba(0,0,0,.45); }
 .consoleDialogHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .consoleDialogHead h2 { margin: 0; font-size: 1.1rem; letter-spacing: .08em; text-transform: uppercase; }
-.consoleDialog #sidePanel, .consoleDialog #historyPanel, .consoleDialog #sharePanel, .consoleDialog #viewControls, .consoleDialog #watchControls, .consoleDialog #autoRow { margin: 0; padding: 12px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+.consoleDialog #sidePanel, .consoleDialog #historyPanel, .consoleDialog #sharePanel, .consoleDialog #viewControls, .consoleDialog #watchControls { margin: 0; padding: 12px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+
+.consolePlayHud #autoRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  color: #d8d0c4;
+  background: transparent;
+  border: 0;
+}
+
+.consolePlayHud #botNote {
+  margin: 0;
+  color: #d8d0c4;
+  font-size: .75rem;
+}
 .consoleDialog #viewControls { justify-content: flex-start; margin-bottom: 12px; }
 .consoleDialog #moveBar { margin: 0; }
 .flowPane.consoleFlow { z-index: 4; }

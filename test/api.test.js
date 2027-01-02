@@ -616,7 +616,7 @@ test("/api/version names the modules this process can play", async () => {
   assertNoStore(res, "version");
   const chess = res.json.games.find((g) => g.id === "chess");
   assert.ok(chess, `no chess module in ${res.text}`);
-  assert.equal(chess.variants.standard, "Standard");
+  assert.deepEqual(chess.variants, { standard: "Standard" });
 });
 
 test("a missing CODE_LOOKUPS_KEY is a startup failure, not a per-process key", async () => {
@@ -681,6 +681,9 @@ test("create refuses a name it cannot print, a clock it cannot run and a game it
   const badGame = await api("POST", "/api/create", { body: { name: "Matt", game: "checkers" } });
   assert.equal(badGame.status, 409, badGame.text);
   assert.equal(failureOf(badGame), "unknown_variant");
+  const badVariant = await api("POST", "/api/create", { body: { name: "Matt", game: "chess", variant: "dark" } });
+  assert.equal(badVariant.status, 409, badVariant.text);
+  assert.equal(failureOf(badVariant), "unknown_variant");
 });
 
 // The per-seat legal-move-dots knob. It is a PAINT decision, and the test below is
@@ -741,7 +744,7 @@ test("hints are per seat, travel to both chairs, and never touch legality", asyn
   assert.equal(seat0.turn, "white");
   assert.ok(
     Array.isArray(seat0.legalTargets) && seat0.legalTargets.length > 0,
-    "the sighted-blind seat still receives its legal targets - only the paint is withheld",
+    "the sighted-blind seat still receives its legal targets - only the paint is hidden",
   );
   assert.equal(
     seat0.legalTargets.length,
@@ -875,7 +878,7 @@ test("a watcher holds exactly one credential and sees no other kind", async () =
   assert.equal(watcher.status, 200, watcher.text);
   assert.equal(watcher.json.role, "watcher");
   assert.equal(watcher.json.seat, null);
-  assert.deepEqual(watcher.json.projection.codes.map((c) => c.kind), ["watch"], "the redaction is real");
+  assert.deepEqual(watcher.json.projection.codes.map((c) => c.kind), ["watch"], "a watcher holds no other credential");
   for (const kind of ["invite", "resume", "organizer"]) {
     assert.ok(!watcher.text.includes(codeOf(s.projection, kind)), `the answer leaks the ${kind} code`);
   }
@@ -2187,7 +2190,7 @@ test("GET /api/live lists every table the moment it is made, asking for nothing"
   assert.ok(row, `the listed table is not in ${JSON.stringify(res.json.tables.map((r) => r.name))}`);
   assert.deepEqual(
     Object.keys(row).sort(),
-    ["clocks", "createdAt", "expiresInDays", "format", "game", "gameNo", "hides", "lastPlayerAt", "line", "listedAt", "name", "seatNames", "seriesLen", "status", "variant", "watch", "watchers"],
+    ["clocks", "createdAt", "expiresInDays", "format", "game", "gameNo", "lastPlayerAt", "line", "listedAt", "name", "seatNames", "seriesLen", "status", "variant", "watch", "watchers"],
     "the row is exactly the fields the directory is allowed to show",
   );
   assert.equal(row.watch, codeOf(mine.projection, "watch"), "the click is the live watch code");
@@ -2202,7 +2205,6 @@ test("GET /api/live lists every table the moment it is made, asking for nothing"
   assert.ok(Number(row.listedAt) > 0, "and when it was listed, which is the ordering key");
   assert.ok(Number(row.expiresInDays) > 0 && Number(row.expiresInDays) <= 30, "days, not a raw timestamp");
   assert.equal(row.gameNo, 0, "a lobby's first game is not in play yet");
-  assert.equal(row.hides, false, "the module's answer about the variant, not a name match");
   assert.deepEqual(row.clocks, { wMs: null, bMs: null, perMoveMs: null }, "no pace on a table that set none");
   assert.ok(Number(row.createdAt) > 0, "when the table was made");
   assert.ok(Number(row.lastPlayerAt) > 0, "and when a player last acted on it");
@@ -2321,6 +2323,102 @@ test("a live row counts the subscribers of the table it names, and loads no acto
   assert.equal(dropped.watchers, 0, "and it is a live count, not a high-water mark");
 });
 
+// ------------------------------------------------ the per-game feed (/api/games)
+//
+// `GET /api/games` is the game-oriented sibling of `/api/live`: same
+// unauthenticated contract and the same limit clamping, but the unit is a GAME.
+// A game is on the feed only when its OWN log saw a `game.move` or a
+// `game.undone` in the last 24 hours, newest such activity first. A setup-only
+// game, a `game.ended`-only game and an old move never appear, and `completed`
+// is information on the row rather than a filter.
+
+/** The `/api/games` answer, asserting the route answered at all. */
+async function gameRows(qs) {
+  const res = await api("GET", `/api/games${qs ?? ""}`);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.ok(Array.isArray(res.json.games), `expected a games array: ${res.text}`);
+  return res;
+}
+
+function gameRowByName(json, name) {
+  return json.games.find((r) => r.name === name) ?? null;
+}
+
+test("GET /api/games lists a played game with its own game number and activity, asking for nothing", async () => {
+  // A real game played through the commands surface: started, then two moves.
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]], tableName: "Feed Played" });
+  const res = await gameRows();
+  assert.equal(res.headers["cache-control"], "no-cache", "a changing list is not cached");
+  const row = gameRowByName(res.json, "Feed Played");
+  assert.ok(row, `the played game is on the feed: ${JSON.stringify(res.json.games.map((r) => r.name))}`);
+  assert.equal(row.watch, p.watch, "the row carries the watch code the link needs");
+  assert.equal(row.tableId, p.id);
+  assert.equal(row.gameNo, 1, "the row names the game the activity belongs to");
+  assert.equal(row.game, "chess");
+  assert.equal(row.variant, "standard");
+  assert.equal(row.format, "single");
+  assert.equal(row.seriesLen, 1);
+  assert.deepEqual(row.seatNames, ["Matt", "Dana"]);
+  assert.equal(row.completed, false, "a game in play is not completed");
+  assert.ok(Number.isFinite(row.lastActivityAt) && row.lastActivityAt > 0, "the row says when it last moved");
+  assert.ok(row.lastActivityAt <= Date.now(), "and not in the future");
+  for (const key of ["line", "watchers", "clocks", "createdAt", "lastPlayerAt", "expiresInDays"]) {
+    assert.ok(key in row, `the row carries ${key} for the existing row UI`);
+  }
+  // `/api/live` is untouched by the new route: the same table is still a table
+  // row there, with its own shape.
+  const live = await liveRows();
+  assert.ok(liveRowByName(live.json, "Feed Played"), "the table is still on /api/live");
+  assert.ok(!("lastActivityAt" in liveRowByName(live.json, "Feed Played")), "and /api/live keeps its own row shape");
+});
+
+test("GET /api/games leaves a setup-only game out and clamps its limit like /api/live", async () => {
+  // A created table with no moves at all: game 1 exists, but nobody moved.
+  const s = await newTable({ tableName: "Feed Setup Only" });
+  await listThis(s);
+  const res = await gameRows();
+  assert.equal(gameRowByName(res.json, "Feed Setup Only"), null, "a game with no move or undo is not on the feed");
+
+  const wide = await gameRows("?limit=999");
+  assert.equal(wide.json.limit, 50, "?limit=999 is clamped to the same cap as /api/live");
+  assert.equal((await gameRows("?limit=0")).json.limit, 1, "and the same floor");
+  assert.equal((await gameRows("?limit=nonsense")).json.limit, 20, "and the same default for a non-number");
+  const capped = await gameRows("?limit=1");
+  assert.equal(capped.json.games.length <= 1, true, "the limit caps the rows");
+});
+
+test("a finished game with a recent move stays on the feed; completed is informational", async () => {
+  // A single-game table played to a result: the move is recent, the game over.
+  const p = await playedPair({ moves: [["e2", "e4"]], tableName: "Feed Finished" });
+  const resign = await send(p.id, p.matt, { type: "resign" }, { label: "feedResign" });
+  assert.equal(resign.status, 200, resign.text);
+  const series = await store.loadSeries(p.id, 1);
+  assert.ok(series.endedAt !== null, "the fixture really ended the game");
+  const res = await gameRows();
+  const row = gameRowByName(res.json, "Feed Finished");
+  assert.ok(row, "a completed game with a recent move is still listed");
+  assert.equal(row.completed, true, "and the row says it is completed");
+  assert.ok(Number.isFinite(row.startedAt) && row.startedAt > 0, "the row carries its game start");
+  assert.ok(Number.isFinite(row.lastActivityAt) && row.lastActivityAt >= row.startedAt, "activity follows setup");
+  assert.ok(row.result && typeof row.result === "object", "completion metadata is available for the row");
+  assert.equal(row.endedAt, Number((await store.loadSeries(p.id, 1)).endedAt), "the row names its own end");
+  assert.ok(!liveRowByName((await liveRows()).json, "Feed Finished"), "completion still removes the table from /api/live");
+  assert.equal((await store.loadTable(p.id)).table.listed, false, "completion clears the live-list column but not feed inclusion");
+  assert.equal((await store.loadTable(p.id)).table.includeInSet, true, "completion preserves inclusion");
+  // `playedPair` fixtures are built through `rawTable`, which mints watch and
+  // resume codes but no organizer code; an explicit unlist therefore has to go
+  // through a freshly minted organizer credential. The organizer code is scoped
+  // to seat 0 (the create path's own shape), and entering it takes the seat,
+  // which is what makes the session a player session the verb can act on.
+  const organizer = await rawCode(p.id, "organizer", 0);
+  const admitted = await enterAs(organizer, "Matt");
+  assert.equal(admitted.status, 200, admitted.text);
+  const off = await send(p.id, admitted.json.token, { type: "setListed", on: false }, { label: "feedUnlist" });
+  assert.equal(off.status, 200, off.text);
+  assert.equal(gameRowByName((await gameRows()).json, "Feed Finished"), null, "an organizer unlist excludes the game");
+});
+
 test("the directory's rows tell the phases apart, and /tables serves the app", async () => {
   // The phantom this gate exists for: a table whose COLUMN still said `live`
   // after its own log had moved on, and a row a reader could not tell apart
@@ -2373,8 +2471,11 @@ test("the directory's rows tell the phases apart, and /tables serves the app", a
   assert.equal(page.headers["cache-control"], "no-cache", "a page over a live list is not cached");
   assert.ok(page.text.includes('id="tablesPane"'), "the served page carries the pane");
   assert.ok(page.text.includes('id="tablesList"'), "and the box the view paints into");
-  assert.ok(page.text.includes('id="inpTableSearch"'), "and the controls");
-  assert.ok(page.text.includes('id="selTableSort"') && page.text.includes('id="selTableFilter"'));
+  assert.ok(page.text.includes('id="inpTableSearch"'), "and the search box");
+  assert.ok(page.text.includes('id="btnTablesRefresh"'), "and the refresh button");
+  // The page is the game feed now: the old table sort/filter selects are gone,
+  // because the server's activity order is the list and completed is not a filter.
+  assert.ok(!page.text.includes('id="selTableSort"') && !page.text.includes('id="selTableFilter"'));
   const bundle = /main\.[0-9a-f]{8}\.js/.exec(page.text);
   assert.ok(bundle, "the page names its bundle");
   assert.ok(fs.existsSync(path.join(PUBLIC_DIR, bundle[0])), `the named bundle ${bundle[0]} ships`);
@@ -2589,7 +2690,11 @@ test("TimeControl names the pace the table was created with, and [FEN] only for 
   assert.ok(file2.text.includes('[Result "*"]'), "a game with no game.ended row has no result");
   const created = (await api("GET", `/w/${watch}/events`)).json.events.find((e) => e.type === "table.created");
   assert.equal(created.payload.start, start, "the normalized string is in the row the export reads");
-  assert.equal((await api("GET", `/w/${watch}/events?g=1`)).json.redacted, undefined, "a standard-variant read gains no redaction keys");
+  const wholeLog = await api("GET", `/w/${watch}/events?g=1`);
+  assert.deepEqual(Object.keys(wholeLog.json).sort(), ["events", "head", "ok", "stream"]);
+  assert.equal("redacted" in wholeLog.json, false);
+  assert.equal("note" in wholeLog.json, false);
+  assert.equal("withheld" in wholeLog.json, false);
 });
 
 test("a start position chess cannot be is refused with the module's own sentence", async () => {
@@ -2635,7 +2740,7 @@ test("a start position chess cannot be is refused with the module's own sentence
   assert.equal(fileStd.status, 400, "nothing has been played yet: " + fileStd.text);
 });
 
-// ------------------------------------------------- pace, takeback, dark (F6/F5/F1)
+// ------------------------------------------------------ pace, takeback (F6/F5)
 
 test("a per-move deadline is a pace of its own, and the flag needs no bank to fall on", async () => {
   const s = await newTable({ tableName: "Correspondence", sides: "fixed", clock: { perMoveMs: 5000 } });
@@ -2781,87 +2886,84 @@ test("extend and shorten move both chairs' banks by the same grant, or refuse", 
   assert.equal(bare.json.message, "that table has no clock to extend");
 });
 
-test("a dark game's log is redacted while it runs and whole the moment it ends", async () => {
-  const s = await newTable({ tableName: "Dark", variant: "dark", sides: "fixed", clock: { wMs: 120000, bMs: 120000 } });
+test("game and table log reads return whole event rows with the standard response shape", async () => {
+  const s = await newTable({ tableName: "Whole rows", sides: "fixed", clock: { wMs: 120000, bMs: 120000 } });
   const watch = codeOf(s.projection, "watch");
   const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
   assert.equal(dana.status, 200, dana.text);
-  const played = await send(s.tableId, s.token, { type: "move", gameNo: 1, from: "e2", to: "e4" }, { label: "darkmove" });
+  const played = await send(s.tableId, s.token, { type: "move", gameNo: 1, from: "e2", to: "e4" }, { label: "whole-move" });
   assert.equal(played.status, 200, played.text);
-  const log = await api("GET", `/w/${watch}/events?g=1`);
-  assert.equal(log.json.redacted, true, "the read says it hid something");
-  assert.equal(typeof log.json.note, "string", "in one sentence");
-  const mv = log.json.events.find((e) => e.type === "game.move");
-  assert.ok(mv, JSON.stringify(log.json.events.map((e) => e.type)));
-  for (const key of ["piece", "san", "fide", "captures", "ep", "castle", "promotes", "double", "check", "mate", "stalemate", "posKey", "castling", "epTarget"]) {
-    assert.equal(mv.payload[key], null, `${key} is null on a running dark game's row`);
-  }
-  assert.equal(mv.payload.from, "e2", "the skeleton stays: a log that cannot say where a piece left cannot be replayed");
-  assert.equal(mv.payload.to, "e4");
-  assert.equal(mv.payload.ply, 1);
-  assert.ok(mv.payload.clocks, "including the clocks");
-  const seated = await api("GET", `/w/${watch}/events?g=1`, { token: s.token });
-  assert.equal(seated.json.redacted, true, "a player reading their own game's log is told the same thing a stranger is");
-  assert.equal(seated.json.events.find((e) => e.type === "game.move").payload.san, null);
-  const table = await api("GET", `/w/${watch}/events`);
-  assert.equal(table.json.redacted, undefined, "the table stream is never redacted");
-  const pinned = await api("GET", `/w/${watch}/events?g=1&from=1&to=1`);
-  assert.equal(pinned.headers["cache-control"], "no-cache", "a below-head range that is hiding something is not pinned: the day it ends the same url answers whole rows");
-  const file = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
-  assert.equal(file.status, 409, file.text);
-  assert.equal(failureOf(file), "bad_command");
-  assert.equal(file.json.message, "that game is still hidden - the file would say more than the board is telling you");
+  const playedMove = played.json.events.find((e) => e.type === "game.move");
+  assert.ok(playedMove, "the command ack returns the whole move row");
+  assert.equal(playedMove.seq, 2, "game.started is seq 1 and the move is seq 2");
 
+  for (const read of [
+    () => api("GET", `/w/${watch}/events?g=1`),
+    () => api("GET", `/w/${watch}/events?g=1`, { token: s.token }),
+    () => api("GET", `/w/${watch}/events?g=1`, { token: dana.json.token }),
+  ]) {
+    const log = await read();
+    assert.equal(log.status, 200, log.text);
+    assert.deepEqual(Object.keys(log.json).sort(), ["events", "head", "ok", "stream"]);
+    const mv = log.json.events.find((e) => e.type === "game.move");
+    assert.ok(mv, JSON.stringify(log.json.events.map((e) => e.type)));
+    assert.equal(mv.payload.from, "e2");
+    assert.equal(mv.payload.to, "e4");
+    assert.equal(mv.payload.ply, 1);
+    assert.equal(mv.payload.san, "e4");
+    assert.equal(mv.payload.fide, "e2e4");
+    assert.equal(mv.payload.uci, "e2e4");
+    assert.equal(mv.payload.piece, "pawn-white");
+    assert.equal(mv.payload.captures, false);
+    assert.equal(mv.payload.check, false);
+    assert.equal(mv.payload.mate, false);
+    assert.equal(typeof mv.payload.posKey, "string");
+    assert.ok(mv.payload.clocks, "the whole row keeps its clocks");
+    assert.deepEqual(mv, playedMove, "every reader gets the command's whole move row");
+  }
+  // `game.started` is seq 1 and `game.move` is seq 2. While the game is running,
+  // the move's one-row range reaches the head and must remain revalidated.
+  const openRange = await api("GET", `/w/${watch}/events?g=1&from=2&to=2`);
+  assert.equal(openRange.status, 200, openRange.text);
+  assert.equal(openRange.headers["cache-control"], "no-cache");
+  assert.deepEqual(openRange.json.events, [playedMove]);
+
+  const table = await api("GET", `/w/${watch}/events`);
+  assert.deepEqual(Object.keys(table.json).sort(), ["events", "head", "ok", "stream"]);
   const viewer = (await api("GET", `/w/${watch}/view?g=1`)).json.projection;
   const seat0 = (await api("GET", `/w/${watch}/view?g=1`, { token: s.token })).json.projection;
   const seat1 = (await api("GET", `/w/${watch}/view?g=1`, { token: dana.json.token })).json.projection;
-  assert.ok(Array.isArray(seat1.lit), "a dark board names the squares that side can see");
-  assert.ok(Array.isArray(viewer.lit), "and a watcher is handed a vision list too");
-  assert.deepEqual(viewer.lit, seat1.lit, "a watcher sees the side to move's eyes, never the union of both");
-  assert.notDeepEqual(seat0.lit, seat1.lit, "and the two chairs are handed different boards");
-  assert.notDeepEqual(seat0.board, seat1.board);
-  assert.ok(Object.values(seat0.board).includes(null), "an unlit square is null, never an omitted key and never blank");
-  assert.equal(seat0.check, null, "the seat that is not to move is not told whether IT is in check");
-  assert.equal(seat1.check, false, "and the mover is told the truth");
-  // Dark chess hands the mover its WHOLE list: a hidden-information game hides
-  // the other side's pieces, not the mover's own aims, so vision may withhold
-  // exactly one thing about a target - whether something stands on a square the
-  // mover cannot see.
-  const standard = await playedPair({ moves: [["e2", "e4"]], tableName: "Not Dark" });
-  const stdView = (await api("GET", `/w/${standard.watch}/view?g=1`)).json.projection;
-  const stdTargets = stdView.legalTargets;
-  assert.equal(seat1.legalTargets.length, stdTargets.length, "a dark mover is handed the same list a sighted one is");
-  for (const t of stdTargets) {
-    assert.equal(typeof t.captures, "boolean", "and a sighted game still answers the capture question");
+  assert.deepEqual(viewer.board, seat0.board, "the watcher and the side to move share the full board");
+  assert.deepEqual(seat1.board, seat0.board, "both chairs get the same full board");
+  assert.equal(Object.keys(seat0.board).length, 64);
+  assert.equal(Object.values(seat0.board).includes(null), false);
+  assert.equal(typeof seat0.check, "boolean");
+  assert.equal(seat0.check, seat1.check);
+  assert.equal(viewer.check, seat0.check);
+  assert.deepEqual(viewer.legalTargets, seat1.legalTargets);
+  assert.deepEqual(seat0.legalTargets, []);
+  for (const target of seat1.legalTargets) {
+    assert.equal(typeof target.captures, "boolean");
+    assert.equal(typeof target.promotes, "boolean");
+    assert.equal(typeof target.san, "string");
+    assert.equal(typeof target.fide, "string");
   }
-  for (const t of seat1.legalTargets) {
-    if (!seat1.lit.includes(t.to)) {
-      assert.equal(t.captures, null, `a target on an unlit square (${t.to}) does not say whether something stands there`);
-    }
-    assert.equal(typeof t.promotes === "boolean", true, "the mover's own pieces stay named");
-  }
-  assert.equal(stdView.lit, undefined, "a game that hides nothing ships no vision list at all");
-  assert.equal(stdView.check, false, "and its check is still a boolean");
-  const stdLog = await api("GET", `/w/${standard.watch}/events?g=1&from=1&to=1`);
-  assert.equal(stdLog.json.redacted, undefined, "and its log is not redacted");
-  assert.equal(stdLog.headers["cache-control"], "public, max-age=31536000, immutable", "nor does its below-head range stop being pinnable");
 
-  const over = await send(s.tableId, dana.json.token, { type: "resign" }, { label: "darkend" });
+  const over = await send(s.tableId, dana.json.token, { type: "resign" }, { label: "whole-end" });
   assert.equal(over.status, 200, over.text);
   const afterLog = await api("GET", `/w/${watch}/events?g=1`);
-  assert.equal(afterLog.json.redacted, undefined, "the end of a game is never redacted");
-  assert.equal(afterLog.json.note, undefined);
+  assert.deepEqual(Object.keys(afterLog.json).sort(), ["events", "head", "ok", "stream"]);
   const wholeRow = afterLog.json.events.find((e) => e.type === "game.move");
-  assert.equal(wholeRow.payload.san, "e4", "whole rows, to every reader");
+  assert.equal(wholeRow.payload.san, "e4");
   assert.equal(wholeRow.payload.piece, "pawn-white");
-  const afterPinned = await api("GET", `/w/${watch}/events?g=1&from=1&to=1`);
-  assert.equal(afterPinned.headers["cache-control"], "public, max-age=31536000, immutable", "and now the range is pinnable");
+  const afterPinned = await api("GET", `/w/${watch}/events?g=1&from=2&to=2`);
+  assert.equal(afterPinned.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.deepEqual(afterPinned.json.events, [playedMove], "the ended game's sealed range returns the stored whole row");
   const afterFile = await api("GET", `/w/${watch}/events?g=1&format=pgn`);
   assert.equal(afterFile.status, 200, afterFile.text);
   assert.equal(afterFile.headers["cache-control"], "no-cache", "a finished table can rematch back to live");
-  assert.ok(afterFile.text.includes("1.e4"), "the file is whole too");
+  assert.ok(afterFile.text.includes("1.e4"));
   assert.ok(afterFile.text.includes('[Result "1-0"]'), "black resigned, so white wins");
-  assert.equal((await api("GET", `/w/${watch}/events?g=1`, { token: s.token })).json.redacted, undefined, "including to the seat that played the game");
 });
 
 test("a client-supplied X-Forwarded-For cannot split the per-IP bucket", async () => {
@@ -3035,51 +3137,29 @@ test("the finished-table gate does not block rotateCode or an organizer's unlist
   assert.equal(failureOf(mv), "game_over", "a move on a finished table is still refused");
 });
 
-test("a finished dark table stops hiding its opening position", async () => {
-  // The hiding rule keys on the table's STATUS: a table that has stopped
-  // playing has nobody left with an advantage to protect, and the opening
-  // position goes public with the log. But the actor's belief about the status
-  // is a cache of the row, and a read that arrives through a FRESH handle (a
-  // preview, a door page, a log read on a table whose actor was evicted) asked
-  // the rule with the CACHED status - still `live` - so a finished table kept
-  // withholding its start from exactly the readers that had no actor to update
-  // the cache. Reproduced on a real dark table driven to its last word.
-  const s = await newTable({
-    tableName: "Dark finish",
-    variant: "dark",
-    sides: "fixed",
-    start: "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
-  });
+test("a pasted start stays in previews and event rows through play and a resignation", async () => {
+  const start = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+  const s = await newTable({ tableName: "Start throughout", sides: "fixed", start });
+  const watch = codeOf(s.projection, "watch");
   const dana = await enterAs(codeOf(s.projection, "invite"), "Dana");
   assert.equal(dana.status, 200, dana.text);
-  // While it runs, the start is withheld from the preview.
-  const running = await api("POST", "/api/resolve", { body: { code: codeOf(s.projection, "watch") } });
+
+  const running = await api("POST", "/api/resolve", { body: { code: watch } });
   assert.equal(running.status, 200, running.text);
-  assert.equal(running.json.preview.start, null, "a running dark table withholds its start");
-  // Drive it to its last word: one legal move, then a resign by the seat not
-  // to move (the simplest end this position allows).
-  const matt = s.token;
-  const first = await send(s.tableId, matt, { type: "move", from: "e2", to: "e3" }, { label: "e2e3" });
-  assert.equal(first.status, 200, `opening move failed: ${first.text.slice(0, 120)}`);
-  const over = await send(s.tableId, dana.json.token, { type: "resign" }, { label: "resignfin" });
+  assert.equal(running.json.preview.start, start);
+  const created = (await api("GET", `/w/${watch}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.equal(created.payload.start, start);
+
+  const first = await send(s.tableId, s.token, { type: "move", from: "e2", to: "e3" }, { label: "start-e2e3" });
+  assert.equal(first.status, 200, first.text);
+  const over = await send(s.tableId, dana.json.token, { type: "resign" }, { label: "start-resign" });
   assert.equal(over.status, 200, over.text);
-  const after = await api("POST", "/api/resolve", { body: { code: codeOf(s.projection, "watch") } });
+  const after = await api("POST", "/api/resolve", { body: { code: watch } });
   assert.equal(after.status, 200, after.text);
-  assert.equal(after.json.preview.status, "finished", "the table is finished");
-  assert.notEqual(after.json.preview.start, null, "a finished dark table's start is public again");
-  assert.match(after.json.preview.start, /w - -/, "and it is the position the table opened from");
-  // The same rule from a handle that has never seen the table: a log read on a
-  // table whose actor was evicted (or a second process) builds a fresh hiding
-  // handle from the row, and the row's status is the truth the rule must ask
-  // with. A cached `live` there would keep withholding a finished table's
-  // start - the one reader class the actor's own cache cannot help.
-  const { hidingFor } = await import("../dist/hiding.js");
-  const { loadTable } = await import("../dist/store.js");
-  const row = await loadTable(s.tableId);
-  assert.equal(row.table.status, "finished", "the row says finished");
-  const fresh = hidingFor({ id: row.table.id, gameId: row.table.gameId, variant: row.table.variant });
-  assert.equal(await fresh.startIsSecret(row.table.status), false, "a fresh handle stops hiding a finished table's start");
-  assert.equal(await fresh.keysForTable(row.table.status), null, "and the table stream answers whole rows");
+  assert.equal(after.json.preview.status, "finished");
+  assert.equal(after.json.preview.start, start);
+  const createdAfter = (await api("GET", `/w/${watch}/events`)).json.events.find((e) => e.type === "table.created");
+  assert.equal(createdAfter.payload.start, start);
 });
 
 test("a PGN header value with a quote or brace is escaped, not emitted raw", async () => {

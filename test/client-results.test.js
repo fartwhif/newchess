@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { foldEventInto } from "../client/build/history.js";
 import { foldTableEvent, startGame } from "../client/build/results.js";
+import { gameInPlay } from "../client/build/types.js";
 
 const base = {
   seatColor: { 0: "white", 1: "black" },
@@ -44,6 +45,18 @@ const base = {
 function event(type, payload, seq = 1) {
   return { seq, ts: seq, actor: "server", type, payload };
 }
+
+test("the leave warning applies only to a seated player in a live game", () => {
+  const seated = { ...base, myRole: "player", mySeat: 0 };
+  assert.equal(gameInPlay(seated), true);
+  assert.equal(gameInPlay({ ...seated, myRole: "watcher", mySeat: null }), false);
+  assert.equal(gameInPlay({ ...seated, mySeat: null }), false);
+  assert.equal(gameInPlay({ ...seated, table: { ...base.table, status: "lobby" } }), false);
+  assert.equal(gameInPlay({ ...seated, table: { ...base.table, status: "intermission", intermission: true } }), false);
+  assert.equal(gameInPlay({ ...seated, table: { ...base.table, status: "finished", seriesResult: { reason: "seriesComplete", winnerSeat: 0 } } }), false);
+  assert.equal(gameInPlay(foldEventInto(seated, event("game.ended", { reason: "resign", winnerSeat: 1 }))), false);
+  assert.equal(gameInPlay(foldTableEvent(seated, event("game.started", { gameNo: 2 }))), true);
+});
 
 test("the mating mover is the winner for either colour mapping", () => {
   for (const [seat, colors] of [[0, { 0: "white", 1: "black" }], [1, { 0: "black", 1: "white" }]]) {

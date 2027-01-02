@@ -14,7 +14,7 @@ const RELOCATIONS: Record<string, string> = {
   sidePanel: "consoleGameContent",
   viewControls: "consoleToolsContent",
   watchControls: "consoleToolsContent",
-  autoRow: "consoleToolsContent",
+  autoRow: "consolePlayHud",
   historyPanel: "consoleReplayContent",
   sharePanel: "consoleShareContent",
   moveBar: "consoleMoveContent",
@@ -29,6 +29,7 @@ const RELOCATIONS: Record<string, string> = {
 };
 const PANELS = ["consoleGamePanel", "consoleToolsPanel", "consoleMovePanel", "consoleReplayPanel", "consoleSharePanel"];
 const PANE_IDS = ["doorPane", "newPane", "tablesPane", "lobbyPane", "appPane", "flowPane", "doorStatus"];
+const SETUP_PANES = ["doorPane", "newPane", "tablesPane", "lobbyPane", "flowPane"];
 
 interface ConsoleActions {
   classic(): void;
@@ -50,6 +51,7 @@ export class Console3D {
   private readonly actions: ConsoleActions;
   private active = false;
   private readonly paneVisibility = new Map<string, boolean>();
+  private hasProjection = false;
 
   constructor(focus: FocusCursor, actions: ConsoleActions) {
     this.focus = focus;
@@ -89,6 +91,7 @@ export class Console3D {
     if (this.active === active) return;
     if (active) {
       this.paneVisibility.clear();
+      this.hasProjection = false;
       for (const id of PANE_IDS) {
         const element = byId(id);
         if (element) this.paneVisibility.set(id, element.classList.contains("hidden"));
@@ -115,11 +118,14 @@ export class Console3D {
 
   render(projection: Projection): void {
     if (!this.active) return;
+    this.hasProjection = true;
     const table = tableOf(projection);
     const seated = projection.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1);
     replaceText(byId("consoleStatus"), seated ? projection.status || table.name : table.name);
     show("consolePlayHud", seated || projection.myRole === "watcher");
-    show("btnConsoleGame", seated);
+    // Watchers cannot move or rematch, but the Game panel is still their route
+    // to the headline, status and completed-game result without the flow modal.
+    show("btnConsoleGame", seated || projection.myRole === "watcher");
     this.registerControls();
   }
 
@@ -189,6 +195,20 @@ export class Console3D {
   }
 
   private exit(): void {
+    // The entry snapshot predates a game or setup screen opened in 3D. Capture
+    // the visible console panes before moving them back to their 2D parents.
+    // With no game or setup screen, keep the original pre-3D door/menu state.
+    const setupVisible = SETUP_PANES.some((id) => {
+      const element = byId(id);
+      return element !== null && !element.classList.contains("hidden");
+    });
+    if (this.hasProjection || setupVisible) {
+      for (const id of PANE_IDS) {
+        const element = byId(id);
+        if (element) this.paneVisibility.set(id, element.classList.contains("hidden"));
+      }
+    }
+    this.hasProjection = false;
     for (const original of [...this.originals.values()].reverse()) {
       original.marker.parentNode?.replaceChild(original.element, original.marker);
     }

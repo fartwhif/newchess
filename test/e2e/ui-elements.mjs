@@ -1,5 +1,5 @@
 // Every UI element, to the utmost: the door's controls, the new-table card,
-// the in-game panels, the history scrubber, the share panel, the auto card and
+// the in-game panels, the history scrubber, the share panel, the bot controls and
 // the focus ring - each driven through its REAL handler in a real browser.
 // Nothing here mocks a server or a button: every check is a press, a fill or
 // a read of the page's own state after a real interaction.
@@ -580,41 +580,53 @@ try {
   check(vacated, "leave vacates the seat and says so");
   check((await vis(A, "#takeBackRow")) === "visible", "the take-back row offers the seat again");
 
-  // ============================================================ the auto player card
-  // A's last table is left behind (the leave above vacated its seat, and the tab
-  // is still on that board); a fresh table with one seat gives the auto player an
-  // open seat to claim, so the card shows and the button seats the bot.
+  // ============================================================ Play vs bot
+  // Only this new-game entry exposes autoplayer setup. Ordinary new-table and
+  // friend flows keep it hidden, and the table screen has no setup card.
   await A.goto(BASE, { waitUntil: "domcontentloaded" });
   await A.waitForSelector("#liveList > *", { timeout: 15000 });
+  await A.click("#btnPlayFriend");
+  check((await vis(A, "#botSetup")) === "hidden", "Play a friend does not show autoplayer setup");
+  await A.click("#btnDoorBack");
   await A.click("#btnNewTable");
-  await sleep(400);
+  check((await vis(A, "#botSetup")) === "hidden", "New table does not show autoplayer setup");
+  await A.click("#btnDoorBack");
+  await A.click("#btnPlayBot");
+  check((await vis(A, "#botSetup")) === "visible", "Play vs bot reveals autoplayer setup in the new table form");
+  check((await vis(A, "#autoRow")) === "hidden", "autoplayer controls are not on the table screen before creation");
+  check((await val(A, "#inpBotName")) === "Auto", "the bot's name field arrives prefilled");
+  check((await val(A, "#inpBotStyle")) === "chessLlama", "the style select arrives on chessLlama");
+  check((await val(A, "#inpLlamaDifficulty")) === "intermediate", "the difficulty select arrives on intermediate");
+  check((await vis(A, "#llamaDifficultyRow")) === "visible", "the Chess Llama difficulty control is included");
+  const styleOptions = await A.evaluate(() => [...document.querySelectorAll("#inpBotStyle option")].map((o) => o.value));
+  check(styleOptions.join(",") === "blind,greedy,cautious,flashy,chessLlama", `the style select carries the four personalities and Chess Llama (${styleOptions.join(",")})`);
+  await A.selectOption("#inpBotStyle", "blind");
+  check((await vis(A, "#llamaDifficultyRow")) === "hidden", "difficulty is hidden for non-Chess-Llama styles");
+  await A.selectOption("#inpBotStyle", "chessLlama");
   await A.fill("#inpMyName", "Alice");
   await A.fill("#inpTableName", `auto-${RUN}`);
   await A.locator("#inpSides").selectOption("fixed");
   await A.click("#btnCreate");
   await waitFn(A, () => !document.querySelector("#appPane")?.classList.contains("hidden"), 15000);
-  await sleep(800);
-  check((await vis(A, "#autoRow")) === "visible", "the auto card shows while a seat is open");
-  check((await A.evaluate(() => document.querySelector("#autoRow")?.contains(document.querySelector("#btnAuto")))), "the auto button lives inside the card");
-  check((await val(A, "#inpBotName")) === "Auto", "the bot's name field arrives prefilled");
-  check((await val(A, "#inpBotStyle")) === "blind", "the style select arrives on blind");
-  const styleOptions = await A.evaluate(() => [...document.querySelectorAll("#inpBotStyle option")].map((o) => o.value));
-  check(styleOptions.join(",") === "blind,greedy,cautious,flashy,chessLlama", `the style select carries the four personalities and Chess Llama (${styleOptions.join(",")})`);
-  await A.click("#btnAuto");
   await waitFn(A, () => (document.querySelector("#botNote")?.textContent ?? "").includes("auto is sitting"), 15000);
-  check(true, `the auto player seats itself (${await text(A, "#botNote")})`);
+  check(true, `Play vs bot starts the auto player (${await text(A, "#botNote")})`);
+  check((await vis(A, "#autoRow")) === "visible", "the table screen shows only the running bot status and stop action");
+  check((await A.evaluate(() => document.querySelector("#autoRow")?.contains(document.querySelector("#btnAuto")))), "the stop button lives in the running bot row");
+  check((await A.evaluate(() => !document.querySelector("#autoRow")?.querySelector("input, select"))), "the table screen has no autoplayer setup fields");
   check((await text(A, "#btnAuto"))?.includes("stop"), "the button flips to stop while the bot runs");
-  // the bot plays a move on its own
   await waitFn(A, () => document.querySelectorAll("#moveList .moveRow").length >= 1 || (document.querySelector("#plyLine")?.textContent ?? "").match(/[1-9]/), 20000);
   check(true, "the bot eventually moves");
   await A.click("#btnAuto");
-  await waitFn(A, () => (document.querySelector("#botNote")?.textContent ?? "").length === 0 || !(document.querySelector("#botNote")?.textContent ?? "").includes("sitting"), 15000);
-  check(!(await text(A, "#btnAuto"))?.includes("stop"), "the button flips back after stopping");
+  await waitFn(A, () => (document.querySelector("#autoRow")?.classList.contains("hidden") ?? true), 15000);
+  check((await vis(A, "#autoRow")) === "hidden", "stopping the bot removes its table-screen controls");
+  await A.reload();
+  await waitFn(A, () => !document.querySelector("#appPane")?.classList.contains("hidden"), 15000);
+  check((await vis(A, "#autoRow")) === "hidden", "ordinary table reload has no autoplayer controls");
 
   // ============================================================ the quick-match pane
-  // The door's fourth verb opens the pool pane. Every button row ships hidden in
+  // The quick-match verb opens the pool pane. Every button row ships hidden in
   // the markup; `open()` earns the join row. The tab still holds the
-  // auto-card table's stored session, and a reload resumes THAT board instead of
+  // table's stored session, and a reload resumes THAT board instead of
   // the door, so the walk clears the stored session first - the same recovery a
   // dead session gets - and then waits for the door itself.
   await A.evaluate(() => sessionStorage.removeItem("newchess"));

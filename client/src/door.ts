@@ -30,6 +30,7 @@ import { openScanner } from "./scanner.js";
 import { LISTED_LINE, LiveStrip } from "./live.js";
 import { suggestNamePermutation, type NamePermutation } from "./names.js";
 import { StartBuilder } from "./startbuilder.js";
+import { asStyle } from "./personality.js";
 import { decodeSession, describePace, type Preview } from "./types.js";
 
 export interface DoorResult {
@@ -38,6 +39,8 @@ export interface DoorResult {
   /** What this tab holds now, which decides what it may store and nag about. */
   kind: "resume" | "watch";
   session: Record<string, unknown>;
+  /** The opponent chosen on Play vs bot, absent for every other entry path. */
+  bot?: { name: string; seed: number; style: string; llamaDifficulty: string };
 }
 
 export interface DoorHooks {
@@ -92,6 +95,7 @@ export class Door {
   private nameTyped = false;
   /** The exact name this file last wrote there; "" before the first suggestion. */
   private suggestedTableName = "";
+  private botMode = false;
 
   constructor(hooks: DoorHooks) {
     this.hooks = hooks;
@@ -115,7 +119,7 @@ export class Door {
       });
     }
     on("btnNewTable", () => {
-      this.show("new");
+      this.show("new", "friend");
     });
     on("btnDoorBack", () => {
       this.show("door");
@@ -133,6 +137,12 @@ export class Door {
         if (needs && len instanceof HTMLInputElement && !len.value) {
           len.value = "3";
         }
+      });
+    }
+    const botStyle = byId("inpBotStyle");
+    if (botStyle instanceof HTMLSelectElement) {
+      botStyle.addEventListener("change", () => {
+        show("llamaDifficultyRow", asStyle(botStyle.value) === "chessLlama");
       });
     }
     const clock = byId("inpClock");
@@ -166,11 +176,13 @@ export class Door {
     // alike). Wiring them a second time here would put TWO listeners on every
     // tip button, and one press would toggle the pin on and straight back off.
 
-    // The door's four big verbs. The first three are wired here; main.ts wires
-    // quick match. Each is a plain button with its own pane or navigation.
+    // The door's play and code verbs. Each is a plain button with its own pane
+    // or navigation; main.ts wires quick match.
     on("btnPlayFriend", () => {
-      this.show("new");
-      focusField("inpMyName");
+      this.show("new", "friend");
+    });
+    on("btnPlayBot", () => {
+      this.show("new", "bot");
     });
     on("btnJoinCode", () => {
       focusField("inpCode");
@@ -194,10 +206,11 @@ export class Door {
     });
   }
 
-  /** Which face of the door is up: the code box, or the new-table form. */
-  show(which: "door" | "new"): void {
+  /** Which face of the door is up, and which opponent the new-table form uses. */
+  show(which: "door" | "new", mode: "friend" | "bot" = "friend"): void {
     show("doorPane", which === "door");
     show("newPane", which === "new");
+    this.setGameMode(which === "new" ? mode : "friend");
     clear(this.previewBox);
     show("doorPreview", false);
     // Every tip pinned open by a press is closed whenever the face switches:
@@ -228,6 +241,16 @@ export class Door {
     // runs on a resume that bounced back to the door and on *back*, which is as
     // fresh as a visitor needs and is not a poll.
     this.live.open();
+  }
+
+  private setGameMode(mode: "friend" | "bot"): void {
+    this.botMode = mode === "bot";
+    show("botSetup", this.botMode);
+    const style = byId("inpBotStyle");
+    show(
+      "llamaDifficultyRow",
+      this.botMode && style instanceof HTMLSelectElement && asStyle(style.value) === "chessLlama",
+    );
   }
 
   /**
@@ -371,14 +394,6 @@ export class Door {
     if (startLine !== null) {
       lines.push(startLine);
     }
-    // Hidden information is news for the same reason, and it comes from the preview
-    // (`hides`), not from this file knowing which variant names mean fog: the module
-    // declares that it hides, the preview reports that, and a door that guessed from
-    // the variant string would show a dark table as an ordinary one the day a second
-    // hiding variant appeared.
-    if (preview.hides === true) {
-      lines.push("hidden information - you see only what your pieces can see");
-    }
     // Whether the table is already findable without this code is news about the
     // table, not about the code: an invite into a listed table points at a game
     // anybody could have found from the door anyway, and that is worth knowing
@@ -506,6 +521,14 @@ export class Door {
     const start = value("inpStart").trim();
     const variant = value("inpVariant") || "chess:standard";
     const [game, variantName] = variant.includes(":") ? variant.split(":") : ["chess", variant];
+    const bot = this.botMode
+      ? {
+          name: value("inpBotName").trim() || "Auto",
+          seed: seedFrom(value("inpSeed")),
+          style: value("inpBotStyle") || "chessLlama",
+          llamaDifficulty: value("inpLlamaDifficulty") || "intermediate",
+        }
+      : undefined;
     this.busy = true;
     try {
       const res = await createTable({
@@ -524,7 +547,7 @@ export class Door {
         hooks.onStatus(doorMessage(res.code, res.message), "error");
         return;
       }
-      hooks.onEnter({ code: null, kind: "resume", session: res });
+      hooks.onEnter({ code: null, kind: "resume", session: res, ...(bot ? { bot } : {}) });
     } finally {
       this.busy = false;
     }
@@ -587,6 +610,19 @@ function describeStart(preview: Preview): string | null {
   return typeof preview.start === "string" && preview.start !== ""
     ? "starts from a position you pasted, not the standard one"
     : null;
+}
+
+function seedFrom(raw: string): number {
+  const trimmed = raw.trim();
+  if (trimmed === "") return Math.floor(Math.random() * 4294967296);
+  const asNumber = Number(trimmed);
+  if (Number.isInteger(asNumber) && asNumber >= 0 && asNumber <= 4294967295) return asNumber >>> 0;
+  let h = 2166136261;
+  for (const ch of trimmed) {
+    h ^= ch.codePointAt(0) ?? 0;
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
 }
 
 function on(id: string, fn: () => void): void {

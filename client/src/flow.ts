@@ -1,6 +1,5 @@
 import { byId, formatClock, replaceText, show } from "./display.js";
 import {
-  codesOf,
   colorOfSeat,
   runningClock,
   tableOf,
@@ -16,7 +15,7 @@ export type FlowOutcome = "requeued" | "removed" | "gone";
 
 interface FlowState {
   screen: FlowScreen;
-  setup: "friend" | "code" | "watch" | null;
+  setup: "friend" | "bot" | "code" | "watch" | null;
   deadlineAt: number | null;
   pool: { waiting: number; paired: number } | null;
   joined: boolean;
@@ -29,7 +28,7 @@ interface FlowState {
 }
 
 interface FlowHooks {
-  onMode(mode: "quick" | "friend" | "code" | "watch"): void;
+  onMode(mode: "quick" | "friend" | "bot" | "code" | "watch"): void;
   onMatch?(active: boolean): void;
   onMenu(): void;
   onJoin(): void;
@@ -101,7 +100,7 @@ export class FlowController {
     this.hooks.onMenu();
   }
 
-  openSetup(setup: "friend" | "code" | "watch"): void {
+  openSetup(setup: "friend" | "bot" | "code" | "watch"): void {
     this.hooks.onMatch?.(false);
     this.stopTimers();
     this.stopClock();
@@ -230,7 +229,6 @@ export class FlowController {
     this.paint();
     this.paintClocks();
     this.paintOffer();
-    this.paintResume();
     if (nextIntro !== null) this.scheduleIntro();
     if (this.active) this.startClock();
   }
@@ -263,7 +261,6 @@ export class FlowController {
     this.paint();
     this.paintClocks();
     this.paintOffer();
-    this.paintResume();
     this.startClock();
   }
 
@@ -286,6 +283,7 @@ export class FlowController {
     });
     on("btnFlowQuick", () => this.openQuick());
     on("btnFlowFriend", () => this.openSetup("friend"));
+    on("btnFlowBot", () => this.openSetup("bot"));
     on("btnFlowCode", () => this.openSetup("code"));
     on("btnFlowWatch", () => this.openSetup("watch"));
     on("btnFlowBack", () => this.openMenu());
@@ -499,16 +497,6 @@ export class FlowController {
     show("flowOffer", true);
   }
 
-  private paintResume(): void {
-    const projection = this.lastProjection;
-    let code: string | null = null;
-    if (projection?.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1)) {
-      code = codesOf(projection).find((entry) => entry.kind === "resume" && entry.seat === projection.mySeat)?.code ?? null;
-    }
-    replaceText(byId("flowResume"), code ? `resume code: ${code}` : "");
-    show("flowResume", Boolean(code) && this.active && (this.state.screen === "match" || this.state.screen === "result"));
-  }
-
   private sound(): void {
     if (this.state.muted || !this.audio) return;
     void this.audio.resume();
@@ -526,6 +514,11 @@ export class FlowController {
 }
 
 function resultPaint(projection: Projection, table: TableInfo): ResultPaint | null {
+  // A watcher has no rematch or ready action to collect. Keep the completed
+  // projection on the non-blocking match screen instead of reopening a modal
+  // result over the board on every projection update. The console's Game panel
+  // still exposes the watcher's status and result details.
+  if (projection.myRole === "watcher") return null;
   const series = table.seriesResult;
   if (series) {
     return { outcome: seriesOutcome(table), reason: series.reason, series: `${table.wins[0]} - ${table.wins[1]}` };

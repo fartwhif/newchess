@@ -54,12 +54,12 @@ const DAY_MS = 86_400_000;
 /** A fresh joinable table, with a real (base32) id and no codes to speak of. */
 async function newTable(opts) {
   const o = opts || {};
-  const id = codes.makeTableId();
+  const id = o.id ?? codes.makeTableId();
   await store.createTable({
     id,
     name: o.name ?? "store test",
-    gameId: "chess",
-    variant: "standard",
+    gameId: o.gameId ?? "chess",
+    variant: o.variant ?? "standard",
     config: { seatColor: { 0: "white", 1: "black" } },
     status: o.status ?? "lobby",
     format: o.format ?? "single",
@@ -77,6 +77,15 @@ async function newTable(opts) {
     // counts directory rows is counting its own fixtures rather than the sweep.
     listed: o.listed,
   });
+  return id;
+}
+
+/** A table row and its created event, written directly so legacy stored shapes can be tested. */
+async function storedTable(variant, createdPayload) {
+  const id = codes.makeTableId();
+  const payload = createdPayload ?? { tableId: id, game: "chess", variant };
+  await newTable({ id, gameId: payload.game ?? "chess", variant });
+  await store.appendEvents(id, store.tableStream(id), 1, [ev("table.created", payload)]);
   return id;
 }
 
@@ -156,6 +165,26 @@ test("a created table is joinable and starts at seq 1 with two seats", async () 
   await assert.rejects(() => store.loadSeries(id, 1), store.NotFound);
   await assert.rejects(() => store.headSeq(store.gameStream(id, 4)), store.NotFound);
   await assert.rejects(() => store.loadTable("ABCDEFGH"), store.NotFound);
+});
+
+// ------------------------------------------------- legacy stored variants
+
+test("stored chess rows and event payloads normalize their removed variant to standard", async () => {
+  const id = await storedTable("dark");
+  const loaded = await store.loadTable(id);
+  assert.equal(loaded.table.variant, "standard", "an old chess row remains readable as regular chess");
+  const listed = await store.listListed(50);
+  assert.equal(listed.find((row) => row.id === id).variant, "standard", "the directory uses the same normalization");
+  const rows = await store.readEvents(store.tableStream(id), 1, 1);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].payload.variant, "standard", "the stored table.created payload is normalized on every read");
+  assert.equal(rows[0].payload.game, "chess");
+
+  // Normalization is scoped to chess: another game keeps its own variant name.
+  const otherId = await storedTable("other", { tableId: "OTHER01", game: "go", variant: "other" });
+  assert.equal((await store.loadTable(otherId)).table.variant, "other");
+  const otherRows = await store.readEvents(store.tableStream(otherId), 1, 1);
+  assert.equal(otherRows[0].payload.variant, "other");
 });
 
 // ------------------------------------------------------------------- commits

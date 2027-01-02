@@ -13,9 +13,9 @@ server projections rather than deciding chess rules.
 - Play single games, best-of-N, or play-N series with alternate, random, or fixed
   seat colours. Use a time bank, a per-move deadline, both, or neither. Start a
   series from a validated FEN.
-- Play `standard` or `dark` chess through API game `chess`; the browser labels these
-  `chess:standard` and `chess:dark`. Dark mode filters boards and redacts event reads
-  while information is hidden.
+- Play regular chess only through API game `chess`; the browser uses `chess:standard`.
+  The former `dark` variant is removed, and old saved chess rows and event payloads
+  are read as `standard`.
 - Standard chess supports castling, en passant, promotion, checkmate, stalemate,
   threefold repetition, the fifty-move rule, resignation, agreement draws, and
   server-enforced timeouts.

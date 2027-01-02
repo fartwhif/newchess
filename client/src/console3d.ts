@@ -115,6 +115,8 @@ export class Console3D {
       show("btnConsoleMenu", true);
       show("btnConsoleTools", true);
       show("btnConsoleGame", false);
+      show("btnConsoleHelp", true);
+      show("btnConsoleFullscreen", true);
       replaceText(byId("consoleStatus"), "Choose a game");
       this.registerControls();
     } else {

@@ -126,6 +126,9 @@ function consoleDom() {
   for (const id of ["consoleUI", "appPane", "flowPane", "newPane", "tablesPane", "lobbyPane", "doorStatus", "board3d", "promotionPicker", "moveBar"]) {
     elements.get(id).classList.add("hidden");
   }
+  for (const id of ["btnConsoleGame", "btnConsoleMove", "btnConsoleFlip", "btnConsoleReplay", "btnConsoleShare", "btnConsoleHelp", "btnConsoleFullscreen"]) {
+    elements.get(id).classList.add("hidden");
+  }
   elements.get("doorPane").classList.remove("hidden");
 }
 
@@ -135,6 +138,16 @@ function makeConsole() {
     help() {}, fullscreen() {}, mute() {},
   });
 }
+
+test("the game chooser keeps Help and Fullscreen available", () => {
+  consoleDom();
+  const console3d = makeConsole();
+  console3d.setActive(true);
+  assert.equal(hidden("btnConsoleHelp"), false);
+  assert.equal(hidden("btnConsoleFullscreen"), false);
+  assert.equal(hidden("btnConsoleGame"), true);
+  assert.equal(hidden("btnConsoleReplay"), true);
+});
 
 test("leaving 3D restores the original door when no game was rendered", () => {
   consoleDom();

@@ -1726,7 +1726,8 @@ body.flow-active .flowPane { display: block; background: rgba(10, 12, 14, .22); 
 .consoleTopbar { position: absolute; z-index: 5; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 16px; min-height: 56px; padding: 10px 16px; background: rgba(10, 14, 18, .92); border-bottom: 1px solid #8b765b; }
 .consoleBrand { color: #d8b47c; letter-spacing: .14em; }
 .consoleStatus { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d8d0c4; }
-.consoleNav { display: flex; flex-wrap: wrap; gap: 8px; }
+.consoleNav { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; scrollbar-width: thin; }
+.consoleNav::-webkit-scrollbar { height: 6px; }
 .consoleButton, .consoleDialog .btn { min-height: 40px; padding: 8px 12px; color: #f4efe6; background: #25292c; border: 1px solid #8b765b; border-radius: 3px; font: inherit; cursor: pointer; }
 .consoleScrim { position: absolute; z-index: 6; inset: 56px 0 0; width: 100%; height: calc(100% - 56px); padding: 0; background: rgba(5, 8, 10, .25); border: 0; }
 .consoleDialog { position: absolute; z-index: 7; top: 72px; right: 16px; bottom: 16px; width: min(440px, calc(100vw - 32px)); padding: 18px; overflow-y: auto; overscroll-behavior: contain; background: rgba(18, 20, 22, .97); border: 1px solid #8b765b; border-radius: 6px; box-shadow: 0 18px 60px rgba(0,0,0,.45); }

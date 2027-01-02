@@ -64,6 +64,7 @@ import {
   streamIdFromLabel,
   tableOf,
   tableStreamId,
+  gameInPlay,
   type Client,
   type CommandOutcome,
   type Projection,
@@ -1193,11 +1194,11 @@ class Page implements Client {
     void this.fillGames();
     this.wireInterface();
     window.addEventListener("beforeunload", (ev: BeforeUnloadEvent) => {
-      // In-memory only, on purpose: the nag is about *this* tab's unsaved code. A
-      // browser that persisted the flag would keep nagging about a code the user
-      // copied an hour ago.
-      const info = this.info;
-      if (info && info.role === "player" && info.code && !this.resumeCopied) {
+      // Warn only while this tab is seated in a game in play. Copying the resume
+      // code does not end the game; lobbies, intermissions, finished games and
+      // watchers have no active game to protect.
+      const playing = this.belief !== null && !this.scrub && gameInPlay(this.belief);
+      if (playing) {
         ev.preventDefault();
         ev.returnValue = "";
       }

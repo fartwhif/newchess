@@ -98,7 +98,6 @@ function gameRow(g: GameListRow): HTMLElement {
     seats,
     g.series,
     g.completed ? "completed" : "in progress",
-    g.hides ? "hidden information" : null,
     `last activity ${formatAgo(Date.now() - g.lastActivityAt)}`,
     g.watchers > 0 ? `${g.watchers} watching` : "nobody watching yet",
   ].filter((s): s is string => s !== null);

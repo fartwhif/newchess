@@ -71,11 +71,7 @@ const T = (from, to, san, flags = {}) => {
     san,
     fide: san,
     uci: `${from}${to}${promotion}`,
-    // `null` is not `false`: a dark seat's per-target `captures` is null when the target
-    // square is one this viewer cannot see. The helper passes it through, because a check
-    // that coerced it to false could not assert the thing that matters - that a null is
-    // neither rewarded nor punished.
-    captures: flags.captures === null ? null : flags.captures === true,
+    captures: flags.captures === true,
     ep: flags.ep === true,
     castle: flags.castle === true,
     promotes: flags.promotes === true,
@@ -221,40 +217,6 @@ check("a non-array is null", chooseTarget(undefined, countingRng(1), "greedy", B
 check("a missing board is not a crash", chooseTarget(TAKE_BAIT, countingRng(1), "greedy", undefined).san, "Bxh8");
 check("an unknown style name is not a crash", chooseTarget(TAKE_BAIT, countingRng(1), "sideways", BOARD).san, "Bxh8");
 
-// ------------------------------------------------------------ the dark seat's handicap
-// A variant that hides information answers `captures: null` for a target square this
-// viewer cannot see. The claim this section keeps is the one a reviewer cannot guess
-// from the code: an unknown is neither a bonus nor a penalty. Pricing the unlit square
-// as empty would PENALISE the mover for not seeing what stands there, and assuming a
-// capture would PAY them for a guess. So an unseen capture scores exactly what a quiet
-// move scores, in every style, and the seeded draw - not the flag - breaks the tie.
-// The quiet partner here is a king shuffle, because a pawn push already scores below a
-// quiet move in this vocabulary (moving a pawn off its square costs the pawn), and a
-// tie has to be a tie.
-{
-  const stated = T("c7", "h8", "Bxh8", { captures: true }); // bishop(3) onto the queen(9)
-  const unknown = T("c7", "h8", "Bxh8", { captures: null }); // same move, fog on the target
-  const quiet = [T("g1", "h1", "Kgh1")]; // a quiet move every style scores 0/20
-  for (const style of ["greedy", "flashy", "cautious"]) {
-    check(`${style} neither rewards nor punishes an unseen capture (low draw)`,
-      chooseTarget([unknown, ...quiet], () => 0.01, style, BOARD).san, "Bxh8");
-    check(`${style} neither rewards nor punishes an unseen capture (high draw)`,
-      chooseTarget([unknown, ...quiet], () => 0.99, style, BOARD).san, "Kgh1");
-    // The control: the same pair with the capture STATED is not a tie for the two styles
-    // that price material, so the tie above is the null doing its job and not the flag
-    // being ignored. (`cautious` ties by design: it ranks every capture below quiet play.)
-    if (style !== "cautious") {
-      check(`${style} still chases the stated capture`,
-        chooseTarget([stated, ...quiet], () => 0.99, style, BOARD).san, "Bxh8");
-    }
-  }
-  // A dark board also names nothing at an unlit square (`null`, not `"blank"`, not a
-  // missing key). Nothing may price one as an empty square it checked: the flag decides.
-  const foggy = boardWith({ c7: "bishop-white", a2: "pawn-white", g1: "king-white", h8: null });
-  check("greedy scores an unseen capture the same on a foggy board",
-    chooseTarget([unknown, ...quiet], () => 0.99, "greedy", foggy).san, "Kgh1");
-}
-
 // ---------------------------------------------------------- the style table and its labels
 check("the four heuristic styles remain unchanged", STYLE_IDS.join(","), "blind,greedy,cautious,flashy");
 check("Chess Llama style identifier", CHESS_LLAMA_STYLE, "chessLlama");
@@ -327,7 +289,6 @@ check("takeback uses the post-undo ply", chessLlamaPrompt(standardProjection, [.
 check("takeback rejects an inconsistent history", chessLlamaPrompt(standardProjection, [...moveEvents, { seq: 5, type: "game.undone", payload: { ply: 0, taken: 1 } }], "white").ok, false);
 check("long history retains the latest 255 moves", chessLlamaPrompt(standardProjection, Array.from({ length: 260 }, (_, index) => ({ seq: index + 1, type: "game.move", payload: { uci: "e2e4" } })), "white", 10).prompt.split(" ").length, 10);
 check("custom start is rejected", chessLlamaPrompt({ table: { ...standardProjection.table, start: "8/8/8/8/8/8/8/K6k w - - 0 1" } }, [], "white").ok, false);
-check("dark chess is rejected", chessLlamaPrompt({ table: { ...standardProjection.table, variant: "dark" } }, [], "white").ok, false);
 check("the standard start constant is normalized", CHESS_LLAMA_STANDARD_START.startsWith("rnbqkbnr/pppppppp/"), true);
 check("Chess Llama difficulties", CHESS_LLAMA_LEVELS.join(","), "hard,intermediate,easy,veryEasy");
 check("difficulty aliases", [chessLlamaLevel("0"), chessLlamaLevel("Very Easy"), chessLlamaLevel("bad")].join(","), "hard,veryEasy,intermediate");

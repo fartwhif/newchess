@@ -21,7 +21,6 @@ import { decodeAnyCode, hmacLookup } from "./codes.js";
 import { getLobby, WAIT_POLL_MS } from "./lobby.js";
 import { getModule, isModuleError, listModules, type ExportContext } from "./games/index.js";
 import { gameStream, listGames, listListed, loadTable, readEvents, tableStream } from "./store.js";
-import { hidingFor, REDACTION_NOTE } from "./hiding.js";
 
 /**
  * The transports: one Express app plus a WebSocket server sharing it.
@@ -455,17 +454,7 @@ function lineFor(row: {
 
 // --------------------------------------------------------------- log reads
 
-/**
- * The row-level facts a log read may need from the table itself - which game it is, which
- * variant hides what, whose name holds which colour - without loading its actor: two
- * indexed reads, no fold. A route that already holds the actor still uses these rather than
- * the actor's private state for the table's IDENTITY, because the actor's belief about the
- * row is a cache of the row, and the hiding rule must be answerable from the truth it guards
- * (the actor's own copy is used only for its statuses, which it changes in its own turn).
- *
- * `id` is on the returned row on purpose: it is half of what a `Hiding` handle is built from
- * (`src/hiding.ts`), so a route that holds this holds the rule's whole input.
- */
+/** Load the table and seat names needed by game export. */
 async function tableMeta(tableId: string): Promise<{
   table: { id: string; name: string; gameId: string; variant: string; status: string; clockWMs: number | null; clockBMs: number | null; clockPMs: number | null };
   seats: { seat: number; displayName: string | null }[];
@@ -904,12 +893,8 @@ export function createApp(publicDir: string): AppHandle {
           variant: r.variant,
           format: r.format,
           seriesLen: r.seriesLen,
-          // Which game of the series is in play (0 for a lobby's first game),
-          // and whether this table's variant hides information - the MODULE's
-          // answer, never a name match, the same question `preview` asks with
-          // `hides`. Both were in `pending` and unreachable without parsing it.
+          // Which game of the series is in play (0 for a lobby's first game).
           gameNo: Number(env.gameNo) || 0,
-          hides: getModule(r.gameId)?.hidesInformation?.(r.variant) === true,
           seatNames: r.seatNames,
           line: lineFor(r),
           // Ephemeral like `seatPresent`, and deliberately 0 rather than null when
@@ -993,7 +978,6 @@ export function createApp(publicDir: string): AppHandle {
           createdAt: r.createdAt,
           lastPlayerAt: r.lastPlayerAt,
           expiresInDays: Math.max(0, Math.ceil((r.expiresAt - now) / 86_400_000)),
-          hides: getModule(r.game)?.hidesInformation?.(r.variant) === true,
         });
       }
       res.setHeader("Cache-Control", "no-cache");
@@ -1078,27 +1062,7 @@ export function createApp(publicDir: string): AppHandle {
           }
         }
         const gameStreamId = gameStream(tableId, gameNo);
-        // The hiding rule, asked once and used twice below: while this game's rows are
-        // still withheld its file does not exist at all, and the moment they are not
-        // withheld is exactly the moment its bytes are forever. Both are the same fact -
-        // `keysForGame` answers null the instant the rows are public - and the file is
-        // the one rendering that COULD not be per-reader, so it gets served only when
-        // there is nothing left to hide.
-        const hiding = hidingFor(meta.table);
-        const hidden = await hiding.keysForGame(meta.table.status, gameNo);
-        if (hidden !== null) {
-          fail(
-            res,
-            409,
-            "bad_command",
-            "that game is still hidden - the file would say more than the board is telling you",
-          );
-          return;
-        }
-        // The file IS the game, so a `?from`/`?to` window is not honoured here: a
-        // file that starts at ply 9 is not a file anyone can open. The rows are the
-        // whole-truth read, which is what `eventsFrom` answers: a renderer must never be
-        // handed a withheld null it would then write out as a move nobody can read.
+        // The file is the whole game; a `?from`/`?to` window is not honoured here.
         const rows = await actor.eventsFrom(gameStreamId, 1, null);
         const file = mod.exportFile(
           exportContext(
@@ -1133,13 +1097,7 @@ export function createApp(publicDir: string): AppHandle {
         return;
       }
 
-      // ---- the JSON log. The rows, the head and the withholding are all answered by ONE
-      // read of ONE stream: `readRows` is the only place the hiding rule touches a range,
-      // so the `redacted` flag, the sentence that explains it, the cache header and the
-      // bytes below them are one answer rather than three questions asked next to each
-      // other. A route that asked the rule separately could describe rows it had not
-      // withheld anything from as `redacted`, and could pin a range whose rendering was
-      // about to flip.
+      // ---- the JSON log. One read answers the rows and their head.
       const namedGame = Number.isInteger(askedGame) && askedGame > 0 ? askedGame : 0;
       const streamId = namedGame > 0 ? gameStream(tableId, namedGame) : tableStream(tableId);
       const read = await actor.readRows(streamId, from, to);
@@ -1150,31 +1108,18 @@ export function createApp(publicDir: string): AppHandle {
       if (req.query.download !== undefined) {
         res.setHeader("Content-Disposition", `attachment; filename="newchess-${tableId}.json"`);
         res.setHeader("Cache-Control", "no-cache");
-        const body0 = read.withheld
-          ? { tableId, stream: streamId, from, to, redacted: true, note: REDACTION_NOTE, events }
-          : { tableId, stream: streamId, from, to, events };
-        res.status(200).type("json").send(JSON.stringify(body0, null, 1));
+        res.status(200).type("json").send(JSON.stringify({ tableId, stream: streamId, from, to, events }, null, 1));
         return;
       }
       // A range that reaches the head can still change; a range below it is immutable,
-      // which is what lets a replay scrub without re-fetching. A HIDING table's rows are
-      // not pinned even below the head: the stored bytes do not change, but their
-      // RENDERING flips the moment the game ends or the table stops playing, and a cache
-      // that had kept the withheld copy would go on serving a finished game as though it
-      // were still in play.
-      const sealed = to !== null && to < read.head && !read.withheld;
+      // which is what lets a replay scrub without re-fetching.
+      const sealed = to !== null && to < read.head;
       const stableHead = sealed ? to : read.head;
       res.setHeader(
         "Cache-Control",
         sealed ? "public, max-age=31536000, immutable" : "no-cache",
       );
-      send(
-        res,
-        200,
-        read.withheld
-          ? { ok: true, stream: streamId, head: stableHead, redacted: true, note: REDACTION_NOTE, events }
-          : { ok: true, stream: streamId, head: stableHead, events },
-      );
+      send(res, 200, { ok: true, stream: streamId, head: stableHead, events });
     }),
   );
 
@@ -1248,11 +1193,7 @@ export function createApp(publicDir: string): AppHandle {
       // recovery for a connection that ended before its snapshot, and the
       // subscriber has to leave the actor's fan-out when the write fails.
       try {
-        // The catch-up tail is the same rendering this reader's sockets are being given
-        // live, so it goes through the reader's read and not the whole-truth one: a watcher
-        // who reconnects mid hidden-information game must not get the withheld plies back
-        // whole from the gap-fill alone, which would make the log they hold depend on the
-        // moment they happened to drop.
+        // The catch-up tail is the same rows this reader's sockets are given live.
         const tail =
           lastEventId < head ? (await actor.readRows(streamId, lastEventId + 1, head)).rows : [];
         for (const e of tail) {

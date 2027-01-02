@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.3a3f7072.js"></script>
+	<script defer src="/main.82fbc0a5.js"></script>
 </head>
 
 <body>
@@ -448,11 +448,6 @@
 							<label class="field fieldControlled" for="inpVariant">game type
 								<select class="inp" id="inpVariant">
 									<option value="chess:standard">Chess - standard</option>
-									<!-- The fallback for a door that never reached `/api/version`: `fillVariants`
-									     clears and rebuilds this box from the server's own registry, so this line
-									     is what a visitor sees when that read failed, and it has to name the same
-									     variant the registry names. -->
-									<option value="chess:dark">chess - Dark</option>
 								</select>
 							</label>
 							<label class="field fieldControlled" for="inpMoveDeadline">move deadline (minutes)
@@ -649,10 +644,6 @@
 				<label class="field fieldControlled hidden" for="inpPaceMinutes" id="paceRow">minutes to offer
 					<input class="inp" id="inpPaceMinutes" type="number" min="1" max="1440" value="5">
 				</label>
-				<!-- A spectator of a game that hides information is not missing anything: they are
-				     seeing the one point of view watching was ever meant to give. The line says which
-				     eyes they are looking through, because the alternative is a board that looks broken. -->
-				<p id="fogLine" class="hidden"></p>
 				<p id="connectionLine"></p>
 			</section>
 
@@ -673,7 +664,7 @@
 				<div class="flowCard"><p class="flowKicker">New Chess</p><h1>Choose a game</h1><p>One table, two seats, and a board in the room.</p></div>
 				<div class="flowGrid">
 					<button class="flowMode" id="btnFlowQuick" type="button"><span>Quick match</span><small>One pool. Random seats. Ready check.</small></button>
-					<button class="flowMode" id="btnFlowFriend" type="button"><span>Play a friend</span><small>Standard or Dark chess. Series and clock.</small></button>
+					<button class="flowMode" id="btnFlowFriend" type="button"><span>Play a friend</span><small>Regular chess. Series and clock.</small></button>
 					<button class="flowMode" id="btnFlowBot" type="button"><span>Play vs bot</span><small>Choose the bot's style and difficulty.</small></button>
 					<button class="flowMode" id="btnFlowCode" type="button"><span>Join with code</span><small>Paste the code somebody gave you.</small></button>
 					<button class="flowMode" id="btnFlowWatch" type="button"><span>Watch</span><small>Browse the tables in play.</small></button>
@@ -741,8 +732,6 @@
 					<li><b>legal-move dots</b> - little dots that show where a piece can go. A
 						chess aid, not a rule; each seat can have its own. The view controls can
 						hide them in this tab without changing the table's setup.</li>
-					<li><b>dark</b> - you see only what your pieces can see; a piece that walks
-						into the dark is gone from your board until it shows itself.</li>
 					<li><b>listed</b> - the table shows up in the live-now list and /tables, so
 						anybody can find and watch it without a code.</li>
 					<li><b>watch delay</b> - your view lags 30 or 60 seconds behind so a spectator

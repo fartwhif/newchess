@@ -1,9 +1,8 @@
 Table design spec, pasted by the owner on 2026-11-29 and copied here as the
-design source this repo implements. Content is verbatim
-except that typographic punctuation was folded to plain ASCII (arrows,
-dashes, quotes, ellipses, box drawing, superscripts) to satisfy the repo's
-ASCII invariant; no wording was changed, and the line structure is upstream's
-so a diff against the pasted text stays meaningful.
+design source this repo implements. Typographic punctuation was folded to plain
+ASCII (arrows, dashes, quotes, ellipses, box drawing, superscripts) to satisfy
+the repo's ASCII invariant. The design text is historical; current-build notes
+below describe regular chess.
 
 ---
 
@@ -22,7 +21,8 @@ With no accounts and no client storage, **the code is the identity**. Codes are 
   - `view(state, role) -> projection`
   - `result(state)`
 
-  `view` is what keeps hidden information away from watchers.
+  `view` supplies the server-side projection for each role. The only shipped
+  chess variant is regular (`standard`).
 
 ## 2. Codes: three kinds, three verbs
 
@@ -98,7 +98,7 @@ sessions(token_hash PK, table_id, role, seat, generation, idle_expires_at)
 - **Players** use a WebSocket. The first frame is `enter{code}` or `hello{token, lastSeq}`; the server replies with `session{token, seat}`, then `snapshot` plus the tail of events.
 - **Watchers** use SSE at `/w/{code}/stream`, with `Last-Event-ID` set to the seq. Resume-after-drop is built in.
 - **Replay:** event ranges below the head are immutable, so `GET /w/{code}/events?from&to` is cacheable. Scrubbing and replay come nearly free.
-- **Fan-out:** serialize each public event once and write the same bytes to every watcher. A slow watcher is dropped to a resync instead of being buffered. An optional `watchDelay` (0, 30, or 60 seconds) helps with streamed games that have hidden information.
+- **Fan-out:** serialize each public event once and write the same bytes to every watcher. A slow watcher is dropped to a resync instead of being buffered. The optional `watchDelay` is a client-side render hold, not a server-side fan-out delay; it can keep a spectator from seeing a move before the players in the room react.
 - **Client storage:** exactly one item, the session token in `sessionStorage`, which dies with the tab. No cookies, no localStorage or IndexedDB, no analytics ID, and `Cache-Control: no-store` on the API.
 - **Session tokens:** random 128-bit, stored hashed, revoked on takeover, rotate, or leave, with a 24h idle expiry.
 
@@ -106,7 +106,7 @@ sessions(token_hash PK, table_id, role, seat, generation, idle_expires_at)
 
 - **Rate limits:** resolve and enter attempts are limited per IP with a token bucket, **never locked per table**, since a per-table lockout would let an attacker lock out the real player. Misses return uniform responses and timing.
 - **Guess odds:** even with a million live tables, a random guess at a Resume code hits roughly 1 in 1012.
-- **Redaction:** watchers never receive Invite or Resume codes, and `view()` redaction is enforced server-side.
+- **Redaction:** watchers never receive private player codes, and role-scoped projections are enforced server-side.
 - **Data minimization:** the DB holds game state, display names, and timestamps. IPs exist only inside the rate-limit window.
 - **Display names:** free text, per table, non-unique, and escaped on output. They are labels, not identity.
 

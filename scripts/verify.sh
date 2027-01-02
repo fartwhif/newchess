@@ -4,10 +4,11 @@
 # Reads CHESS_HOST and GATEWAY_SSH from .env; no hostname in this file.
 #
 # § map: 0 unit suite | 1 artifacts | 2 sqlite | 3 tunnel | 4 codes | 5 transport | 6 rules |
-# 7 public path | 8 races | 9 nginx | 10 dark | 11 live | 12 start position | 13 export |
+# 7 public path | 8 races | 9 nginx | 10 chess | 11 live | 12 start position | 13 export |
 # 14 takeback | 15 pace | 16 nudge | 17 interface. Sections 0-9 are the table platform's own;
-# 10-16 are the seven features, in the order their plan ships them (F3 §12, F7 §16, F5 §14,
-# F6 §15, F1 §10, F4 §13, F2 §11); 17 is the simple-interface round. The numbering follows
+# 10 is the regular-chess wire gate; 11-16 are the six remaining features, in the order their
+# plan ships them (F3 §12, F7 §16, F5 §14, F6 §15, F4 §13, F2 §11); 17 is the simple-interface
+# round. The numbering follows
 # §0-9 so a new gate appends, the shipping order does not, and README's § map says the same.
 # Each section is one gate, and a section that cannot be run in this environment prints SKIP
 # and says why - never a silent pass.
@@ -986,12 +987,12 @@ ok "every live table's rows are in tables/codes/seats/events/sessions, and a dea
 
 PREV=$(post /api/resolve "{\"code\":\"$WATCH\"}")
 # `hints` joins this list because a preview is the last side-effect-free look an invitee gets before
-# spending a code on a table that might make them play blind. `start`, `hides` and `listed` are the
-# three a door must not guess at: `hides` decides whether it warns about fog, `start` whether the
-# board it draws is the board the game opens from, and `listed` whether the table was already
-# findable without this link. `has` is the right test here - a present null is the answer for a
-# standard-start table - and §12 is the gate that asks what those strings actually say.
-for f in kind tableId name status game variant format seriesLen sides clocks hints start hides listed seat seatNames myRole expiresInDays headline; do
+# spending a code on a table that might make them play blind. `start` and `listed` are the
+# two a door must not guess at: `start` whether the board it draws is the board the game opens
+# from, and `listed` whether the table was already findable without this link. `has` is the
+# right test here - a present null is the answer for a standard-start table - and §12 is the
+# gate that asks what those strings actually say.
+for f in kind tableId name status game variant format seriesLen sides clocks hints start listed seat seatNames myRole expiresInDays headline; do
   # The fields live under `.preview` (the answer's top level is `{ok, preview}`), so the test
   # has to ask the preview object: `jq -e has("kind")` on the body reads the envelope, where
   # every one of those names is missing. `has` is true for a present null, which is what
@@ -1079,14 +1080,14 @@ HBLIND=$(body -H "Authorization: Bearer $HTOK" "http://127.0.0.1/w/$HW/view?seq=
 HPUBR=$(body "http://127.0.0.1/w/$HW/view?seq=$HHEAD&g=1")
 [ "$(printf '%s' "$HBLIND" | jqr .ok)" = true ] || bad "the blind seat's own replay read failed: $HBLIND"
 [ "$(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length')" -gt 0 ] \
-  || bad "the sighted-blind seat was handed an EMPTY target list: the knob withholds the paint, never the moves"
+  || bad "the sighted-blind seat was handed an EMPTY target list: the knob hides the paint, never the moves"
 [ "$(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length')" = "$(printf '%s' "$HPUBR" | jqr '.projection.legalTargets | length')" ] \
-  || bad "the blind seat's list is shorter than the spectator's ($(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length') vs $(printf '%s' "$HPUBR" | jqr '.projection.legalTargets | length')) - a redaction there deletes legal moves"
+  || bad "the blind seat's list is shorter than the spectator's ($(printf '%s' "$HBLIND" | jqr '.projection.legalTargets | length') vs $(printf '%s' "$HPUBR" | jqr '.projection.legalTargets | length')) - hiding the paint deletes legal moves"
 HPLAY=$(post /api/cmd/"$HTID" '{"type":"move","from":"g1","to":"f3","cmdId":"dots-000003"}' "$HTOK")
 [ "$(printf '%s' "$HPLAY" | jqr .ok)" = true ] || bad "the sighted-blind seat could not move: $HPLAY"
 [ "$(printf '%s' "$HPLAY" | jqr -c .projection.table.hints)" = "[false,true]" ] \
   || bad "the ack stopped naming the handicap: $(printf '%s' "$HPLAY" | jqr -c .projection.table.hints)"
-ok "the dots knob round-trips through the baked server, defaults to nobody blind, and withholds paint rather than moves"
+ok "the dots knob round-trips through the baked server, defaults to nobody blind, and hides paint rather than moves"
 
 # The failure classes. A mis-typed character is `typo`; a code of a length this server never
 # issues is `length`; a character outside the alphabet is `alphabet`; a code that decodes
@@ -1670,354 +1671,78 @@ else
   skip "GATEWAY_SSH unset: the installed gateway conf is not reachable"
 fi
 
-# --------------------------------------------------------------------------- 10 dark
-# F1 promises that a chess:dark board is the only thing a table tells anybody, and nothing in this
-# repo had ever proved the read side of that promise: the platform has nulled log fields for a
-# hiding variant since before these features existed (`redactionFor` in src/api.ts), and no gate
-# had asked whether two chairs at one dark table get DIFFERENT answers, or whether the redaction
-# stops the instant the game ends.
-#
-# Three viewpoints, one position, all over HTTP: seat 0 (white, to move after 1.e4 e5), seat 1
-# (black), and a bearer-less spectator. Vision is recomputed from the state on every read - the
-# feature chose no memory - so the differences below are geometry and not a stale cache. Named
-# squares rather than "they differ": a redaction that hid the WRONG colour's army still looks
-# different, and only "white's rook on a1 is named for white and withheld from black" says the
-# right pieces were withheld.
-# The clock bank is part of THIS fixture on purpose: the log-rule half of this section asserts the
-# redaction KEEPS `clocks`, and on a table with no clocks that key is null for a different reason
-# - so the assertion would pass on a redaction that nulled it. With a bank the kept clocks are a
-# real object, and 600 s per side is long past anything this section does.
-S10=$(post /api/create '{"game":"chess","variant":"dark","sides":"fixed","name":"Matt","tableName":"Dark proof","clock":{"wMs":600000,"bMs":600000}}')
-S10T=$(printf '%s' "$S10" | jqr .tableId); S10K=$(printf '%s' "$S10" | jqr .token)
-note "$S10T" "$(printf '%s' "$S10" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
-S10W=$(printf '%s' "$S10" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
-S10I=$(printf '%s' "$S10" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
-S10B=$(post /api/enter "{\"code\":\"$S10I\",\"name\":\"Dana\"}" | jqr .token)
-[ -n "$S10B" ] && [ "$S10B" != null ] || bad "the dark table would not seat its second chair: $S10"
-S10P1=$(post /api/cmd/"$S10T" '{"type":"move","from":"e2","to":"e4","cmdId":"dark-000001"}' "$S10K")
-[ "$(printf '%s' "$S10P1" | jqr .ok)" = true ] || bad "the dark table refused white's opening: $S10P1"
-S10P2=$(post /api/cmd/"$S10T" '{"type":"move","from":"e7","to":"e5","cmdId":"dark-000002"}' "$S10B")
-[ "$(printf '%s' "$S10P2" | jqr .ok)" = true ] || bad "the dark table refused black's reply: $S10P2"
-S10V0=$(body -H "Authorization: Bearer $S10K" "http://127.0.0.1/w/$S10W/view?g=1")
-S10V1=$(body -H "Authorization: Bearer $S10B" "http://127.0.0.1/w/$S10W/view?g=1")
-S10VC=$(body "http://127.0.0.1/w/$S10W/view?g=1")
-[ "$(printf '%s' "$S10V0" | jqr .ok)" = true ] || bad "seat 0 could not read its own dark view: $S10V0"
-# A dark board names all 64 squares. An unlit one answers `null`, never an omitted key and never
-# `blank`: an omitted key is a different statement from a null one (null is this platform's whole
-# vocabulary for "the server is not telling you"), and `blank` claims the square is empty, which
-# is the exact lie fog exists to avoid.
-[ "$(printf '%s' "$S10V0" | jq -r '.projection.board | length')" = 64 ] \
-  || bad "seat 0 answered a dark board naming $(printf '%s' "$S10V0" | jq -r '.projection.board | length') squares, want all 64 named"
-[ "$(printf '%s' "$S10V0" | jq -r '[.projection.board[] | select(. == null)] | length')" -gt 0 ] \
-  || bad "seat 0 was told about every square of a dark board, which is not a dark board"
-# A dark game hides the OTHER army, never yours: every one of the viewer's own pieces is named,
-# for both chairs. The count comes from the projection's own myColor, so this says nothing about
-# which chair holds which colour and everything about whether the withheld pieces are the right
-# ones. 16 is the number of pieces a side starts with.
-for pair in "$S10V0" "$S10V1"; do
-  S10OWN=$(jq -n --argjson v "$pair" '[$v.projection.board[] | select(. != null)
-    | select((. | split("-")[1]) == $v.projection.myColor)] | length')
-  [ "$S10OWN" = 16 ] || bad "a chair was told about only $S10OWN of its own 16 pieces: dark chess hides the other army, not yours"
-  # And the other way round: not ONE of the other army's 16 pieces is named anywhere on the map,
-  # not even one standing on a square this chair can see - the squares both armies aim at answer
-  # `blank`, never a piece. Without this half, "16 of yours named" would also pass on a redaction
-  # that named all 32 pieces and simply dimmed the enemy's colours in the client.
-  S10FOE=$(jq -n --argjson v "$pair" '[$v.projection.board[] | select(. != null and . != "blank")
-    | select((. | split("-")[1]) != $v.projection.myColor)] | length')
-  [ "$S10FOE" = 0 ] || bad "a chair was handed $S10FOE named piece(s) of the army it is not shown: $(printf '%s' "$pair" | jq -c '. as $v | ($v.projection.myColor) as $c | [$v.projection.board | to_entries[] | select(.value != null and .value != "blank") | select((.value | split("-")[1]) != $c) | "\(.key):\(.value)"]' | head -c 160)"
+# --------------------------------------------------------------------------- 10 chess
+# Regular chess is the only variant this build ships. Keep the wire-level proof here rather
+# than a variant-specific vision contract: every reader gets the full board, boolean
+# check/capture facts, move notation and whole event rows.
+body http://127.0.0.1/api/version | jq -e '.games[] | select(.id == "chess") | .variants == {"standard":"Standard"}' >/dev/null \
+  || bad "the door's variant list is not exactly standard chess"
+
+R10=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Chess proof","clock":{"wMs":600000,"bMs":600000}}')
+R10T=$(printf '%s' "$R10" | jqr .tableId); R10K=$(printf '%s' "$R10" | jqr .token)
+note "$R10T" "$(printf '%s' "$R10" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
+R10W=$(printf '%s' "$R10" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
+R10I=$(printf '%s' "$R10" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
+R10B=$(post /api/enter "{\"code\":\"$R10I\",\"name\":\"Dana\"}" | jqr .token)
+[ -n "$R10B" ] && [ "$R10B" != null ] || bad "the chess table would not seat its second chair: $R10"
+R10P1=$(post /api/cmd/"$R10T" '{"type":"move","from":"e2","to":"e4","cmdId":"regular-000001"}' "$R10K")
+[ "$(printf '%s' "$R10P1" | jqr .ok)" = true ] || bad "the chess table refused white's opening: $R10P1"
+R10P2=$(post /api/cmd/"$R10T" '{"type":"move","from":"e7","to":"e5","cmdId":"regular-000002"}' "$R10B")
+[ "$(printf '%s' "$R10P2" | jqr .ok)" = true ] || bad "the chess table refused black's reply: $R10P2"
+R10V0=$(body -H "Authorization: Bearer $R10K" "http://127.0.0.1/w/$R10W/view?g=1")
+R10V1=$(body -H "Authorization: Bearer $R10B" "http://127.0.0.1/w/$R10W/view?g=1")
+R10VC=$(body "http://127.0.0.1/w/$R10W/view?g=1")
+[ "$(printf '%s' "$R10V0" | jqr .ok)" = true ] || bad "seat 0 could not read its chess view: $R10V0"
+for pair in "$R10V0" "$R10V1" "$R10VC"; do
+  [ "$(printf '%s' "$pair" | jq -r '.projection.board | length')" = 64 ] \
+    || bad "a chess view did not name all 64 squares"
+  [ "$(printf '%s' "$pair" | jq -r '[.projection.board[] | select(. == null)] | length')" = 0 ] \
+    || bad "a chess view withheld a square instead of showing the full board"
+  [ "$(printf '%s' "$pair" | jq -r '.projection.check | type')" = boolean ] \
+    || bad "a chess view did not carry a boolean check fact"
 done
-# The two geometries, square by square, both directions per square - named for the chair that owns
-# it AND withheld from the other. Measured, not assumed: this section's first draft asserted that
-# after 1.e4 e5 each chair was ALSO told about the other side's advanced pawn, and it is not.
-# Black's army has nothing aimed at e4 (the e5 pawn's capture diagonals are d4 and f4), and
-# white's e1 rook's ray STOPS at its own pawn on e4 - rays ending on a friendly piece are the
-# whole reason a dark board is not "the enemy army minus its attackers". White sees e4 because its
-# own pawn stands there, and sees no further, so black is told nothing about either square.
-S10GEO=$(jq -nc --argjson w "$S10V0" --argjson k "$S10V1" '
-  [ ($w.projection.board.a1 == "rook-white"), ($k.projection.board.a1 == null),
-    ($w.projection.board.h1 == "rook-white"), ($k.projection.board.h1 == null),
-    ($w.projection.board.b1 == "knight-white"), ($k.projection.board.b1 == null),
-    ($k.projection.board.a8 == "rook-black"),  ($w.projection.board.a8 == null),
-    ($k.projection.board.c8 == "bishop-black"),($w.projection.board.c8 == null),
-    ($k.projection.board.f8 == "bishop-black"),($w.projection.board.f8 == null),
-    ($k.projection.board.h7 == "pawn-black"),  ($w.projection.board.h7 == null),
-    ($w.projection.board.e4 == "pawn-white"),  ($k.projection.board.e4 == null),
-    ($k.projection.board.e5 == "pawn-black"),  ($w.projection.board.e5 == null) ]')
-[ "$S10GEO" = '[true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true]' ] \
-  || bad "the two chairs answered the wrong geometry (want a1/h1/b1 named for white only, a8/c8/f8/h7 for black only, e4 for white ONLY, e5 for black ONLY): got $S10GEO"
-# The squares the two chairs DO agree on, which is what tells two viewpoints of one board apart
-# from two unrelated redactions: a3 and a6 are lit from both sides (white's a2 pawn's capture
-# diagonals, black's a7 pawn's) and empty, so both chairs are told `blank` and nothing else is
-# common. Asserted as the whole intersection over the 64-square map rather than as two named
-# squares: a set equality says the two answers come from one position seen from two places.
-S10AGREE=$(jq -nrc --argjson w "$S10V0" --argjson k "$S10V1" '[$w.projection.board as $a | $k.projection.board as $b | ($a | keys)[] | select(($a[.]) != null and ($a[.]) == ($b[.])) | "\(.):\($a[.])"] | sort | join(",")')
-[ "$S10AGREE" = "a3:blank,a6:blank" ] \
-  || bad "the two chairs agree on $(printf '%s' "$S10AGREE"), want exactly a3 and a6 blank: two views of one board share the squares both armies aim at, and nothing else"
-# `null` and `blank` are two different answers, and d5/d4 are the pair that shows it in BOTH
-# directions at once: each square is empty, each is lit for exactly one chair, so one chair is
-# told "empty" while the other is told nothing at all. A client that could not tell the two apart
-# would paint a hidden square as an empty one - the exact lie fog exists to prevent.
-S10NULLBLANK=$(jq -nc --argjson w "$S10V0" --argjson k "$S10V1" \
-  '[($w.projection.board.d5 == "blank"), ($k.projection.board.d5 == null),
-    ($k.projection.board.d4 == "blank"), ($w.projection.board.d4 == null)]')
-S10NULLBLANKANS=$(jq -n --argjson w "$S10V0" --argjson k "$S10V1" \
-  '[$w.projection.board.d5, $k.projection.board.d5, $k.projection.board.d4, $w.projection.board.d4]')
-[ "$S10NULLBLANK" = '[true,true,true,true]' ] \
-  || bad "d5/d4 answer $S10NULLBLANKANS - each should be `blank` to the chair that sees it and null to the one that does not"
-[ "$(printf '%s' "$S10V0" | jq -r '.projection.lit | type')" = array ] \
-  || bad "a dark view ships no lit array, so a client cannot dim an unseen square without calling it empty"
-[ "$(jq -n --argjson w "$S10V0" --argjson k "$S10V1" '($w.projection.lit | sort) != ($k.projection.lit | sort)')" = true ] \
-  || bad "both chairs were handed the same vision list, so one of them is being told about pieces it cannot see"
-# The map's nulls and the lit list must be complements, for both chairs: a square the list does
-# not name is exactly a square the map answers null about, and neither list is empty or full. This
-# is what catches a redaction that nulled a square it had just declared visible (a board that lies
-# about being foggy) and one that shipped a lit list the map did not follow.
-for pair in "$S10V0" "$S10V1"; do
-  S10COMPL=$(jq -nc --argjson v "$pair" '($v.projection.lit | length) as $n
-    | [([$v.projection.board | to_entries[] | select(.value == null) | .key] | sort)
-        == ([$v.projection.board | keys_unsorted[] | select(. as $s | ($v.projection.lit | index($s)) == null)] | sort),
-       ($n > 0 and $n < 64),
-       ([$v.projection.board[] | select(. != null)] | length) == $n]')
-  [ "$S10COMPL" = '[true,true,true]' ] \
-    || bad "a chair's null squares are not the complement of its lit list ($(printf '%s' "$pair" | jq -c '{lit:(.projection.lit|length),nulls:([.projection.board[]|select(.==null)]|length)}')): the list and the map must answer the same question"
+[ "$(jq -n --argjson a "$R10V0" --argjson b "$R10V1" '$a.projection.board == $b.projection.board')" = true ] \
+  || bad "the two chairs were handed different boards for regular chess"
+[ "$(jq -n --argjson c "$R10VC" --argjson w "$R10V0" '$c.projection.board == $w.projection.board')" = true ] \
+  || bad "the spectator's board is not the side to move's full board"
+[ "$(printf '%s' "$R10V0" | jq -r '[.projection.lastMove.from, .projection.lastMove.to, .projection.lastMove.san, .projection.lastMove.fide, .projection.lastMove.uci, .projection.lastMove.ply] | join(",")')" = "e7,e5,e5,e7e5,e7e5,2" ] \
+  || bad "the projection's last-move notation is missing or wrong: $(printf '%s' "$R10V0" | jq -c '.projection.lastMove')"
+for pair in "$R10V0" "$R10V1" "$R10VC"; do
+  [ "$(printf '%s' "$pair" | jq -r '[.projection.legalTargets[] | select((.captures | type) != "boolean" or (.san | type) != "string" or (.fide | type) != "string")] | length')" = 0 ] \
+    || bad "a chess target did not carry boolean captures and SAN/FIDE notation"
 done
-# A watcher sees the side to move's eyes and never the union of both. White is to move here, so
-# the spectator's map and list must EQUAL seat 0's and must DIFFER from seat 1's: an equality and
-# an inequality together are the only pair of assertions that tells "the mover's viewpoint" apart
-# from "the union of the two", which is what a careless implementation ships and what a spectator
-# would experience as knowing more than the player thinking.
-[ "$(jq -n --argjson c "$S10VC" --argjson w "$S10V0" '$c.projection.board == $w.projection.board')" = true ] \
-  || bad "the spectator's board map is not the side to move's"
-[ "$(jq -n --argjson c "$S10VC" --argjson w "$S10V0" '($c.projection.lit | sort) == ($w.projection.lit | sort)')" = true ] \
-  || bad "the spectator's vision list is not the side to move's"
-[ "$(jq -n --argjson c "$S10VC" --argjson k "$S10V1" '$c.projection.board != $k.projection.board')" = true ] \
-  || bad "the spectator's board equals the chair that is NOT to move, which is the union reading in disguise"
-# `check` is a fact about the mover's position: the chair not to move is told nothing (null, and
-# not `false`, because a false would be an answer about a board it is not being shown) and the
-# mover and the spectator are told the truth.
-[ "$(printf '%s' "$S10V1" | jq -r '.projection.check')" = null ] \
-  || bad "the chair not to move was told whether IT is in check (got $(printf '%s' "$S10V1" | jq -c .projection.check))"
-S10TRIO=$(jq -nc --argjson w "$S10V0" --argjson k "$S10V1" --argjson c "$S10VC" \
-  '[($w.projection.check | type) == "boolean", ($k.projection.check == null), ($c.projection.check == $w.projection.check)]')
-[ "$S10TRIO" = '[true,true,true]' ] || bad "the check answers are $(jq -n --argjson w "$S10V0" --argjson k "$S10V1" --argjson c "$S10VC" '[$w.projection.check,$k.projection.check,$c.projection.check]'), want the mover told, the other chair told nothing, the spectator told the mover's truth"
-# (`jq -c` on every comparison in this section: `jq -n` pretty-prints an array one element per
-# line, so a `[ "$X" = '[true,...]' ]` test against the flat literal can only ever fail - and it
-# fails while printing the right answer one line per element, which is the most confusing way in
-# which a gate can be wrong. §14 and §15 got the same lesson the same way.)
-# A dark mover keeps its WHOLE target list: the same length a sighted mover is handed, and vision
-# withholds exactly one thing about a target - whether something stands on a square the mover
-# cannot see. Asserted as an if and only if against the view's own lit list, and non-empty, which
-# is what stops "redaction" from meaning "the mover cannot move".
-S10TARG=$(jq -nc --argjson v "$S10V0" '
-  ($v.projection.legalTargets | length) as $n
-  | [$n > 0,
-     ([$v.projection.legalTargets[] | select(.captures == null)] | length) ==
-       ([$v.projection.legalTargets[] | select(.to as $t | ($v.projection.lit | index($t)) == null)] | length),
-     ([$v.projection.legalTargets[] | select(.captures == null)] | length) > 0,
-     ($v.projection.legalTargets | all(.promotes | type == "boolean"))]'
-)
-[ "$S10TARG" = '[true,true,true,true]' ] \
-  || bad "the mover's target list is wrong ($(printf '%s' "$S10V0" | jq -c '[.projection.legalTargets | length, [.projection.legalTargets[] | select(.captures == null) | .to]]')): want a full list, `captures` null exactly on the unlit targets and nowhere else, and the mover's own promotions still named"
-# The variant has to be reachable from the door or all of the above is a game nobody can create:
-# the module owns its variant list and the door reads it off /api/version rather than keeping its
-# own list of which games mean fog.
-body http://127.0.0.1/api/version | jq -e '.games[] | select(.id == "chess") | .variants | has("dark")' >/dev/null \
-  || bad "the door's own variant list has no dark variant, so this section proves a game a player cannot start"
-ok "one dark position answers three viewpoints differently: 64 named squares, both armies' own pieces whole, the spectator equal to the side to move, check null for the chair not to move, and captures withheld only where the mover cannot see"
-# The log rule, driven by the module's OWN list. `hiddenLogFields` is read out of the same dist/
-# the server is running: asserting a list copied into this file would prove only that this script
-# and src/api.ts were edited in step, which is exactly the staleness the design comment in
-# src/api.ts names as the failure mode. dark.mjs owns the flip: redacted and null-while-running,
-# whole rows and a pinned range and a text file at game.ended.
-cat > "$SCR/dark.mjs" <<'MJS'
-// The log rule of a hiding variant, asserted against the list the module itself gives, and
-// the idempotency record a `cmdId` replay is answered from - two halves of one rule, because
-// the record holds the very rows the rule is applied to (docs/protocol.md §3 + §5, #23).
-//
-// While the game runs, the read must SAY it hid something (a `redacted` flag and one `note`
-// sentence), must null every field the module names, and must keep the skeleton a replay needs
-// (from/to/ply) plus the clocks, because a log that cannot say where a piece left cannot be
-// replayed. The instant the stream has a `game.ended` row the same URL answers whole rows and
-// stops saying anything about hiding - which is also why a hiding variant's below-head range is
-// NOT pinnable: the stored bytes of an unchanged row stay unchanged, but the RENDERING flips at
-// that instant, and a cache holding the redacted copy would serve a finished game as still hidden.
-import { createRequire } from "node:module";
-import { DatabaseSync } from "node:sqlite";
-const require = createRequire("/app/dist/");
-const chess = require("/app/dist/chess/module.js");
-const [watch, tableId, tokWhite, tokBlack] = process.argv.slice(2);
-const read = async (path, bearer) => {
-  const res = await fetch(`http://127.0.0.1${path}`, { headers: bearer ? { authorization: `Bearer ${bearer}` } : {} });
-  const text = await res.text();
-  let json = null;
-  try { json = JSON.parse(text); } catch { /* a text export is not JSON */ }
-  return { status: res.status, cache: res.headers.get("cache-control"), json, text };
-};
-const post = async (path, payload, bearer) => {
-  const res = await fetch(`http://127.0.0.1${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-forwarded-for": "10.110.4.4", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
-    body: JSON.stringify(payload),
-  });
-  return { status: res.status, body: await res.json() };
-};
-const bad = (m) => { throw new Error(m); };
-if (chess.chessModule.hidesInformation("dark") !== true) bad("hidesInformation(dark) is not true, so nothing here is a game that hides information");
-const sighted = chess.chessModule.hiddenLogFields("standard");
-if (sighted.length) bad(`hiddenLogFields(standard) named ${sighted.join(",")}, so a sighted game would be redacted too`);
-const hidden = chess.chessModule.hiddenLogFields("dark");
-if (!Array.isArray(hidden) || hidden.length < 10) bad(`hiddenLogFields(dark) answered ${JSON.stringify(hidden)}: the redaction gate needs the module's own list`);
-const running = await read(`/w/${watch}/events?g=1`, null);
-if (running.status !== 200) bad(`the running dark game log read answered ${running.status}`);
-if (running.json.redacted !== true) bad(`a running dark game log does not say it hid anything: ${running.text.slice(0, 200)}`);
-if (typeof running.json.note !== "string" || running.json.note.length < 20) bad("the redacted read carries no sentence explaining what it hid");
-const mv = (running.json.events || []).find((e) => e.type === "game.move");
-if (!mv) bad(`no game.move row in the running dark log: ${(running.json.events || []).map((e) => e.type).join(",")}`);
-let nulled = 0;
-for (const k of hidden) {
-  if (!(k in mv.payload)) continue; // `restored` names a takeback row, not a move row
-  nulled += 1;
-  if (mv.payload[k] !== null) bad(`${k} is ${JSON.stringify(mv.payload[k])} on a running dark game's row, want null (the module names it as information-bearing)`);
-  // A key that is null is a different statement from a key that is absent, and the platform
-  // promises null: an absent key would let a reader infer the field was never part of the row.
-}
-if (nulled < 12) bad(`only ${nulled} of the module's ${hidden.length} named fields are present on the row to null, so the row is not the row the redaction is about`);
-for (const k of ["from", "to", "ply"]) if (mv.payload[k] === null || mv.payload[k] === undefined) bad(`the redacted row lost ${k}: a log that cannot say where a piece left cannot be replayed`);
-// The bank is the fixture's own 600 s per side (see the create above), so a KEPT clocks is a pair
-// of numbers near it. Presence alone would pass on a null, which is what a clock-less table's row
-// carries anyway - the point of the assertion is that the redaction did not touch it.
-{
-  const c = mv.payload.clocks;
-  const near = (v) => typeof v === "number" && v > 500000 && v <= 600000;
-  if (!c || !near(c.w) || !near(c.b)) bad(`the redacted row's clocks are ${JSON.stringify(c)}, want the fixture's own 600 s banks: clocks say nothing about where a piece stands, so they are kept`);
-}
-if (running.json.events[0].type !== "game.started") bad(`the game stream opens with ${running.json.events[0].type}, so this is not the log a reconnect folds`);
-const seated = await read(`/w/${watch}/events?g=1`, tokWhite);
-if (seated.json.redacted !== true) bad("a player reading their own game's log is told something different from a stranger");
-if (seated.json.events.find((e) => e.type === "game.move").payload.san !== null) bad("the seated player's own read kept the san the module says to hide");
-const tableLog = await read(`/w/${watch}/events`, null);
-if (tableLog.json.redacted !== undefined) bad("the TABLE stream was redacted: the rule is about one game's rows");
-const head = Number(running.json.head);
-const below = await read(`/w/${watch}/events?g=1&from=1&to=${head - 1}`, null);
-if (below.cache !== "no-cache") bad(`a hiding variant's below-head range answered "${below.cache}": the day this game ends the same URL answers whole rows, so it may not be pinned`);
-const blocked = await read(`/w/${watch}/events?g=1&format=pgn`, null);
-if (blocked.status !== 409) bad(`a running dark game answered ${blocked.status} for ?format=pgn, want 409`);
-if (!/still hidden/.test(blocked.text)) bad(`the dark export refusal does not say the game is still hidden: ${blocked.text.slice(0, 200)}`);
-// ---- the record a retry is answered from, while the game is still secret. The reply a
-// `cmdId` replay serves comes out of the `commands` row, so what that row KEEPS is a wire
-// promise and not a detail: it must hold the log's WHOLE rows (the fog is chosen when an
-// answer leaves), because a record written while the game was secret would answer fog
-// forever - after `game.ended` too, when the log route serves those same seqs whole.
-// `gameNo` beside them says WHICH game's hiding they are subject to.
-const PLY1 = "dark-000001";
-const stream = `g:${tableId}-1`;
-const db = new DatabaseSync("/data/game.db", { readOnly: true });
-const canon = (v) => (v && typeof v === "object"
-  ? Array.isArray(v) ? `[${v.map(canon).join(",")}]` : `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`
-  : JSON.stringify(v));
-const readRecord = () => {
-  const r = db.prepare("select seq, ack from commands where tableId = ? and cmdId = ?").get(tableId, PLY1);
-  if (!r) bad(`no idempotency record for ${PLY1}, so a retry of that ply has nothing to be answered from`);
-  return JSON.parse(r.ack);
-};
-const rowsOnStream = () => Number(db.prepare("select count(*) c from events where streamId = ?").get(stream).c);
-const rec = readRecord();
-const recMove = (rec.events || []).find((e) => e.type === "game.move");
-if (!recMove) bad(`the record's ack carries no game.move row: ${canon(rec.events)}`);
-for (const k of ["seq", "ts", "actor", "type", "payload", "cmdId"]) {
-  if (!(k in recMove)) bad(`the record's row is not a stored row - no ${k} (keys ${Object.keys(recMove).join(",")})`);
-}
-if (rec.gameNo !== 1) bad(`the record does not name the game its rows were answered against (gameNo ${JSON.stringify(rec.gameNo)}), so a retry cannot know which game's hiding applies to them`);
-if (recMove.payload.san !== "e4" || recMove.payload.piece !== "pawn-white") bad(`the record holds the RENDERED copy (san ${JSON.stringify(recMove.payload.san)}, piece ${JSON.stringify(recMove.payload.piece)}): the whole rows belong there, because a record outlives the window its rows were hidden in`);
-{
-  const fogRow = (running.json.events || []).find((e) => e.seq === recMove.seq);
-  if (!fogRow) bad(`the running read has no row at seq ${recMove.seq} to compare the record against`);
-  if (canon({ ...recMove, payload: fogRow.payload }) !== canon(fogRow)) bad(`the record is not the log's own row with only the hidden fields nulled: ${canon(recMove)} vs ${canon(fogRow)}`);
-}
-const beforeRows = rowsOnStream();
-const midRetry = await post(`/api/cmd/${tableId}`, { type: "move", from: "e2", to: "e4", cmdId: PLY1 }, tokWhite);
-if (midRetry.body.replayed !== true) bad(`a retry of the pinned ply mid-run did not report replayed: ${canon(midRetry.body).slice(0, 220)}`);
-const midMove = (midRetry.body.events || []).find((e) => e.type === "game.move");
-if (!midMove) bad("the replayed ack carries no game.move row");
-if (midMove.payload.san !== null) bad(`the replay served whole rows while the game was still secret (san ${JSON.stringify(midMove.payload.san)})`);
-const fogAtSeq = (running.json.events || []).find((e) => e.seq === recMove.seq);
-if (canon(midMove) !== canon(fogAtSeq)) bad(`a cmdId replay and a range read of the same seq answer differently while the game runs: ${canon(midMove)} vs ${canon(fogAtSeq)}`);
-if (rowsOnStream() !== beforeRows) bad(`the replay wrote ${rowsOnStream() - beforeRows} row(s): a retry must write nothing`);
-// End it from the chair that is not to move's side, so the verdict is a resignation and the log
-// has a `game.ended` row to flip the rendering on.
-const ended = await post(`/api/cmd/${tableId}`, { type: "resign", cmdId: "dark-resign-01" }, tokBlack);
-if (!ended.body.ok) bad(`black's resign was refused: ${JSON.stringify(ended.body)}`);
-if (!JSON.stringify(ended.body.events).includes("game.ended")) bad("the resign wrote no game.ended row, so nothing ended for the read to flip on");
-const after = await read(`/w/${watch}/events?g=1`, null);
-if (after.json.redacted !== undefined) bad(`the log still says it is hiding after game.ended: ${JSON.stringify({ redacted: after.json.redacted, note: after.json.note })}`);
-if (after.json.note !== undefined) bad("the whole-rows read still carries the redaction note");
-const whole = (after.json.events || []).find((e) => e.type === "game.move");
-if (!whole) bad("the ended game's log has no game.move row, which would mean the log shrank");
-for (const k of hidden) {
-  if (!(k in whole.payload)) continue;
-  if (whole.payload[k] === null || whole.payload[k] === undefined) bad(`${k} is still null after the end: the end of a game is never redacted`);
-}
-if (whole.payload.from !== mv.payload.from || whole.payload.to !== mv.payload.to || whole.payload.ply !== mv.payload.ply) {
-  bad(`the whole-rows read disagrees with the redacted one about the skeleton (${mv.payload.from}${mv.payload.to} ply ${mv.payload.ply} vs ${whole.payload.from}${whole.payload.to} ply ${whole.payload.ply}): one row, two renderings, and the two must be the same row`);
-}
-const headAfter = Number(after.json.head);
-if (!(headAfter > head)) bad(`the head did not grow across the end (${head} -> ${headAfter}), so the verdict was not written`);
-const pinned = await read(`/w/${watch}/events?g=1&from=1&to=${headAfter - 1}`, null);
-if (pinned.cache !== "public, max-age=31536000, immutable") bad(`an ended dark game's sealed range answered "${pinned.cache}", want it pinnable again`);
-const file = await read(`/w/${watch}/events?g=1&format=pgn`, null);
-if (file.status !== 200) bad(`the ended dark game still refused its text export (${file.status})`);
-if (!/\[Result "1-0"\]/.test(file.text)) bad(`the ended dark game's export does not name white the winner of black's resignation: ${file.text.split("\n").filter((l) => l.startsWith("[Result")).join(" ")}`);
-if (!/1\.e4/.test(file.text)) bad("the ended dark game's export carries no move text");
-// ---- the same record, after the game has had its last word. Nothing in it changed (it was
-// whole from the start), and the SAME cmdId now answers whole - byte-for-byte the row the log
-// route serves at that seq. A stored rendering could not do this at all: the fog it froze IS
-// the answer forever, which is the disagreement this rule exists to remove.
-const doneRetry = await post(`/api/cmd/${tableId}`, { type: "move", from: "e2", to: "e4", cmdId: PLY1 }, tokWhite);
-if (doneRetry.body.replayed !== true) bad(`the retry after the end did not report replayed: ${canon(doneRetry.body).slice(0, 220)}`);
-const doneMove = (doneRetry.body.events || []).find((e) => e.type === "game.move");
-if (!doneMove) bad("the replayed ack after the end carries no game.move row");
-if (doneMove.payload.san !== "e4" || doneMove.payload.piece !== "pawn-white") bad(`after game.ended the replay still answers fog (${JSON.stringify(doneMove.payload.san)}/${JSON.stringify(doneMove.payload.piece)}) while the log route tells the truth: a rendering was frozen into the record`);
-if (canon(doneMove) !== canon(whole)) bad(`the replay after the end is not the whole row the log serves at that seq: ${canon(doneMove)} vs ${canon(whole)}`);
-const recAfter = readRecord();
-if (canon(recAfter) !== canon(rec)) bad("the record changed when the game ended, so it was holding a rendering rather than the rows");
-db.close();
-console.log(`dark log rule: ${nulled} of the module's ${hidden.length} named fields null while the game runs (from/to/ply/clocks kept, the range unpinnable, the export refused), whole rows and a pinnable range and a text file once it has a game.ended row; the cmdId record holds those whole rows plus their game number throughout, fogging a replay only while the game is secret and answering it whole after`);
-MJS
-putscript dark.mjs
-docker exec newchess node /tmp/vz/dark.mjs "$S10W" "$S10T" "$S10K" "$S10B" \
-  || bad "the dark game's log rule or its cmdId record broke (fog while it runs, whole rows and a pinnable range and a text file at game.ended, and a record holding whole rows plus the game number the whole time)"
-ok "a dark log hides while the game runs and tells the truth at game.ended against the module's own list, and its cmdId record holds the whole rows plus the game they belong to, so a replay fogs only while that game is secret"
-# The compatibility half, and the reason this section creates a second table: a sighted game at
-# the same position must be the bytes it always was. The one new field is ABSENT rather than
-# empty, which is what lets a client ask one Array.isArray question instead of keeping its own
-# list of which variants mean fog, and nothing about a sighted game's log or cache rules changed
-# because a sibling variant learned to hide things.
-S10STD=$(post /api/create '{"game":"chess","variant":"standard","sides":"fixed","name":"Matt","tableName":"Dark sibling"}')
-S10SID=$(printf '%s' "$S10STD" | jqr .tableId); S10SOK=$(printf '%s' "$S10STD" | jqr .token)
-note "$S10SID" "$(printf '%s' "$S10STD" | jqr -r '.projection.codes[] | select(.kind=="organizer") | .code' | head -1)"
-S10SW=$(printf '%s' "$S10STD" | jqr -r '.projection.codes[] | select(.kind=="watch") | .code' | head -1)
-S10SI=$(printf '%s' "$S10STD" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
-S10SB=$(post /api/enter "{\"code\":\"$S10SI\",\"name\":\"Dana\"}" | jqr .token)
-post /api/cmd/"$S10SID" '{"type":"move","from":"e2","to":"e4","cmdId":"stdbyte-00001"}' "$S10SOK" >/dev/null
-post /api/cmd/"$S10SID" '{"type":"move","from":"e7","to":"e5","cmdId":"stdbyte-00002"}' "$S10SB" >/dev/null
-S10SV=$(body "http://127.0.0.1/w/$S10SW/view?g=1")
-[ "$(printf '%s' "$S10SV" | jq -r '.projection | has("lit")')" = false ] \
-  || bad "a standard view carries a lit key at all (even an empty or null one): $(printf '%s' "$S10SV" | jq -c '.projection.lit')"
-[ "$(printf '%s' "$S10SV" | jq -r '.projection.check | type')" = boolean ] \
-  || bad "a sighted game's check is no longer a boolean: $(printf '%s' "$S10SV" | jq -c '{check: .projection.check}')"
-S10SL=$(body "http://127.0.0.1/w/$S10SW/events?g=1")
-[ "$(printf '%s' "$S10SL" | jq -r 'has("redacted")')" = false ] || bad "a sighted game stream read is redacted: $S10SL"
-# `all(...)` and not a bare `!= null`: the filter selects BOTH move rows, and a per-element
-# comparison prints one `true` per row, which against `[ "$X" = true ]` is two lines and therefore
-# false no matter what the server answered.
-[ "$(jq -nc --argjson a "$S10SL" '[$a.events[] | select(.type == "game.move") | .payload.san] | (length > 0) and (all(. != null))')" = true ] \
-  || bad "a sighted game's move row answers a null san, so the redaction reached a variant that hides nothing"
-S10SH=$(printf '%s' "$S10SL" | jqr .head)
-[ "$(hdrs "http://127.0.0.1/w/$S10SW/events?g=1&from=1&to=$((S10SH - 1))" | grep -ci '^cache-control: public, max-age=31536000, immutable')" = 1 ] \
-  || bad "a sighted game's sealed range stopped being pinnable: a hiding variant must not change what a sighted game's cache headers say"
-[ "$(hdrs "http://127.0.0.1/w/$S10SW/events?g=1&from=1" | grep -ci '^cache-control: no-cache')" = 1 ] \
-  || bad "a sighted game's head-reaching range stopped being no-cache"
-ok "a sighted table at the same position ships no lit key, nothing redacted, a real boolean check, and the cache rules it had before dark existed"
+[ "$(printf '%s' "$R10V0" | jq -r '.projection.legalTargets | length')" -gt 0 ] \
+  || bad "the side to move has no legal-target dots"
+[ "$(printf '%s' "$R10V1" | jq -r '.projection.legalTargets | length')" = 0 ] \
+  || bad "the chair not to move was handed legal-target dots"
+[ "$(jq -n --argjson c "$R10VC" --argjson b "$R10V0" '$c.projection.legalTargets == $b.projection.legalTargets')" = true ] \
+  || bad "the spectator did not receive the side to move's target list"
+
+R10LOG=$(body "http://127.0.0.1/w/$R10W/events?g=1")
+[ "$(printf '%s' "$R10LOG" | jq -r 'keys | join(",")')" = "events,head,ok,stream" ] \
+  || bad "the game log carries fields outside its response contract: $(printf '%s' "$R10LOG" | jq -c 'keys')"
+R10MOVE=$(printf '%s' "$R10LOG" | jq -c '[.events[] | select(.type == "game.move")][0]')
+[ "$(printf '%s' "$R10MOVE" | jq -r '[.payload.from, .payload.to, .payload.san, .payload.fide, .payload.piece, .payload.captures, .payload.check] | join(",")')" = "e2,e4,e4,e2e4,pawn-white,false,false" ] \
+  || bad "the game.move row is not whole: $R10MOVE"
+[ "$(printf '%s' "$R10MOVE" | jq -r '.payload.posKey | type')" = string ] \
+  || bad "the whole game.move row lost its repetition key"
+R10HEAD=$(printf '%s' "$R10LOG" | jqr .head)
+[ "$(hdrs "http://127.0.0.1/w/$R10W/events?g=1&from=1&to=$((R10HEAD - 1))" | grep -ci '^cache-control: public, max-age=31536000, immutable')" = 1 ] \
+  || bad "a closed chess range stopped being pinnable"
+[ "$(hdrs "http://127.0.0.1/w/$R10W/events?g=1&from=1" | grep -ci '^cache-control: no-cache')" = 1 ] \
+  || bad "a chess range reaching the head stopped being no-cache"
+R10FILE=$(body "http://127.0.0.1/w/$R10W/events?g=1&format=pgn")
+printf '%s' "$R10FILE" | grep -q '1.e4 e5' \
+  || bad "the running chess game has no PGN export: $R10FILE"
+
+R10END=$(post /api/cmd/"$R10T" '{"type":"resign","cmdId":"regular-resign-1"}' "$R10B")
+[ "$(printf '%s' "$R10END" | jqr .ok)" = true ] || bad "black's resign was refused: $R10END"
+R10AFTER=$(body "http://127.0.0.1/w/$R10W/events?g=1")
+[ "$(printf '%s' "$R10AFTER" | jq -r 'keys | join(",")')" = "events,head,ok,stream" ] \
+  || bad "the ended chess log carries fields outside its response contract: $(printf '%s' "$R10AFTER" | jq -c 'keys')"
+[ "$(printf '%s' "$R10AFTER" | jq -r '[.events[] | select(.type == "game.move") | .payload.san] | all(. != null)')" = true ] \
+  || bad "the ended chess log has a null move notation"
+ok "regular chess ships full boards, notation, boolean facts and whole event rows"
 echo SECT_PASS_10
 
 # --------------------------------------------------------------------------- 11 live
@@ -2061,7 +1786,7 @@ post /api/enter "{\"code\":\"$LINVITE\",\"name\":\"Dana\"}" >/dev/null
 LROW=$(body "http://127.0.0.1/api/live" | jq -c --arg n "$LNAME" '.tables[] | select(.name == $n)')
 [ -n "$LROW" ] && [ "$LROW" != null ] || bad "the listed table is not in the directory: $(body "http://127.0.0.1/api/live" | jq -c '[.tables[].name]')"
 LKEYS=$(printf '%s' "$LROW" | jq -r 'keys | join(",")')
-[ "$LKEYS" = "clocks,createdAt,expiresInDays,format,game,gameNo,hides,lastPlayerAt,line,listedAt,name,seatNames,seriesLen,status,variant,watch,watchers" ] \
+[ "$LKEYS" = "clocks,createdAt,expiresInDays,format,game,gameNo,lastPlayerAt,line,listedAt,name,seatNames,seriesLen,status,variant,watch,watchers" ] \
   || bad "the directory row carries [$LKEYS], want exactly the fields a list may show and no credential"
 [ "$(printf '%s' "$LROW" | jqr .watch)" = "$LWATCH" ] || bad "the row's click is not the live watch code (got $(printf '%s' "$LROW" | jqr .watch))"
 [ "$(printf '%s' "$LROW" | jq -r '.line')" = "Matt vs Dana - one game" ] \
@@ -2072,7 +1797,6 @@ LKEYS=$(printf '%s' "$LROW" | jq -r 'keys | join(",")')
   || bad "watchers is $(printf '%s' "$LROW" | jq -c .watchers), want a number: the directory answers 0 rather than unknown when no process holds the table"
 [ "$(printf '%s' "$LROW" | jqr .status)" = live ] && [ "$(printf '%s' "$LROW" | jqr .gameNo)" = 1 ] \
   || bad "the fixture has both seats, so its row is $(printf '%s' "$LROW" | jq -c '{status,gameNo}'), want live/1: the second claim is what opens game 1"
-[ "$(printf '%s' "$LROW" | jqr .hides)" = false ] || bad "a standard table's row hides information, so `hides` is not the module's answer"
 [ "$(printf '%s' "$LROW" | jq -c '.clocks')" = '{"wMs":null,"bMs":null,"perMoveMs":null}' ] \
   || bad "a table that set no pace answers clocks $(printf '%s' "$LROW" | jq -c .clocks), want three nulls"
 [ "$(printf '%s' "$LROW" | jq -r '.createdAt | type')" = number ] && [ "$(printf '%s' "$LROW" | jq -r '.lastPlayerAt | type')" = number ] \
@@ -2185,7 +1909,7 @@ LAFTER=$(post /api/cmd/"$LTID" '{"type":"setListed","on":true,"cmdId":"list-afte
 [ "$(printf '%s' "$LAFTER" | jqr .code)" = game_over ] \
   || bad "setListed on the finished table answered $(printf '%s' "$LAFTER" | jqr .code), want the finished-table gate (game_over)"
 ok "finishing the series withdraws the table from both lists, and re-listing a finished table is game_over"
-ok "the row states its own facts: the phase the log is in, hides false, three null clocks, and the two instants"
+ok "the row states its own facts: the phase the log is in, three null clocks, and the two instants"
 # The phase column, over HTTP, against the deployed image: a real best-of-3 driven to its
 # intermission and back, the directory read at each step. The column is written in the same
 # guarded commit as the row that describes the phase (`CommitOptions.status`), so what this
@@ -2274,18 +1998,18 @@ S12W=$(printf '%s' "$S12" | jqr -r '.projection.codes[] | select(.kind=="watch")
 S12I=$(printf '%s' "$S12" | jqr -r '.projection.codes[] | select(.kind=="invite") | .code' | head -1)
 [ "$(printf '%s' "$S12" | jq -r '.projection.codes | length')" = 4 ] || bad "a create with a pasted start did not mint the four codes: $S12"
 post /api/enter "{\"code\":\"$S12I\",\"name\":\"Dana\"}" >/dev/null
-# The door's own look at the same fact, before any credential: `start`, `hides` and `listed` all
-# come off the actor, so a preview says what the directory says rather than guessing from the
-# variant name. This is the interesting table to ask, because its answer about `start` is not null
+# The door's own look at the same fact, before any credential: `start` and `listed` come off
+# the actor, so a preview says what the directory says rather than guessing from the variant
+# name. This is the interesting table to ask, because its answer about `start` is not null
 # - and the string the door is handed must be the canonical one the log row carries, not the
 # spelling the creator pasted, or a door shows a typo where the game has a position.
 S12PV=$(post /api/resolve "{\"code\":\"$S12W\"}")
-[ "$(printf '%s' "$S12PV" | jq -r '.preview | has("start") and has("hides") and has("listed")')" = true ] \
-  || bad "the resolve preview does not carry the start/hides/listed trio: $(printf '%s' "$S12PV" | jq -c '.preview')"
+[ "$(printf '%s' "$S12PV" | jq -r '.preview | has("start") and has("listed")')" = true ] \
+  || bad "the resolve preview does not carry the start/listed pair: $(printf '%s' "$S12PV" | jq -c '.preview')"
 [ "$(printf '%s' "$S12PV" | jqr .preview.start)" = "$S12CANON" ] \
   || bad "the preview's start is '$(printf '%s' "$S12PV" | jqr .preview.start)', want the same canonical string the log row carries ($S12CANON): a door reading a different spelling from the log is showing the paste, not the game"
-[ "$(printf '%s' "$S12PV" | jq -r '.preview | "\(.hides) \(.listed)"')" = "false true" ] \
-  || bad "a standard table previewed as hides=$(printf '%s' "$S12PV" | jqr .preview.hides) listed=$(printf '%s' "$S12PV" | jqr .preview.listed), want false true: a sighted variant is not fog, and a table is on the directory from the moment it is made"
+[ "$(printf '%s' "$S12PV" | jqr .preview.listed)" = true ] \
+  || bad "a standard table previewed as listed=$(printf '%s' "$S12PV" | jqr .preview.listed), want true: a table is on the directory from the moment it is made"
 S12TAB=$(body "http://127.0.0.1/w/$S12W/events?download=1")
 [ "$(printf '%s' "$S12TAB" | jqr '.events[0].payload.start')" = "$S12CANON" ] \
   || bad "table.created.start is '$(printf '%s' "$S12TAB" | jq -r '.events[0].payload.start')', want the canonical six-field string $S12CANON: the sparse pasted form is the module's to normalize, not the caller's"

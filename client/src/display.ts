@@ -212,29 +212,14 @@ export class BoardView implements BoardRenderer {
   }
 
   /**
-   * Paint `projection.board` and lay the legal-target dots over it. The targets
-   * are the server's own legality list, so the dots are exactly what a click may
-   * send; this file never works out for itself whether a move is legal.
-   *
-   * `showDots` is the per-seat display knob (`hintsShownFor` in `types.ts`), and it
-   * gates the PAINT only. It lives here rather than as a trimmed target list in
-   * `board.ts` because that same list is what the click path reads (`mayMoveFrom`,
-   * `aimed`): handing the sighted-blind seat an empty list would take away its
-   * ability to move at all, not just the hint of where to move.
-   *
-   * `lit` is the fog: the server's own list of squares this viewer can see, or null
-   * when nothing is hidden. A square outside it is dimmed, NOT painted empty - "the
-   * server stopped telling me about this square" is not "this square is empty", and a
-   * viewer who cannot tell the two apart would refuse a move into the dark. A
-   * `captures` flag of `null` (an unseen target square) paints a plain dot: the server
-   * would not say whether something is standing there, so a ring would be a guess.
+   * Paint the board, target dots and highlights. `showDots` gates paint only;
+   * the click path still reads the full legal-target list.
    */
   render(
     board: Record<string, string | null>,
-    targets: { from: string; to: string; captures: boolean | null }[],
+    targets: { from: string; to: string; captures: boolean }[],
     marks: { selected: string | null; lastMove: { from: string; to: string } | null; checkSquare: string | null },
     showDots: boolean,
-    lit: Set<string> | null,
   ): void {
     const dots = new Map<string, string>();
     if (showDots) {
@@ -255,9 +240,6 @@ export class BoardView implements BoardRenderer {
         marks.lastMove !== null && (marks.lastMove.from === name || marks.lastMove.to === name),
       );
       sq.mark("sq-check", marks.checkSquare === name);
-      // Last, because `paint` rewrites the whole class list: the dim is a claim about
-      // the SQUARE, not about what stands on it, so it has to survive a piece changing.
-      sq.mark("sq-unlit", lit !== null && !lit.has(name));
     }
     // The board's own last move is the focus cursor's resume point: a direction
     // press from a cold cursor (the ring was cleared by the move's cleanup, or

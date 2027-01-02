@@ -143,8 +143,6 @@ for (const f of srcFiles) {
   for (const m of t.matchAll(ASKE_RE)) {
     if (!asked.has(m[2])) asked.set(m[2], `${m[1]} in ${f}`);
   }
-  // `Square.mark("sq-unlit", on)` adds or drops ONE token: a claim about the square's
-  // state, so it is held to a rule of its own rather than to a sibling class.
   for (const m of t.matchAll(/\.mark\(\s*"([A-Za-z0-9_-]+)"/g)) tokens.push([m[1], f]);
   for (const m of t.matchAll(/\bclassList\.(?:add|remove|toggle)\(\s*"([A-Za-z0-9_-]+)"/g)) tokens.push([m[1], f]);
   // A class list written wholesale: an assignment, or a `class="…"` on a node the client

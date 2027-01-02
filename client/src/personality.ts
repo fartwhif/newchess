@@ -11,11 +11,7 @@
 // spelled out. A target arrives with four flags the server stated about it
 // (`captures`, `ep`, `castle`, `promotes`), its UCI coordinates, and the
 // piece names the PUBLIC board states at its two squares. That is the whole
-// vocabulary. In a variant that hides information part of it is not stated: `captures`
-// arrives `null` for a target square this viewer cannot see, and the board names
-// nothing at an unlit square. An unknown is neither a bonus nor a penalty (see
-// `materialGain`), so a dark bot is handicapped by what it cannot see rather than paid
-// a fake opinion about it.
+// vocabulary.
 // In particular there is no check information here: `legalTargets`
 // carries no `check` field (the verdict lives on the `game.move` payload), so no
 // personality claims to prefer a check, and none of them generates a move,
@@ -42,8 +38,8 @@ export interface TargetFacts {
   san: string | null;
   fide: string | null;
   uci: string;
-  /** Stated by the server; `null` means the target square is unlit, i.e. unknown. */
-  captures: boolean | null;
+  /** Whether this target takes something. */
+  captures: boolean;
   ep: boolean;
   castle: boolean;
   promotes: boolean;
@@ -87,17 +83,8 @@ function valueAt(board: Record<string, string | null>, square: string): number {
  * what distinguishes the four targets that share one
  * from/to. Then subtract the piece that moved: `Rxd5` with a rook is not the same
  * deal as `Pxd5` with a pawn, and only the board says which was which.
- *
- * A `captures` of `null` - a dark seat aiming at a square it cannot see - scores 0,
- * the score of a quiet move. Not `valueAt`, which reads an unlit square as empty and
- * would price the move as though the mover knew it were empty (a penalty for not
- * knowing), and not a guess that something was taken (a bonus). A personality that
- * cannot see d5 knows nothing about what lands there, so this says nothing either.
  */
 function materialGain(t: TargetFacts, board: Record<string, string | null>): number {
-  if (t.captures === null) {
-    return 0;
-  }
   const taken = t.ep ? PIECE_VALUE.pawn : valueAt(board, t.to);
   const arriving = t.promotes ? PIECE_VALUE[promotedPiece(t.uci)] ?? 0 : 0;
   return taken + arriving - valueAt(board, t.from);

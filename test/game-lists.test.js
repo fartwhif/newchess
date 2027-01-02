@@ -322,7 +322,6 @@ function feedBody(rows) {
       seriesLen: 1,
       seatNames: ["Ann", "Bob"],
       clocks: null,
-      hides: false,
       watchers: i,
       line: `${r.name} - game ${r.gameNo}`,
       lastActivityAt: NOW - i * 1000,

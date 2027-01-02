@@ -123,42 +123,6 @@ export interface GameModule {
    *  fold is expensive enough to be worth checkpointing. */
   snapshotEvery?: number;
   /**
-   * Does this VARIANT hide information from a seat?
-   *
-   * A function and not a boolean because a variant is the unit that decides it:
-   * `chess` ships `standard` (nothing hidden) and `dark` (nearly everything), and
-   * a flag on the module would redact the log of a game that hides nothing.
-   * Absent means false, so a module that hides nothing - and every module written
-   * before dark chess - needs no change.
-   *
-   * This is the ONE place the platform learns that a read needs redacting. The
-   * module's `view` already decides what a seat may see on the board; a log read
-   * is the same question asked of the rows, and the answer must come from the same
-   * owner. A variant-name switch in `src/api.ts` would be the platform remembering
-   * a game's rules, which is what this contract exists to prevent.
-   */
-  hidesInformation?(variant: string): boolean;
-  /**
-   * Which payload keys this variant withholds while its game is undecided.
-   *
-   * The module names them because the module wrote them: `game.move` payloads are
-   * the module's invention, so only the module can say which of its keys states a
-   * piece, an occupancy, or a repetition/check fact. The platform owns the *when*
-   * (until the game has had its last word) and the *saying so* (a log read carries
-   * `redacted` and a note); the *what* is this answer. A variant-name switch in
-   * `src/api.ts` would be the platform remembering a game's payload layout, which is
-   * the same mistake `hidesInformation` exists to prevent.
-   *
-   * The list applies to EVERY copy of those rows on its way to a reader - a log read
-   * (HTTP), the live push a commit fans out, a reconnect's catch-up tail, and the
-   * command ack that hands the mover the rows its own command wrote. Those are four
-   * transports for the same rows and one rule; a redaction that covered only the
-   * route with `redacted:true` in its body left the whole position on the socket of a
-   * table whose board had been fog from the first ply, and in the ack of the player
-   * who moved there.
-   */
-  hiddenLogFields?(variant: string): string[];
-  /**
    * Validate a pasted start position and return its canonical spelling.
    *
    * The platform stores the returned string in the `table.created` row and hands it
@@ -199,22 +163,6 @@ export interface ExportContext {
   site: string;
 }
 
-/**
- * The keys a module withholds on this variant, as a set, or null when the variant
- * hides nothing.
- *
- * Lives here rather than in `src/hiding.ts` because it is the module contract's own
- * member read back out: it needs no database and no stream. The rule that DECIDES
- * whether that set is worth applying is a different question with a different set of
- * inputs, and it lives there. One caller: `fieldsFor` in `src/hiding.ts`.
- */
-export function hiddenFieldsFor(module: GameModule, variant: string): Set<string> | null {
-  if (module.hidesInformation?.(variant) !== true) {
-    return null;
-  }
-  const fields = module.hiddenLogFields?.(variant) ?? [];
-  return fields.length === 0 ? null : new Set(fields);
-}
 // ---------------------------------------------------------------- registry
 
 const REGISTRY = new Map<string, GameModule>();

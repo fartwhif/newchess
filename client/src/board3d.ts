@@ -99,7 +99,6 @@ export class Board3D implements BoardRenderer {
   private targets: BoardTarget[] = [];
   private marks: BoardMarks = { selected: null, lastMove: null, checkSquare: null };
   private showDots = false;
-  private lit: Set<string> | null = null;
   private focusName: string | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private focusObserver: MutationObserver | null = null;
@@ -265,17 +264,14 @@ export class Board3D implements BoardRenderer {
     targets: BoardTarget[],
     marks: BoardMarks,
     showDots: boolean,
-    lit: Set<string> | null,
     source: BoardRenderSource = "snap",
   ): void {
     this.resize();
-    this.dom.render(board, targets, marks, showDots, lit);
+    this.dom.render(board, targets, marks, showDots);
     const nextBoard = { ...board };
     const oldBoard = this.board;
-    const nextLit = lit === null ? null : new Set(lit);
     const unchanged = sameBoard(oldBoard, nextBoard)
-      && sameLastMove(this.marks.lastMove, marks.lastMove)
-      && sameLit(this.lit, nextLit);
+      && sameLastMove(this.marks.lastMove, marks.lastMove);
     // A result/intermission event can repaint the same position immediately
     // after game.move. Keep the in-flight move; explicit snap() calls for
     // scrubs, snapshots and session changes have already cancelled it.
@@ -283,13 +279,12 @@ export class Board3D implements BoardRenderer {
       this.targets = targets;
       this.marks = marks;
       this.showDots = showDots;
-      this.lit = nextLit;
       this.paintTiles();
       this.paintMarkers();
       this.requestRender();
       return;
     }
-    const plan = source !== "live" || this.previousBoard === null || this.reducedMotion || this.lit !== null || lit !== null
+    const plan = source !== "live" || this.previousBoard === null || this.reducedMotion
       ? null
       : planBoardAnimation(oldBoard, nextBoard, marks.lastMove);
     this.previousBoard = { ...oldBoard };
@@ -297,7 +292,6 @@ export class Board3D implements BoardRenderer {
     this.targets = targets;
     this.marks = marks;
     this.showDots = showDots;
-    this.lit = nextLit;
     this.cancelAnimation();
     this.paintTiles();
     if (plan === null || this.reducedMotion) {
@@ -388,9 +382,6 @@ export class Board3D implements BoardRenderer {
       if (!material) continue;
       const dark = ("abcdefgh".indexOf(name[0]) + Number(name[1])) % 2 === 1;
       material.color.set(dark ? this.environment.dark : this.environment.light);
-      if (this.lit !== null && !this.lit.has(name)) {
-        material.color.multiplyScalar(0.32);
-      }
     }
   }
 
@@ -463,7 +454,6 @@ export class Board3D implements BoardRenderer {
     this.pickables.push(...this.tiles);
     const source = oldBoard ?? this.board;
     for (const name of SQUARES) {
-      if (this.lit !== null && !this.lit.has(name)) continue;
       const wire = source[name];
       if (!wire || wire === "blank") continue;
       const [kind, color] = wire.split("-") as [keyof PieceGeometrySet, "white" | "black"];
@@ -797,15 +787,6 @@ function sameBoard(a: BoardSnapshot, b: BoardSnapshot): boolean {
 
 function sameLastMove(a: BoardMarks["lastMove"], b: BoardMarks["lastMove"]): boolean {
   return a === null || b === null ? a === b : a.from === b.from && a.to === b.to;
-}
-
-function sameLit(a: Set<string> | null, b: Set<string> | null): boolean {
-  if (a === null || b === null) return a === b;
-  if (a.size !== b.size) return false;
-  for (const name of a) {
-    if (!b.has(name)) return false;
-  }
-  return true;
 }
 
 function squarePosition(name: string): { x: number; z: number } {

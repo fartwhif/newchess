@@ -16,7 +16,7 @@ export type FlowOutcome = "requeued" | "removed" | "gone";
 
 interface FlowState {
   screen: FlowScreen;
-  setup: "friend" | "code" | "watch" | null;
+  setup: "friend" | "bot" | "code" | "watch" | null;
   deadlineAt: number | null;
   pool: { waiting: number; paired: number } | null;
   joined: boolean;
@@ -29,7 +29,7 @@ interface FlowState {
 }
 
 interface FlowHooks {
-  onMode(mode: "quick" | "friend" | "code" | "watch"): void;
+  onMode(mode: "quick" | "friend" | "bot" | "code" | "watch"): void;
   onMatch?(active: boolean): void;
   onMenu(): void;
   onJoin(): void;
@@ -101,7 +101,7 @@ export class FlowController {
     this.hooks.onMenu();
   }
 
-  openSetup(setup: "friend" | "code" | "watch"): void {
+  openSetup(setup: "friend" | "bot" | "code" | "watch"): void {
     this.hooks.onMatch?.(false);
     this.stopTimers();
     this.stopClock();
@@ -286,6 +286,7 @@ export class FlowController {
     });
     on("btnFlowQuick", () => this.openQuick());
     on("btnFlowFriend", () => this.openSetup("friend"));
+    on("btnFlowBot", () => this.openSetup("bot"));
     on("btnFlowCode", () => this.openSetup("code"));
     on("btnFlowWatch", () => this.openSetup("watch"));
     on("btnFlowBack", () => this.openMenu());

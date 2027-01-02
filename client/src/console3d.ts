@@ -14,7 +14,7 @@ const RELOCATIONS: Record<string, string> = {
   sidePanel: "consoleGameContent",
   viewControls: "consoleToolsContent",
   watchControls: "consoleToolsContent",
-  autoRow: "consoleToolsContent",
+  autoRow: "consolePlayHud",
   historyPanel: "consoleReplayContent",
   sharePanel: "consoleShareContent",
   moveBar: "consoleMoveContent",

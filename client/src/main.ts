@@ -51,7 +51,6 @@ import { TablesView } from "./live.js";
 import { HistoryPanel, foldEventInto } from "./history.js";
 import { foldTableEvent } from "./results.js";
 import { PromotionPicker } from "./promotion.js";
-import { asStyle } from "./personality.js";
 import { SharePanel } from "./share.js";
 import { wireScanner } from "./scanner.js";
 import { openStream, type StreamHandle } from "./sse.js";
@@ -61,7 +60,6 @@ import { connectSocket, type Frame, type WsSession } from "./ws.js";
 import {
   codesOf,
   decodeSession,
-  freeSeatOf,
   streamIdFor,
   streamIdFromLabel,
   tableOf,
@@ -131,8 +129,8 @@ function loadStoredBot(): StoredBot | null {
       tableId: s.tableId,
       name: typeof s.name === "string" && s.name.trim() ? s.name : "Auto",
       seed: typeof s.seed === "number" && Number.isInteger(s.seed) && s.seed >= 0 ? s.seed : 0,
-      style: typeof s.style === "string" ? s.style : "blind",
-      llamaDifficulty: typeof s.llamaDifficulty === "string" ? s.llamaDifficulty : "hard",
+      style: typeof s.style === "string" ? s.style : "chessLlama",
+      llamaDifficulty: typeof s.llamaDifficulty === "string" ? s.llamaDifficulty : "intermediate",
     };
   } catch {
     return null;
@@ -221,6 +219,7 @@ class Page implements Client {
   private resumeCopied = false;
   private bot: Bot | null = null;
   private botSocket: WsSession | null = null;
+  private startingBotTable = false;
   private refreshTimer: number | undefined = undefined;
   private booted = false;
   private doorHooks = {
@@ -588,24 +587,16 @@ class Page implements Client {
     document.body.classList.toggle("watching", watching);
     show("watchControls", watching && watchCode !== null);
     this.paintDelayLine();
-    const t = tableOf(p);
-    const openSeat = freeSeatOf(p);
-    const running = this.bot !== null;
-    const canAuto = openSeat !== null && t.seriesResult === null && watchCode !== null;
-    // The whole card - name, seed, style, note and the button that runs it -
-    // shows and hides as ONE unit: the button lives inside `autoRow` now, so it
-    // can never be visible while its settings are hidden. It shows while a bot
-    // is running (to stop it), while an open seat could take one, or while the
-    // seat is merely open (the settings are still worth reading).
-    show("autoRow", running || canAuto || openSeat !== null);
-    const styleSelect = byId("inpBotStyle");
-    show("llamaDifficultyRow", styleSelect instanceof HTMLSelectElement && asStyle(styleSelect.value) === "chessLlama");
+    const running = this.bot !== null && this.bot.tableId !== "" && this.bot.tableId === tableOf(p).tableId;
+    // Setup belongs to Play vs bot, not to every table screen. This row is only
+    // the running bot's status and its stop action, shown after its session lands.
+    show("autoRow", running);
     const btn = byId("btnAuto");
     if (btn) {
       // The button carries a glyph span plus a text node; only the node is
       // replaced, so the 🤖 prefix survives the repaint (`replaceText` would
       // write the whole element and lose the icon).
-      const words = running ? "stop auto player" : "auto player";
+      const words = "stop auto player";
       const last = btn.lastChild;
       if (last !== null && last.nodeType === Node.TEXT_NODE) {
         last.textContent = words;
@@ -615,7 +606,7 @@ class Page implements Client {
     }
     const note = byId("botNote");
     if (note) {
-      replaceText(note, this.bot ? this.bot.statusLine() : openSeat !== null && !running ? "no one is sitting in that chair" : "");
+      replaceText(note, running && this.bot ? this.bot.statusLine() : "");
     }
   }
 
@@ -1077,11 +1068,9 @@ class Page implements Client {
     if (session.role === "player" && held && !this.resumeCopied) {
       this.note("copy your resume code now - it is the only way back into this seat", "info");
     }
-    // A reload restores the human's session here; the auto player is a separate
-    // client with its own seat, so it is recreated from its own stored session -
-    // once, and only when this tab has just come back into the table (a fresh
-    // `adoptSession` from a socket frame must not stack a second bot).
-    this.maybeResumeBot();
+    // A reload restores the human's session here. A newly created bot table is
+    // started by startSession after this method returns, not by the old bot.
+    if (!this.startingBotTable) this.maybeResumeBot();
   }
 
   private startSession(result: DoorResult): void {
@@ -1097,7 +1086,21 @@ class Page implements Client {
     show("newPane", false);
     show("appPane", true);
     show("tablesPane", false);
+    this.startingBotTable = result.bot !== undefined;
+    if (this.bot) {
+      this.bot.stop();
+      this.bot = null;
+    }
+    if (this.botSocket) {
+      this.botSocket.close();
+      this.botSocket = null;
+    }
     this.adoptSession(session, result.code);
+    this.startingBotTable = false;
+    if (result.bot) {
+      const invite = codesOf(session.projection).find((c) => c.kind === "invite" || c.kind === "join");
+      if (invite) this.startBot({ code: invite.code, ...result.bot });
+    }
   }
 
   /**
@@ -1342,7 +1345,7 @@ class Page implements Client {
     show("doorStatus", false);
   }
 
-  private openFlowMode(mode: "quick" | "friend" | "code" | "watch"): void {
+  private openFlowMode(mode: "quick" | "friend" | "bot" | "code" | "watch"): void {
     if (!this.mode3d) return;
     this.console.close();
     this.closeFlowPanes();
@@ -1352,7 +1355,10 @@ class Page implements Client {
       }
     } else if (mode === "friend") {
       show("appPane", true);
-      this.door.show("new");
+      this.door.show("new", "friend");
+    } else if (mode === "bot") {
+      show("appPane", true);
+      this.door.show("new", "bot");
     } else if (mode === "code") {
       show("appPane", true);
       this.door.show("door");
@@ -1561,69 +1567,18 @@ class Page implements Client {
 
   // ------------------------------------------------------------------ the bot
 
-  /**
-   * The `auto` button. The bot claims the empty chair with the invite code, which
-   * is what a human arriving from a share link uses too, and then plays only the
-   * targets the server listed for its own seat - so it is the server's legality
-   * that makes its moves legal, and two browsers with one bot each is a real game.
-   *
-   * The bot needs no rules of its own and no projection of the human's: it opens
-   * its own socket, gets its own session, and its seat's targets arrive in the
-   * projection its own `ping` answers with.
-   */
+  /** Stop the bot started by Play vs bot. Its settings live in that form only. */
   async toggleAuto(): Promise<void> {
     const running = this.bot;
-    if (running) {
-      running.stop();
-      this.bot = null;
-      if (this.botSocket) {
-        this.botSocket.close();
-        this.botSocket = null;
-      }
-      // Stopping is a decision to end the auto player, not a pause: drop its stored
-      // seat so a reload does not quietly resurrect it.
-      this.forgetBot();
-      this.render();
-      return;
+    if (!running) return;
+    running.stop();
+    this.bot = null;
+    if (this.botSocket) {
+      this.botSocket.close();
+      this.botSocket = null;
     }
-    const p = this.belief;
-    if (!p) {
-      return;
-    }
-    const open = freeSeatOf(p);
-    if (open === null) {
-      this.note("both seats are taken, so there is nothing for auto to claim", "info");
-      return;
-    }
-    if (tableOf(p).seriesResult !== null) {
-      this.note("the series is over", "info");
-      return;
-    }
-    // `projection.codes` carries the invite for every seat except the one it
-    // opens, so a seated player can read the link they are meant to paste - and a
-    // tab that is not holding it (a watcher, or a second device) cannot seat one.
-    const invite = codesOf(p).find((c) => c.kind === "invite" || c.kind === "join");
-    if (!invite) {
-      this.note("this tab is not holding the invite code, so it cannot seat a bot", "error");
-      return;
-    }
-    const nameInput = byId("inpBotName");
-    const name = nameInput instanceof HTMLInputElement && nameInput.value.trim() ? nameInput.value.trim() : "Auto";
-    const seedInput = byId("inpSeed");
-    const seed = seedInput instanceof HTMLInputElement ? seedFrom(seedInput.value) : Math.floor(Math.random() * 4294967296);
-    if (seedInput instanceof HTMLInputElement && !seedInput.value) {
-      seedInput.value = String(seed >>> 0);
-    }
-    // The personality is read when the bot is seated, not on every move, so one bot
-    // runs one personality for its whole life and the line beside the button can
-    // quote it. A select the page never shipped (a stale cached bundle) reads as
-    // `blind` inside the bot, which is the behaviour every recorded seed predates
-    // personalities under.
-    const styleSelect = byId("inpBotStyle");
-    const style = styleSelect instanceof HTMLSelectElement ? styleSelect.value : "blind";
-    const difficultySelect = byId("inpLlamaDifficulty");
-    const llamaDifficulty = difficultySelect instanceof HTMLSelectElement ? difficultySelect.value : "hard";
-    this.startBot({ code: invite.code, name, seed, style, llamaDifficulty });
+    this.forgetBot();
+    this.render();
   }
 
   /**
@@ -1634,6 +1589,14 @@ class Page implements Client {
    * a resumed bot never reads it.
    */
   private startBot(opts: { code: string; name: string; seed: number; style: string; llamaDifficulty: string; resume?: { token: string; tableId: string } }): void {
+    if (this.bot) {
+      this.bot.stop();
+      this.forgetBot();
+    }
+    if (this.botSocket) {
+      this.botSocket.close();
+      this.botSocket = null;
+    }
     const p = this.belief;
     const bot = new Bot({
       code: opts.code,
@@ -1683,6 +1646,10 @@ class Page implements Client {
    * resumed bot never reads it, because its first handshake is a `hello`.
    */
   private resumeBot(stored: StoredBot): void {
+    const name = byId("inpBotName");
+    if (name instanceof HTMLInputElement) name.value = stored.name;
+    const seed = byId("inpSeed");
+    if (seed instanceof HTMLInputElement) seed.value = String(stored.seed);
     const style = byId("inpBotStyle");
     if (style instanceof HTMLSelectElement) style.value = stored.style;
     const difficulty = byId("inpLlamaDifficulty");
@@ -1691,41 +1658,15 @@ class Page implements Client {
   }
 
   /**
-   * Recreate the auto player once, from its stored seat, when a tab comes back
-   * into the table. Guarded on `this.bot === null` so a later `adoptSession` (a
-   * socket frame, a takeover) never stacks a second bot on top of the one already
-   * running, and on a stored seat existing so a tab that never ran a bot resumes
-   * nothing. The stored session is consumed here: once the bot is back in its seat
-   * it re-persists its own session from `onResumable`, so the pair stays current.
+   * Recreate the auto player once, from its stored seat, when a tab reloads into
+   * the same table. A different table never inherits the previous bot's session.
    */
   private maybeResumeBot(): void {
-    if (this.bot !== null) {
-      return;
-    }
+    if (this.bot !== null || this.info === null) return;
     const stored = loadStoredBot();
-    if (stored === null) {
-      return;
-    }
+    if (stored === null || stored.tableId !== this.info.tableId) return;
     this.resumeBot(stored);
   }
-}
-
-/** A reproducible seed from a text box: the same seed, the same games. */
-function seedFrom(raw: string): number {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return Math.floor(Math.random() * 4294967296);
-  }
-  const asNumber = Number(trimmed);
-  if (Number.isInteger(asNumber) && asNumber >= 0 && asNumber <= 4294967295) {
-    return asNumber >>> 0;
-  }
-  let h = 2166136261;
-  for (const ch of trimmed) {
-    h ^= ch.codePointAt(0) ?? 0;
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
 }
 
 const page = new Page();
@@ -1742,13 +1683,6 @@ function on(id: string, fn: () => void): void {
 on("btnAuto", () => {
   void page.toggleAuto();
 });
-
-const botStyle = byId("inpBotStyle");
-if (botStyle instanceof HTMLSelectElement) {
-  botStyle.addEventListener("change", () => {
-    show("llamaDifficultyRow", asStyle(botStyle.value) === "chessLlama");
-  });
-}
 
 // The quick-match pane's two page-level controls: the door verb that opens the
 // pane, and the pane's own way back to the door. The join/ready/leave buttons

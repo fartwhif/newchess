@@ -2884,9 +2884,9 @@ echo SECT_PASS_16
 
 # 1. Every new pane and control ships in the page AND the bundle names it.
 IFACE_PAIRS="createMore scanPane moveBar helpPane inpMove btnMoveSend btnMoveClose
-  inpLlamaDifficulty llamaDifficultyRow
+  inpLlamaDifficulty llamaDifficultyRow botSetup
   moveHints
-  btnPlayFriend btnJoinCode btnWatchLive btnPasteCode btnScanCode
+  btnPlayFriend btnPlayBot btnFlowBot btnJoinCode btnWatchLive btnPasteCode btnScanCode
   btnFlipBoard btnTypeMove btnHistory btnShare btnHelp btnHelpDoor btnHelpTables btnHelpClose
   btnScanClose btnScanPaste tipClock tipFormat tipSides tipHintsDots tipDeadline tipListed
   tipWatchDelay tipBotStyle tipCodes btnStartHelp"
@@ -2916,7 +2916,7 @@ done
 for pair in \
   'table code or link' 'tables you can watch right now' 'front door' \
   'game type' 'move deadline (minutes)' 'more options - game type' \
-  'flip board' 'type a move' 'offer draw' 'take back' 'auto player' \
+  'flip board' 'type a move' 'offer draw' 'take back' 'stop auto player' \
   'end the series' 'claim the win' '? help' 'ℹ about' '⛶ fullscreen' \
   '🕰 replay' '🔗 share' 'save log' 'replay &amp; history' \
   'open a saved game' 'list this table' 'minutes to offer'; do

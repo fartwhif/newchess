@@ -302,15 +302,14 @@ for (const id of [...STYLE_IDS, CHESS_LLAMA_STYLE]) {
   bundleCheck(`the bundle carries the ${id} blurb`, bundle.includes(STYLE_BLURB[id]));
   bundleCheck(`the bundle knows the ${id} style id`, bundle.includes(`"${id}"`));
 }
-// The one option the box preselects must be the style every recorded seed was
-// played under, or "same seed, same game" moves the goalposts on an old link.
+// Play vs bot defaults to the model opponent and intermediate difficulty.
 {
   const styleSelect = html.match(/<select class="inp" id="inpBotStyle">([\s\S]*?)<\/select>/);
   const chosen = styleSelect && styleSelect[1].match(/<option value="([A-Za-z][A-Za-z0-9]*)" selected>/);
-  check("the dropdown preselects blind", chosen && chosen[1], "blind");
+  check("the dropdown preselects chessLlama", chosen && chosen[1], "chessLlama");
 }
 bundleCheck("the bundle reads the dropdown", bundle.includes("inpBotStyle"));
-bundleCheck("the dropdown preselects blind in the page", html.includes('value="blind" selected'));
+bundleCheck("the dropdown preselects chessLlama in the page", html.includes('value="chessLlama" selected'));
 
 const { CHESS_LLAMA_LEVELS, chessLlamaLevel, chooseChessLlamaMove } = await import("../src/chessLlamaLevels.ts");
 const { chessLlamaPrompt, CHESS_LLAMA_STANDARD_START } = await import("../src/chessLlamaPrompt.ts");
@@ -331,7 +330,7 @@ check("custom start is rejected", chessLlamaPrompt({ table: { ...standardProject
 check("dark chess is rejected", chessLlamaPrompt({ table: { ...standardProjection.table, variant: "dark" } }, [], "white").ok, false);
 check("the standard start constant is normalized", CHESS_LLAMA_STANDARD_START.startsWith("rnbqkbnr/pppppppp/"), true);
 check("Chess Llama difficulties", CHESS_LLAMA_LEVELS.join(","), "hard,intermediate,easy,veryEasy");
-check("difficulty aliases", [chessLlamaLevel("0"), chessLlamaLevel("Very Easy"), chessLlamaLevel("bad")].join(","), "hard,veryEasy,hard");
+check("difficulty aliases", [chessLlamaLevel("0"), chessLlamaLevel("Very Easy"), chessLlamaLevel("bad")].join(","), "hard,veryEasy,intermediate");
 const ranked = ["e2e4", "d2d4", "g1f3", "c2c4", "b2b3"];
 const legal = ["e2e4", "d2d4", "g1f3"];
 check("hard chooses the best legal prediction", chooseChessLlamaMove(ranked, legal, "hard"), "e2e4");
@@ -345,6 +344,8 @@ check("no legal prediction returns null", chooseChessLlamaMove(["c2c4"], ["e2e4"
 
 const difficultyHtml = html.match(/<select class="inp" id="inpLlamaDifficulty">([\s\S]*?)<\/select>/);
 ok("difficulty selector has all four levels", difficultyHtml && CHESS_LLAMA_LEVELS.every((level) => difficultyHtml[1].includes(`value="${level}"`)));
+const difficultyChosen = difficultyHtml && difficultyHtml[1].match(/<option value="([A-Za-z][A-Za-z0-9]*)" selected>/);
+check("difficulty selector preselects intermediate", difficultyChosen && difficultyChosen[1], "intermediate");
 
 // The bot reads the promotion piece from UCI and sends that same piece as
 // `promoteTo`. The bundle check guards the suffix read against minification.

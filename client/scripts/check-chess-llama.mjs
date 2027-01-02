@@ -230,4 +230,26 @@ const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
   bot.stop();
 }
 
+{
+  sent.length = 0;
+  let chooseCalls = 0;
+  const bot = new Bot({
+    code: "invite", name: "Llama", seed: 1,
+    transport, onNote: note, onStatus: status,
+    chessLlama: {
+      async choose() {
+        chooseCalls++;
+        return "g1f3";
+      },
+      dispose() {},
+    },
+  });
+  bot.start();
+  onFrame(session, "session");
+  await wait(500);
+  assert.equal(chooseCalls, 1, "omitted settings default to Chess Llama");
+  assert.match(bot.statusLine(), /chessLlama/);
+  bot.stop();
+}
+
 console.log("Chess Llama bot checks passed");

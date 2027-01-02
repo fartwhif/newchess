@@ -14,7 +14,8 @@ const RELOCATIONS: Record<string, string> = {
   sidePanel: "consoleGameContent",
   viewControls: "consoleToolsContent",
   watchControls: "consoleToolsContent",
-  autoRow: "consolePlayHud",
+  autoRow: "consoleToolsContent",
+  utilRow: "consoleToolsContent",
   historyPanel: "consoleReplayContent",
   sharePanel: "consoleShareContent",
   moveBar: "consoleMoveContent",
@@ -76,15 +77,17 @@ export class Console3D {
       this.close();
       this.actions.classic();
     });
-    on("btnConsoleMove", () => this.move());
-    on("btnConsoleFlip", () => this.flip());
-    on("btnConsoleReplay", () => this.openReplay());
-    on("btnConsoleShare", () => this.openShare());
-    on("btnConsoleHelp", () => this.help());
-    on("btnConsoleFullscreen", () => this.fullscreen());
     on("btnConsoleMute", () => this.mute());
-    on("btnHistory", () => this.syncPanel("historyPanel", "consoleReplayPanel"));
-    on("btnShare", () => this.syncPanel("sharePanel", "consoleSharePanel"));
+    on("btnHistory", (event) => {
+      if (!this.active) return;
+      event.stopImmediatePropagation();
+      this.openReplay();
+    }, true);
+    on("btnShare", (event) => {
+      if (!this.active) return;
+      event.stopImmediatePropagation();
+      this.openShare();
+    }, true);
   }
 
   setActive(active: boolean): void {
@@ -106,7 +109,6 @@ export class Console3D {
       show("btnConsoleMenu", true);
       show("btnConsoleTools", true);
       show("btnConsoleGame", false);
-      show("consolePlayHud", false);
       replaceText(byId("consoleStatus"), "Choose a game");
       this.registerControls();
     } else {
@@ -122,7 +124,6 @@ export class Console3D {
     const table = tableOf(projection);
     const seated = projection.myRole === "player" && (projection.mySeat === 0 || projection.mySeat === 1);
     replaceText(byId("consoleStatus"), seated ? projection.status || table.name : table.name);
-    show("consolePlayHud", seated || projection.myRole === "watcher");
     // Watchers cannot move or rematch, but the Game panel is still their route
     // to the headline, status and completed-game result without the flow modal.
     show("btnConsoleGame", seated || projection.myRole === "watcher");
@@ -141,18 +142,18 @@ export class Console3D {
 
   openReplay(): void {
     if (!this.active) return;
+    const panel = byId("historyPanel");
     const open = byId("consoleReplayPanel")?.classList.contains("hidden") ?? true;
     this.actions.replay(open);
-    const panel = byId("historyPanel");
     if (open && panel && !panel.classList.contains("hidden")) this.open("consoleReplayPanel");
     else this.hidePanels();
   }
 
   openShare(): void {
     if (!this.active) return;
+    const panel = byId("sharePanel");
     const open = byId("consoleSharePanel")?.classList.contains("hidden") ?? true;
     this.actions.share(open);
-    const panel = byId("sharePanel");
     if (open && panel && !panel.classList.contains("hidden")) this.open("consoleSharePanel");
     else this.hidePanels();
   }
@@ -247,14 +248,8 @@ export class Console3D {
     show("btnConsoleScrim", false);
   }
 
-  private syncPanel(panelId: string, consoleId: string): void {
-    if (!this.active) return;
-    const panel = byId(panelId);
-    if (panel && !panel.classList.contains("hidden")) this.open(consoleId);
-    else this.hidePanels();
-  }
 }
 
-function on(id: string, fn: () => void): void {
-  byId(id)?.addEventListener("click", fn);
+function on(id: string, fn: (event: Event) => void, capture = false): void {
+  byId(id)?.addEventListener("click", fn, capture);
 }

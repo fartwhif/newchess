@@ -8,7 +8,7 @@
 	<title>New Chess</title>
 	<link rel="stylesheet" href="/css/style.css" />
 	<link rel="icon" href="/favicon.ico">
-	<script defer src="/main.82fbc0a5.js"></script>
+	<script defer src="/main.aa2444a6.js"></script>
 </head>
 
 <body>
@@ -26,12 +26,6 @@
 					<button class="consoleButton" id="btnConsoleClassic" type="button">2D</button>
 				</nav>
 			</header>
-			<div id="consolePlayHud" class="hidden consolePlayHud">
-				<button class="consoleButton" id="btnConsoleMove" type="button">Move</button>
-				<button class="consoleButton" id="btnConsoleFlip" type="button">Flip</button>
-				<button class="consoleButton" id="btnConsoleReplay" type="button">Replay</button>
-				<button class="consoleButton" id="btnConsoleShare" type="button">Share</button>
-			</div>
 			<section id="consoleGamePanel" class="hidden consoleDialog" aria-label="Game controls">
 				<div class="consoleDialogHead"><h2>Game</h2><button class="consoleButton" id="btnConsoleCloseGame" type="button">Close</button></div>
 				<div id="consoleGameContent"></div>
@@ -52,8 +46,6 @@
 				<div class="consoleDialogHead"><h2>Tools</h2><button class="consoleButton" id="btnConsoleCloseTools" type="button">Close</button></div>
 				<div id="consoleToolsContent"></div>
 				<button class="consoleButton" id="btnConsoleMute" type="button">Sound</button>
-				<button class="consoleButton" id="btnConsoleHelp" type="button">Help</button>
-				<button class="consoleButton" id="btnConsoleFullscreen" type="button">Fullscreen</button>
 			</section>
 		</div>
 		<div id="viewControls" class="viewControls" aria-label="board view">
@@ -620,7 +612,7 @@
 				</label>
 				<p id="listStatus" class="hidden"></p>
 				<!-- The util row: the page's own affordances, always there. -->
-				<div class="btnRow utilRow">
+				<div class="btnRow utilRow" id="utilRow">
 					<button class="btn small" id="btnHelp" type="button" title="controls &amp; help" aria-label="controls and help">? help</button>
 					<button class="btn small" id="btnAbout" type="button" title="about this server" aria-label="about">ℹ about</button>
 					<button class="btn small" id="btnFullscreen" type="button" title="fullscreen" aria-label="fullscreen">⛶ fullscreen</button>

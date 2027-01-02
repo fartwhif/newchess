@@ -77,13 +77,12 @@ const ids = [
   "consoleUI", "consoleScene", "consoleGamePanel", "consoleToolsPanel", "consoleMovePanel",
   "consoleReplayPanel", "consoleSharePanel", "consoleToolsContent", "consoleGameContent",
   "consoleMoveContent", "consoleReplayContent", "consoleShareContent", "board3d",
-  "promotionPicker", "sidePanel", "viewControls", "watchControls", "autoRow", "historyPanel",
+  "promotionPicker", "sidePanel", "viewControls", "watchControls", "autoRow", "utilRow", "historyPanel",
   "sharePanel", "moveBar", "flowPane", "doorPane", "newPane", "doorStatus", "tablesPane",
   "lobbyPane", "helpPane", "scanPane", "appPane", "btnConsoleMenu", "btnConsoleGame",
-  "btnConsoleTools", "btnConsoleClassic", "btnConsoleMove", "btnConsoleFlip", "btnConsoleReplay",
-  "btnConsoleShare", "btnConsoleHelp", "btnConsoleFullscreen", "btnConsoleMute", "btnConsoleCloseGame",
+  "btnConsoleTools", "btnConsoleClassic", "btnConsoleMute", "btnConsoleCloseGame",
   "btnConsoleCloseTools", "btnConsoleCloseMove", "btnConsoleCloseReplay", "btnConsoleCloseShare",
-  "btnConsoleScrim", "btnHistory", "btnShare", "consoleStatus", "consolePlayHud",
+  "btnConsoleScrim", "btnHistory", "btnShare", "consoleStatus",
 ];
 for (const id of ids) {
   const element = makeEl(id, id.startsWith("btn") ? "button" : "div");

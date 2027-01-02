@@ -96,13 +96,12 @@ const ids = [
   "consoleUI", "consoleScene", "consoleGamePanel", "consoleToolsPanel", "consoleMovePanel",
   "consoleReplayPanel", "consoleSharePanel", "consoleToolsContent", "consoleGameContent",
   "consoleMoveContent", "consoleReplayContent", "consoleShareContent", "board3d",
-  "promotionPicker", "sidePanel", "viewControls", "watchControls", "autoRow", "historyPanel",
+  "promotionPicker", "sidePanel", "viewControls", "watchControls", "autoRow", "utilRow", "historyPanel",
   "sharePanel", "moveBar", "flowPane", "doorPane", "newPane", "doorStatus", "tablesPane",
   "lobbyPane", "helpPane", "scanPane", "appPane", "btnConsoleMenu", "btnConsoleGame",
-  "btnConsoleTools", "btnConsoleClassic", "btnConsoleMove", "btnConsoleFlip", "btnConsoleReplay",
-  "btnConsoleShare", "btnConsoleHelp", "btnConsoleFullscreen", "btnConsoleMute", "btnConsoleCloseGame",
+  "btnConsoleTools", "btnConsoleClassic", "btnConsoleMute", "btnConsoleCloseGame",
   "btnConsoleCloseTools", "btnConsoleCloseMove", "btnConsoleCloseReplay", "btnConsoleCloseShare",
-  "btnConsoleScrim", "btnHistory", "btnShare", "consoleStatus", "consolePlayHud",
+  "btnConsoleScrim", "btnHistory", "btnShare", "consoleStatus",
   "flowMenu", "flowQueue", "flowReady", "flowMatch", "flowIntro", "flowResult", "flowStatus",
   "btnFlowResumeMatch", "btnFlowQuick", "btnFlowFriend", "btnFlowCode", "btnFlowWatch",
   "btnFlowBack", "btnFlowJoin", "btnFlowCancel", "btnFlowReady", "btnFlowRejoin", "btnFlowSkipIntro",
@@ -211,11 +210,12 @@ test("a watcher can open the Game panel", () => {
   assert.equal(hidden("consoleGamePanel"), false);
 });
 
-test("a seated player still has the Game button and move controls", () => {
+test("a seated player still has the Game button without a duplicate play strip", () => {
   resetDom();
   const console3d = makeConsole();
   console3d.setActive(true);
   console3d.render(projection("player"));
   assert.equal(hidden("btnConsoleGame"), false);
-  assert.equal(hidden("consolePlayHud"), false);
+  assert.equal(hidden("utilRow"), true);
+  assert.equal(elements.get("utilRow").parentNode, elements.get("consoleToolsContent"));
 });

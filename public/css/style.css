@@ -88,6 +88,11 @@ main {
   background: #fff;
 }
 
+#greenDotsLabel {
+  min-height: 44px;
+  cursor: pointer;
+}
+
 .board3d {
   position: absolute;
   inset: 0;

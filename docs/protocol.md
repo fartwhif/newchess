@@ -361,6 +361,12 @@ server). The value reaches BOTH chairs identically - seat 1 reads the same two
 booleans the creator set - and it rides on `table.created`, every ack and every
 preview, so an invitee sees a handicap before spending the code.
 
+The board's view controls also carry a per-tab `green dots` checkbox. It is a
+second paint preference, not another table setting: it starts shown, is stored in
+`sessionStorage`, and survives switching between the 2D and 3D renderers. It is
+available only while the viewer's `hints` entry allows dots; it never removes
+`legalTargets` or changes whether a move can be played.
+
 ### Commands
 
 `POST /api/cmd/<tableId>` and the same objects as WebSocket frame bodies.

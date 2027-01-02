@@ -364,6 +364,8 @@ export interface Client {
   note(message: string, kind?: "error" | "info"): void;
   /** True while a panel renders a past point instead of the head. */
   scrubbing(): boolean;
+  /** This tab's local legal-target dot preference, independent of the table's hints. */
+  greenDotsShown(): boolean;
   markCopied(): void;
   /** Live head again after a scrub. */
   followHead(): void;

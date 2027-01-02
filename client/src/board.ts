@@ -38,6 +38,14 @@ export class BoardController {
     this.view = view;
   }
 
+  /** Repaint with the current tab's local dot preference after it changes. */
+  refreshDots(): void {
+    const p = this.client.projection();
+    if (p) {
+      this.render(p);
+    }
+  }
+
   constructor(client: Client, view: BoardRenderer, picker: PromotionPicker, focus: FocusCursor | null = null) {
     this.client = client;
     this.view = view;
@@ -86,9 +94,10 @@ export class BoardController {
    * from rank 1 up - so it follows `myColor`, and a watcher keeps white below.
    *
    * The dots are the only part of a projection a seat may be denied: `hintsShownFor`
-   * is `table.hints[mySeat]`, so a seat set up to play sighted-blind looks at an
-   * empty board. The click path below still reads the FULL `targetsOf` list, so the
-   * knob costs that seat its map, not its legs: a piece it cannot see targeted is
+   * is the table's per-seat flag, and this tab's local green-dots preference can
+   * hide them as well. The click path below still reads the FULL `targetsOf` list,
+   * so hiding the paint does not change which moves can be played.
+   * The knob costs that seat its map, not its legs: a piece it cannot see targeted is
    * still selectable by clicking the piece then the square, which is the whole point.
    *
    * The fog is the other kind of not-seeing, and it comes from the server: `litOf` is
@@ -112,7 +121,7 @@ export class BoardController {
       selected: this.selectedIsPublic(),
       lastMove: last,
       checkSquare: checkedKingSquare(p),
-    }, hintsShownFor(p), litOf(p), source);
+    }, hintsShownFor(p) && this.client.greenDotsShown(), litOf(p), source);
     this.view.setFlipped(this.manualFlip !== (p.myColor === "black"));
   }
 

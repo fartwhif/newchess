@@ -17,7 +17,7 @@
     "better-sqlite3": "^12.2.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

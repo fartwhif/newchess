@@ -23,10 +23,18 @@ function makeEl(id, tag = "div") {
       add: (name) => { if (!el.classList.contains(name)) el.className = `${el.className} ${name}`.trim(); },
       remove: (name) => { el.className = el.className.split(/\s+/).filter((part) => part && part !== name).join(" "); },
     },
-    addEventListener(type, fn) { (el.listeners[type] ??= []).push(fn); },
+    addEventListener(type, fn, capture = false) { (el.listeners[type] ??= []).push({ fn, capture }); },
     click() {
-      const event = { stopImmediatePropagation() {}, preventDefault() {} };
-      for (const fn of el.listeners.click ?? []) fn(event);
+      const event = { stopped: false, stopImmediatePropagation() { this.stopped = true; }, preventDefault() {} };
+      const listeners = el.listeners.click ?? [];
+      for (const listener of listeners.filter((item) => item.capture)) {
+        listener.fn(event);
+        if (event.stopped) return;
+      }
+      for (const listener of listeners.filter((item) => !item.capture)) {
+        listener.fn(event);
+        if (event.stopped) return;
+      }
     },
     appendChild(child) {
       if (child.parentNode) child.parentNode.children = child.parentNode.children.filter((item) => item !== child);
@@ -108,10 +116,10 @@ function hidden(id) {
 
 function consoleDom() {
   document.body.children = [];
-  for (const element of elements.values()) element.listeners = {};
   for (const id of ids) {
     const element = elements.get(id);
     element.className = "";
+    element.listeners = {};
     element.parentNode = document.body;
     document.body.appendChild(element);
   }
@@ -161,17 +169,7 @@ test("a game started inside 3D returns to its 2D game pane", () => {
   assert.equal(hidden("newPane"), true);
 });
 
-test("the consolidated console keeps every dedicated action available", () => {
-  consoleDom();
-  const console3d = makeConsole();
-  console3d.setActive(true);
-  console3d.render(projection);
-  for (const id of ["btnConsoleMove", "btnConsoleFlip", "btnConsoleReplay", "btnConsoleShare", "btnConsoleHelp", "btnConsoleFullscreen"]) {
-    assert.equal(hidden(id), false, id);
-  }
-});
-
-test("Replay and Share open their existing dialogs without relying on the 2D panel", () => {
+test("3D keeps explicit actions and opens Replay / History and Share", () => {
   consoleDom();
   const calls = [];
   const console3d = new Console3D({}, {
@@ -181,17 +179,20 @@ test("Replay and Share open their existing dialogs without relying on the 2D pan
   });
   console3d.setActive(true);
   console3d.render(projection);
-  elements.get("consoleReplayPanel").classList.add("hidden");
-  elements.get("consoleSharePanel").classList.add("hidden");
+  for (const id of ["btnConsoleMove", "btnConsoleFlip", "btnConsoleReplay", "btnConsoleShare", "btnConsoleHelp", "btnConsoleFullscreen"]) {
+    assert.equal(hidden(id), false, id);
+  }
   elements.get("btnConsoleReplay").click();
   assert.equal(hidden("consoleReplayPanel"), false);
+  assert.equal(hidden("historyPanel"), false);
   elements.get("btnConsoleShare").click();
   assert.equal(hidden("consoleSharePanel"), false);
   assert.equal(hidden("consoleReplayPanel"), true);
+  assert.equal(hidden("sharePanel"), false);
   assert.deepEqual(calls, [["replay", true], ["share", true]]);
 });
 
-test("a watcher keeps Replay, Share, Flip and the utility actions", () => {
+test("watchers keep Replay, Share, Flip and the utility actions", () => {
   consoleDom();
   const console3d = makeConsole();
   console3d.setActive(true);

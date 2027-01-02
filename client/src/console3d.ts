@@ -155,7 +155,7 @@ export class Console3D {
   openReplay(): void {
     if (!this.active) return;
     const open = byId("consoleReplayPanel")?.classList.contains("hidden") ?? true;
-    this.actions.replay(true);
+    this.actions.replay(open);
     if (open) this.open("consoleReplayPanel");
     else this.hidePanels();
   }
@@ -163,7 +163,7 @@ export class Console3D {
   openShare(): void {
     if (!this.active) return;
     const open = byId("consoleSharePanel")?.classList.contains("hidden") ?? true;
-    this.actions.share(true);
+    this.actions.share(open);
     if (open) this.open("consoleSharePanel");
     else this.hidePanels();
   }

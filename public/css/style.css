@@ -1744,8 +1744,10 @@ body.console-active[data-flow-screen="match"] .consoleTopbar,
 body.console-active[data-flow-screen="match"] .consoleDialog,
 body.console-active[data-flow-screen="match"] .consoleScrim { z-index: 5; }
 body.console-active[data-flow-screen="setup"] .flowPane { display: none !important; }
-body.console-active #btnFlowMenu,
-body.console-active #btnFlowResultMenu,
+body.console-active #btnHelp,
+body.console-active #btnFullscreen,
+body.console-active #btnHistory,
+body.console-active #btnShare,
 body.console-active .flowActions #btnFlowMenuClassic,
 body.console-active .flowActions #btnFlowMenuMute,
 body.console-active .flowActions #btnFlowClassic,

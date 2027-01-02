@@ -294,5 +294,5 @@ export function wireKeys(d: KeyDeps): void {
 /** Is the app pane up? (The gamepad's START only means "more" in a game.) */
 export function appPaneUp(): boolean {
   const pane = byId("appPane");
-  return pane !== null && !pane.classList.contains("hidden");
+  return document.body.classList.contains("console-active") || (pane !== null && !pane.classList.contains("hidden"));
 }

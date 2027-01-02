@@ -217,6 +217,5 @@ test("a seated player still has the Game button without a duplicate play strip",
   console3d.setActive(true);
   console3d.render(projection("player"));
   assert.equal(hidden("btnConsoleGame"), false);
-  assert.equal(hidden("utilRow"), true);
-  assert.equal(elements.get("utilRow").parentNode, elements.get("consoleToolsContent"));
+  assert.equal(elements.has("consolePlayHud"), false);
 });

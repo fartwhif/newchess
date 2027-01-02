@@ -216,6 +216,8 @@ class Page implements Client {
   private wsGame = -1;
   private sse: StreamHandle[] = [];
   private sseGame = -1;
+  /** An explicit replay link keeps its game when the table stream says otherwise. */
+  private requestedGame: number | null = null;
   private scrub = false;
   /** Has this tab's resume code ever been copied? Drives the leave-the-tab nag. */
   private resumeCopied = false;
@@ -631,6 +633,9 @@ class Page implements Client {
     if (!info) {
       return;
     }
+    if (info.role === "watcher" && this.requestedGame !== null) {
+      gameNo = this.requestedGame;
+    }
     if (info.role === "player") {
       if (this.socket && gameNo !== this.wsGame) {
         this.wsGame = gameNo;
@@ -707,6 +712,9 @@ class Page implements Client {
     }
     this.sse = [];
     this.sseGame = this.belief ? tableOf(this.belief).gameNo : 0;
+    if (this.requestedGame !== null) {
+      this.sseGame = this.requestedGame;
+    }
     this.sse.push(
       openStream(streamUrl(watchCode, null), {
         onEvent: (ev) => this.onWatchEvent(ev, "table"),
@@ -747,6 +755,14 @@ class Page implements Client {
   private onSnapshot(seq: number, projection: Record<string, unknown>, gameNo?: number): void {
     const p = projection as Projection;
     const tableId = tableOf(p).tableId || this.info?.tableId || "";
+    // A table snapshot describes the table's current game. Keep its watermark
+    // without replacing the explicitly selected game's board.
+    const tableGame = gameNo === undefined ? tableOf(p).gameNo : gameNo;
+    if (this.requestedGame !== null && tableGame !== this.requestedGame && gameNo === undefined) {
+      const tableStream = tableStreamId(tableId);
+      this.lastSeen[tableStream] = Math.max(this.lastSeen[tableStream] ?? 0, seq);
+      return;
+    }
     const streamId = gameNo ? streamIdFor(tableId, gameNo) : tableStreamId(tableId);
     // The snapshot is the authoritative head, but it is still a watcher-visible
     // update. Delay it with the events around it; otherwise a 30/60 s watcher
@@ -769,6 +785,13 @@ class Page implements Client {
   private onWatchEvent(ev: StreamEvent, label: string): void {
     const tableId = this.info?.tableId ?? "";
     const streamId = streamIdFromLabel(tableId, ev.stream ?? label, this.sseGame);
+    if (this.requestedGame !== null && streamId === tableStreamId(tableId)) {
+      // Table rows still refresh the move list and table watermark, but their
+      // current-game fold must not replace the explicitly selected replay.
+      this.lastSeen[streamId] = Math.max(this.lastSeen[streamId] ?? 0, ev.seq);
+      this.history.noteEvent(ev);
+      return;
+    }
     // A watcher's screen is the one place the delay selector applies: an event
     // arrives when the server committed it, and this tab decides when it is shown.
     this.delay.schedule(() => this.applyEvent(ev, streamId), ev.seq, streamId);
@@ -913,7 +936,9 @@ class Page implements Client {
       return;
     }
     const watch = info.watchCode;
-    const gameNo = this.belief ? tableOf(this.belief).gameNo : 0;
+    const gameNo = info.role === "watcher" && this.requestedGame !== null
+      ? this.requestedGame
+      : this.belief ? tableOf(this.belief).gameNo : 0;
     if (!watch || gameNo === 0) {
       return;
     }
@@ -1434,6 +1459,8 @@ class Page implements Client {
   private bootWatchPath(raw: string): void {
     const canon = normCode(raw);
     if (isWatchCode(canon)) {
+      const requested = Number(new URLSearchParams(location.search).get("g") ?? 0);
+      this.requestedGame = Number.isSafeInteger(requested) && requested > 0 ? requested : null;
       show("doorPane", false);
       show("newPane", false);
       show("appPane", true);
@@ -1532,6 +1559,7 @@ class Page implements Client {
     this.closeTransports();
     this.info = null;
     this.belief = null;
+    this.requestedGame = null;
     show("appPane", false);
     show("doorPane", true);
     this.door.show("door");

@@ -312,6 +312,47 @@ export interface LiveTable {
   expiresInDays: number;
 }
 
+/**
+ * One row of `GET /api/games`: a game whose log saw a `game.move` or
+ * `game.undone` in the last 24 hours, in the server's activity order. Same
+ * public facts as a `LiveTable` row, but the unit is the GAME: `gameNo` names
+ * the game the activity belongs to (the link is `/w/<watch>?g=<gameNo>`), and
+ * `lastActivityAt`/`completed` are the feed's own facts. `completed` is
+ * informational - the server does not filter on it.
+ */
+export interface GameListRow {
+  /** The public watch code: without it the row is not a link. */
+  watch: string;
+  tableId: string;
+  line: string;
+  watchers: number;
+  /** The organizer's label for the table. */
+  name: string;
+  /** Which game of the series the activity belongs to. */
+  gameNo: number;
+  game: string;
+  variant: string;
+  /** The module's answer about the variant, never a name match. */
+  hides: boolean;
+  format: string;
+  seriesLen: number;
+  seatNames: (string | null)[];
+  /** `{wMs, bMs, perMoveMs}`: null bank is "no bank", null deadline is none. */
+  clocks: { wMs: number | null; bMs: number | null; perMoveMs: number | null } | null;
+  /** Series wording for the row: "one game", "best of N" or "play N". */
+  series: string;
+  /** The newest qualifying move/undo ts of this game, epoch ms. */
+  lastActivityAt: number;
+  /** Whether the game has ended; informational only, never a filter. */
+  completed: boolean;
+  startedAt: number | null;
+  endedAt: number | null;
+  result: unknown;
+  createdAt: number;
+  lastPlayerAt: number;
+  expiresInDays: number;
+}
+
 /** One row of an event stream, as SSE or a WS push delivers it. */
 export interface StreamEvent {
   seq: number;
@@ -642,6 +683,92 @@ export function liveTablesOf(res: unknown): LiveTable[] | null {
             }
           : null,
       listedAt: Number.isFinite(Number(r.listedAt)) ? Number(r.listedAt) : 0,
+      createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : 0,
+      lastPlayerAt: Number.isFinite(Number(r.lastPlayerAt)) ? Number(r.lastPlayerAt) : 0,
+      expiresInDays: Number.isFinite(Number(r.expiresInDays)) ? Number(r.expiresInDays) : 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * The rows of a `GET /api/games` answer, in the order the server sent them:
+ * newest move/undo activity first, and this client does not re-sort. `null`
+ * means the answer is not a game feed at all, which is a different sentence
+ * from "the list is empty" - the first says the server and this page disagree
+ * about the route, the second says no game has moved recently.
+ *
+ * `line` is used verbatim when the row carries it, with the same seats-only
+ * fallback as `liveTablesOf`. `series` is the server's wording when it sends
+ * one; otherwise it is spelled from the row's own format and series length,
+ * never guessed from the game number.
+ */
+export function liveGamesOf(res: unknown): GameListRow[] | null {
+  if (res === null || typeof res !== "object" || Array.isArray(res)) {
+    return null;
+  }
+  const raw = (res as Record<string, unknown>).games;
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const out: GameListRow[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") {
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    // A row with no watch code has nothing to open, so it is not a row.
+    if (typeof r.watch !== "string" || r.watch === "") {
+      continue;
+    }
+    const names = Array.isArray(r.seatNames) ? r.seatNames : [];
+    const seats =
+      `${typeof names[0] === "string" ? names[0] : "(waiting)"} vs ` +
+      `${typeof names[1] === "string" ? names[1] : "(waiting)"}`;
+    const clocksRaw = (r.clocks ?? null) as Record<string, unknown> | null;
+    const format = typeof r.format === "string" ? r.format : "";
+    const seriesLen = Number.isFinite(Number(r.seriesLen)) ? Math.trunc(Number(r.seriesLen)) : 1;
+    const series =
+      typeof r.series === "string" && r.series !== ""
+        ? r.series
+        : format === "single"
+          ? "one game"
+          : `${format === "bestOf" ? "best of" : "play"} ${seriesLen}`;
+    out.push({
+      watch: r.watch,
+      tableId: typeof r.tableId === "string" ? r.tableId : "",
+      line: typeof r.line === "string" && r.line !== "" ? r.line : seats,
+      watchers: Number(r.watchers) > 0 ? Math.trunc(Number(r.watchers)) : 0,
+      name: typeof r.name === "string" ? r.name : "",
+      gameNo: Number.isFinite(Number(r.gameNo)) ? Math.trunc(Number(r.gameNo)) : 0,
+      game: typeof r.game === "string" ? r.game : "",
+      variant: typeof r.variant === "string" ? r.variant : "",
+      hides: r.hides === true,
+      format,
+      seriesLen,
+      seatNames: [
+        typeof names[0] === "string" ? names[0] : null,
+        typeof names[1] === "string" ? names[1] : null,
+      ],
+      clocks:
+        clocksRaw !== null && typeof clocksRaw === "object"
+          ? {
+              // `Number(null)` is 0, so the finite test alone reads "no bank" as
+              // "a bank of zero milliseconds". Null is tested for null, first.
+              wMs: typeof clocksRaw.wMs === "number" && Number.isFinite(clocksRaw.wMs) ? clocksRaw.wMs : null,
+              bMs: typeof clocksRaw.bMs === "number" && Number.isFinite(clocksRaw.bMs) ? clocksRaw.bMs : null,
+              perMoveMs:
+                typeof clocksRaw.perMoveMs === "number" && Number.isFinite(clocksRaw.perMoveMs)
+                  ? clocksRaw.perMoveMs
+                  : null,
+            }
+          : null,
+      series,
+      lastActivityAt: Number.isFinite(Number(r.lastActivityAt)) ? Number(r.lastActivityAt) : 0,
+      completed: r.completed === true,
+      startedAt: typeof r.startedAt === "number" && Number.isFinite(r.startedAt) ? r.startedAt : null,
+      endedAt: typeof r.endedAt === "number" && Number.isFinite(r.endedAt) ? r.endedAt : null,
+      result: r.result ?? null,
       createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : 0,
       lastPlayerAt: Number.isFinite(Number(r.lastPlayerAt)) ? Number(r.lastPlayerAt) : 0,
       expiresInDays: Number.isFinite(Number(r.expiresInDays)) ? Number(r.expiresInDays) : 0,

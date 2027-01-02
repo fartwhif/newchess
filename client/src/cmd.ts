@@ -298,6 +298,13 @@ export function fetchLive(): Promise<ApiResponse> {
   return getJson("/api/live", { retry: true });
 }
 
+/** `GET /api/games?limit=N`: the per-game feed - games with a move or an undo
+ * in the last 24 hours, newest activity first. Distinct from `fetchGames()`,
+ * which reads `/api/version` for the New table form. */
+export function fetchGameList(limit = 50): Promise<ApiResponse> {
+  return getJson(`/api/games?limit=${Math.max(1, Math.trunc(limit))}`, { retry: true });
+}
+
 // ------------------------------------------------------------- the quick-match pool
 
 /**

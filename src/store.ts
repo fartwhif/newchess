@@ -227,7 +227,7 @@ export interface CommitOptions {
    * reads the column while a reader of the log reads the row; committing them together
    * is what makes them one fact rather than two things that must be kept in step.
    */
-  listed?: { on: boolean; at: number };
+  listed?: { on: boolean; at: number; /** Feed inclusion; absent for automatic completion. */ include?: boolean | null };
   /**
    * For the table stream: the series envelope to stamp on the SAME row the events are
    * appended to, in this transaction. The envelope is what says which game of the
@@ -332,6 +332,9 @@ export async function commitCommand(opts: CommitOptions): Promise<CommitResult> 
               ? {
                   listed: opts.listed.on,
                   listedAt: opts.listed.on ? BigInt(Math.trunc(opts.listed.at)) : null,
+                  // Automatic completion changes only `listed`; an explicit
+                  // organizer command also changes feed inclusion.
+                  ...(opts.listed.include === undefined ? {} : { includeInSet: opts.listed.include }),
                 }
               : {}),
             ...(opts.status === undefined ? {} : { status: opts.status }),
@@ -535,6 +538,7 @@ export async function createTable(t: NewTable): Promise<void> {
         // that the state a reader sees.
         listed: t.listed === false ? false : true,
         listedAt: t.listed === false ? null : BigInt(now),
+        includeInSet: t.listed !== false,
       },
     });
     await tx.seat.createMany({
@@ -727,7 +731,7 @@ export interface ListedRow {
 }
 
 /**
- * The live-now list, answered without faulting a single table actor in.
+ * The live-now table list, answered without faulting a single table actor in.
  *
  * Three queries, all of them indexed, and no actor: the directory is read far more
  * often than any one of the tables it names is entered, and loading twenty tables'
@@ -804,6 +808,177 @@ export async function listListed(limit: number): Promise<ListedRow[]> {
     createdAt: r.createdAt,
     lastPlayerAt: r.lastPlayerAt,
     watch: watch.get(r.id) ?? null,
+  }));
+}
+
+/** The seat names and the openable watch code for a set of tables, read once for
+ * a directory that has already chosen its rows. Shared by `listListed` and
+ * `listGames`: both select first and look this up second, so the metadata
+ * queries never see a table the feed did not return. */
+async function directoryMeta(ids: string[], now = Date.now()): Promise<{
+  names: Map<string, (string | null)[]>;
+  watch: Map<string, string>;
+}> {
+  const [seats, codes] = await Promise.all([
+    prisma.seat.findMany({
+      where: { tableId: { in: ids } },
+      select: { tableId: true, seat: true, displayName: true },
+      orderBy: [{ tableId: "asc" }, { seat: "asc" }],
+    }),
+    prisma.code.findMany({
+      where: {
+        tableId: { in: ids },
+        kind: "watch",
+        revokedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      select: { tableId: true, sealedCode: true, expiresAt: true },
+      orderBy: [{ tableId: "asc" }, { expiresAt: "asc" }],
+    }),
+  ]);
+  const names = new Map<string, (string | null)[]>();
+  for (const s of seats) {
+    const pair = names.get(s.tableId) ?? [null, null];
+    if (s.seat === 0 || s.seat === 1) {
+      pair[s.seat] = s.displayName;
+    }
+    names.set(s.tableId, pair);
+  }
+  const watch = new Map<string, string>();
+  for (const c of codes) {
+    if (!watch.has(c.tableId)) {
+      const canon = unsealCode(c.sealedCode);
+      if (canon !== null) {
+        watch.set(c.tableId, canon);
+      }
+    }
+  }
+  return { names, watch };
+}
+
+/** One row of the per-game feed: a game included by its organizer whose log saw a move
+ * or an undo in the last 24 hours, with the table facts a row UI needs. */
+export interface GameRow {
+  tableId: string;
+  name: string;
+  /** The game module id (`gameId` on the table row). */
+  game: string;
+  variant: string;
+  format: string;
+  seriesLen: number;
+  /** The game the activity belongs to, not necessarily the one in play. */
+  gameNo: number;
+  startedAt: number | null;
+  endedAt: number | null;
+  /** Parsed game result; null while the game is still in play. */
+  result: unknown;
+  /** Informational only: the feed never filters on it. */
+  completed: boolean;
+  /** The newest `game.move`/`game.undone` ts of this game inside the window. */
+  lastActivityAt: number;
+  expiresAt: number;
+  clockWMs: number | null;
+  clockBMs: number | null;
+  clockPMs: number | null;
+  seatNames: (string | null)[];
+  createdAt: number;
+  lastPlayerAt: number;
+  watch: string | null;
+}
+
+/** The shape the feed's one raw selection returns; instants are BigInt until
+ * `plainRows` converts them, exactly like every other store read. */
+interface GameActivityRow {
+  tableId: string;
+  name: string;
+  gameId: string;
+  variant: string;
+  format: string;
+  seriesLen: number;
+  gameNo: number;
+  startedAt: bigint | null;
+  endedAt: bigint | null;
+  result: string | null;
+  lastActivityAt: bigint;
+  expiresAt: bigint;
+  clockWMs: number | null;
+  clockBMs: number | null;
+  clockPMs: bigint | null;
+  createdAt: bigint;
+  lastPlayerAt: bigint;
+}
+
+/**
+ * The per-game feed, answered without faulting a single table actor in.
+ *
+ * A game stream id is `g:<tableId>-<gameNo>`, so the join from `events` to
+ * `series` is exact string equality and needs no parsing; the table join then
+ * applies organizer inclusion (`includeInSet`), an unexpired table and a valid
+ * unrevoked watch code. ONLY `game.move` and `game.undone` rows count as
+ * activity: a `game.started` setup row, a `game.ended` row on its own, or
+ * table-stream rows never put a game on the feed, and `endedAt` is never used
+ * as the activity instant. A finished game with a recent move is therefore just
+ * as eligible as one still in play - `completed` rides along as information.
+ *
+ * Filter, order (latest such event first) and limit all happen in THIS query,
+ * before the seat/code metadata lookup, so a busy log never costs a metadata
+ * query for a game the feed did not return.
+ */
+export async function listGames(limit: number, now = Date.now()): Promise<GameRow[]> {
+  const at = Math.trunc(now);
+  const cutoff = at - DAY_MS;
+  const take = Math.max(1, Math.trunc(limit));
+  const rows = await prisma.$queryRaw<GameActivityRow[]>`
+    SELECT s.tableId AS tableId, t.name AS name, t.gameId AS gameId, t.variant AS variant,
+           t.format AS format, t.seriesLen AS seriesLen,
+           s.gameNo AS gameNo, s.startedAt AS startedAt, s.endedAt AS endedAt, s.result AS result,
+           MAX(e.ts) AS lastActivityAt,
+           t.expiresAt AS expiresAt, t.clockWMs AS clockWMs, t.clockBMs AS clockBMs, t.clockPMs AS clockPMs,
+           t.createdAt AS createdAt, t.lastPlayerAt AS lastPlayerAt
+    FROM events e
+    JOIN series s ON e.streamId = 'g:' || s.tableId || '-' || s.gameNo
+    JOIN tables t ON t.id = s.tableId
+    WHERE e.type IN ('game.move', 'game.undone')
+      AND e.ts >= ${cutoff} AND e.ts <= ${at}
+      AND EXISTS (
+        SELECT 1 FROM events moved
+        WHERE moved.streamId = e.streamId AND moved.type = 'game.move'
+      )
+      AND COALESCE(t.includeInSet, t.listed) = 1
+      AND t.expiresAt > ${at}
+      AND EXISTS (SELECT 1 FROM codes c
+                  WHERE c.tableId = t.id AND c.kind = 'watch' AND c.revokedAt IS NULL
+                    AND (c.expiresAt IS NULL OR c.expiresAt > ${at}))
+    GROUP BY s.tableId, s.gameNo
+    ORDER BY lastActivityAt DESC, s.tableId ASC, s.gameNo ASC
+    LIMIT ${take}`;
+  if (rows.length === 0) {
+    return [];
+  }
+  const { names, watch } = await directoryMeta(rows.map((r) => r.tableId), at);
+  return plainRows(rows).map((r) => ({
+    tableId: r.tableId,
+    name: r.name,
+    game: r.gameId,
+    variant: r.variant,
+    format: r.format,
+    seriesLen: r.seriesLen,
+    gameNo: r.gameNo,
+    startedAt: r.startedAt,
+    endedAt: r.endedAt,
+    result: typeof r.result === "string" && r.result !== ""
+      ? JSON.parse(r.result)
+      : null,
+    completed: r.result !== null || r.endedAt !== null,
+    lastActivityAt: r.lastActivityAt,
+    expiresAt: r.expiresAt,
+    clockWMs: r.clockWMs,
+    clockBMs: r.clockBMs,
+    clockPMs: r.clockPMs,
+    seatNames: names.get(r.tableId) ?? [null, null],
+    createdAt: r.createdAt,
+    lastPlayerAt: r.lastPlayerAt,
+    watch: watch.get(r.tableId) ?? null,
   }));
 }
 

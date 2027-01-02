@@ -2031,10 +2031,11 @@ export class TableActor {
     const res = await this.commitTable(
       [{ actor: `seat${seat}`, type: "table.listed", payload: { on, bySeat: seat } }],
       cmdId,
-      { on, at },
+      { on, at, include: on },
     );
     st.table.listed = on;
     st.table.listedAt = on ? at : null;
+    st.table.includeInSet = on;
     return { seq: res.seq, events: res.events, projection: await this.projection(st, "player", seat) };
   }
 
@@ -2312,14 +2313,20 @@ export class TableActor {
 
   // ------------------------------------------------------------ projections
 
-  /** The only read: a role-scoped projection assembled from the rows. */
-  async projectionFor(role: "player" | "watcher", seat: SeatOrNone): Promise<Record<string, unknown>> {
+  /** The only read: a role-scoped projection assembled from the rows. An
+   *  explicitly named game is loaded from its series row; an omitted one keeps
+   *  the table's current-game projection. */
+  async projectionFor(
+    role: "player" | "watcher",
+    seat: SeatOrNone,
+    requestedGameNo?: number,
+  ): Promise<Record<string, unknown>> {
     const st = await this.enqueue("projection", async () => {
       const s = await this.load();
       await this.maybeStartGame(s);
       return s;
     });
-    return await this.projection(st, role, seat);
+    return await this.projection(st, role, seat, requestedGameNo);
   }
 
   /**
@@ -2335,11 +2342,23 @@ export class TableActor {
     st: ActorState,
     role: "player" | "watcher",
     seat: SeatOrNone,
+    requestedGameNo?: number,
   ): Promise<Record<string, unknown>> {
-    const gameNo = st.env.gameNo;
-    const slot = gameNo > 0 ? st.games.get(gameNo) : undefined;
+    const selected = requestedGameNo !== undefined;
+    const gameNo = selected ? requestedGameNo : st.env.gameNo;
+    let slot = gameNo > 0 ? st.games.get(gameNo) : undefined;
+    if (selected && gameNo > 0 && !slot) {
+      // A replay link can name a finished game while the table is playing its
+      // next one. Load that game's own series row instead of rendering the
+      // current game under the requested game number.
+      slot = (await this.loadGame(st, gameNo)) ?? undefined;
+      if (slot) {
+        st.games.set(gameNo, slot);
+      }
+    }
+    const currentGame = !selected || gameNo === st.env.gameNo;
     const gameView = slot
-      ? st.module.view(slot.state, role, st.env.intermission ? null : seat)
+      ? st.module.view(slot.state, role, !currentGame || st.env.intermission ? null : seat)
       : null;
     const present = this.present();
     // The same clock the *Claim the win* button is judged by, so a seat shown as
@@ -2348,6 +2367,8 @@ export class TableActor {
     const w = winsOf(st.env);
     return {
       ...(gameView ?? {}),
+      // The envelope belongs to the table stream; `viewAt` replaces this with
+      // the selected game's head when it answers a game replay.
       seq: st.seq,
       mySeat: seat,
       myRole: role,
@@ -2366,7 +2387,7 @@ export class TableActor {
         games: st.env.games,
         wins: w,
         seriesResult: st.env.seriesResult,
-        intermission: st.env.intermission,
+        intermission: currentGame && st.env.intermission,
         offer: st.env.offer ? { ...st.env.offer, mine: seat !== null && st.env.offer.bySeat === seat } : null,
         seatNames: st.seats.map((s) => s.displayName),
         seatReady: st.seats.map((s) => s.readyAt !== null),
@@ -2377,7 +2398,9 @@ export class TableActor {
         expiresAt: st.table.expiresAt,
         expiresInDays: Math.max(0, Math.ceil((st.table.expiresAt - nowMs()) / 86_400_000)),
         serverTime: nowMs(),
-        headline: headlineFor(st),
+        headline: currentGame
+          ? headlineFor(st)
+          : `${st.seats[0].displayName ?? "(waiting)"} vs ${st.seats[1].displayName ?? "(waiting)"} - game ${gameNo}`,
         // The nudge and the list flag, both read straight off the actor. The cooldown
         // sentence a refusal quotes and this pair must be the same fact, and a door or
         // a share panel that guessed from the rows instead would be a second answer to
@@ -2405,6 +2428,7 @@ export class TableActor {
     gameNo: number,
     role: "player" | "watcher",
     seat: SeatOrNone,
+    selectedGame = true,
   ): Promise<{ seq: number; projection: Record<string, unknown> }> {
     return this.enqueue("viewAt", async () => {
       const st = await this.load();
@@ -2417,9 +2441,12 @@ export class TableActor {
       // seq (>= 1) still clamps to the head and folds to it, which is the scrub.
       const asked = Math.trunc(Number(seq));
       const at = Number.isFinite(asked) && asked > 0 ? Math.max(1, Math.min(asked, head)) : head;
-      const full = await this.projection(st, role, seat);
+      // The stream's tail was folded to `gameNo`, so its head projection must
+      // name that game too. An unqualified watch read keeps the table's current
+      // game; an explicit `g` keeps the requested one even when it is finished.
+      const full = await this.projection(st, role, seat, selectedGame ? gameNo : undefined);
       if (at === head) {
-        return { seq: at, projection: full };
+        return { seq: at, projection: { ...full, seq: at } };
       }
       const streamId = store.gameStream(this.tableId, gameNo);
       const snap = await store.loadSnapshot(streamId, at);
@@ -2556,7 +2583,7 @@ export class TableActor {
     if (game === 0) {
       throw new CommandError("bad_command", "nothing has been played on this table yet");
     }
-    return await this.viewAt(seq, game, who.role, who.seat);
+    return await this.viewAt(seq, game, who.role, who.seat, gameNo !== null);
   }
 
   /** Which codes this principal may see: never one they do not already hold. */
@@ -2659,7 +2686,7 @@ export class TableActor {
   private async commitTable(
     events: { actor: string; type: string; payload: unknown }[],
     cmdId: string | null = null,
-    listed: { on: boolean; at: number } | null = null,
+    listed: { on: boolean; at: number; include?: boolean | null } | null = null,
     status: string | null = null,
   ): Promise<{ seq: number; events: EventRow[] }> {
     const st = this.state;

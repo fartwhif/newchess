@@ -62,6 +62,9 @@ model Table {
   /// and `store.createTable` stamps both columns in the same transaction.
   listed   Boolean @default(true)
   listedAt BigInt?
+  /// Organizer inclusion in the game feed. Automatic completion only changes
+  /// `listed`; this remains true until the organizer explicitly unlists.
+  includeInSet Boolean?
   /// The table actor's series envelope, as JSON: `{v:1, colorSeed, gameNo, games,`
   /// `seriesOffset, intermission, seriesResult, offer, absentSince, lastNudge,`
   /// `nudgesBySeat, organizerTokens}`. Not a proposal list - the log's `proposal.opened`/`proposal.resolved`

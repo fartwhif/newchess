@@ -2321,6 +2321,102 @@ test("a live row counts the subscribers of the table it names, and loads no acto
   assert.equal(dropped.watchers, 0, "and it is a live count, not a high-water mark");
 });
 
+// ------------------------------------------------ the per-game feed (/api/games)
+//
+// `GET /api/games` is the game-oriented sibling of `/api/live`: same
+// unauthenticated contract and the same limit clamping, but the unit is a GAME.
+// A game is on the feed only when its OWN log saw a `game.move` or a
+// `game.undone` in the last 24 hours, newest such activity first. A setup-only
+// game, a `game.ended`-only game and an old move never appear, and `completed`
+// is information on the row rather than a filter.
+
+/** The `/api/games` answer, asserting the route answered at all. */
+async function gameRows(qs) {
+  const res = await api("GET", `/api/games${qs ?? ""}`);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.ok, true);
+  assert.ok(Array.isArray(res.json.games), `expected a games array: ${res.text}`);
+  return res;
+}
+
+function gameRowByName(json, name) {
+  return json.games.find((r) => r.name === name) ?? null;
+}
+
+test("GET /api/games lists a played game with its own game number and activity, asking for nothing", async () => {
+  // A real game played through the commands surface: started, then two moves.
+  const p = await playedPair({ moves: [["e2", "e4"], ["e7", "e5"]], tableName: "Feed Played" });
+  const res = await gameRows();
+  assert.equal(res.headers["cache-control"], "no-cache", "a changing list is not cached");
+  const row = gameRowByName(res.json, "Feed Played");
+  assert.ok(row, `the played game is on the feed: ${JSON.stringify(res.json.games.map((r) => r.name))}`);
+  assert.equal(row.watch, p.watch, "the row carries the watch code the link needs");
+  assert.equal(row.tableId, p.id);
+  assert.equal(row.gameNo, 1, "the row names the game the activity belongs to");
+  assert.equal(row.game, "chess");
+  assert.equal(row.variant, "standard");
+  assert.equal(row.format, "single");
+  assert.equal(row.seriesLen, 1);
+  assert.deepEqual(row.seatNames, ["Matt", "Dana"]);
+  assert.equal(row.completed, false, "a game in play is not completed");
+  assert.ok(Number.isFinite(row.lastActivityAt) && row.lastActivityAt > 0, "the row says when it last moved");
+  assert.ok(row.lastActivityAt <= Date.now(), "and not in the future");
+  for (const key of ["line", "hides", "watchers", "clocks", "createdAt", "lastPlayerAt", "expiresInDays"]) {
+    assert.ok(key in row, `the row carries ${key} for the existing row UI`);
+  }
+  // `/api/live` is untouched by the new route: the same table is still a table
+  // row there, with its own shape.
+  const live = await liveRows();
+  assert.ok(liveRowByName(live.json, "Feed Played"), "the table is still on /api/live");
+  assert.ok(!("lastActivityAt" in liveRowByName(live.json, "Feed Played")), "and /api/live keeps its own row shape");
+});
+
+test("GET /api/games leaves a setup-only game out and clamps its limit like /api/live", async () => {
+  // A created table with no moves at all: game 1 exists, but nobody moved.
+  const s = await newTable({ tableName: "Feed Setup Only" });
+  await listThis(s);
+  const res = await gameRows();
+  assert.equal(gameRowByName(res.json, "Feed Setup Only"), null, "a game with no move or undo is not on the feed");
+
+  const wide = await gameRows("?limit=999");
+  assert.equal(wide.json.limit, 50, "?limit=999 is clamped to the same cap as /api/live");
+  assert.equal((await gameRows("?limit=0")).json.limit, 1, "and the same floor");
+  assert.equal((await gameRows("?limit=nonsense")).json.limit, 20, "and the same default for a non-number");
+  const capped = await gameRows("?limit=1");
+  assert.equal(capped.json.games.length <= 1, true, "the limit caps the rows");
+});
+
+test("a finished game with a recent move stays on the feed; completed is informational", async () => {
+  // A single-game table played to a result: the move is recent, the game over.
+  const p = await playedPair({ moves: [["e2", "e4"]], tableName: "Feed Finished" });
+  const resign = await send(p.id, p.matt, { type: "resign" }, { label: "feedResign" });
+  assert.equal(resign.status, 200, resign.text);
+  const series = await store.loadSeries(p.id, 1);
+  assert.ok(series.endedAt !== null, "the fixture really ended the game");
+  const res = await gameRows();
+  const row = gameRowByName(res.json, "Feed Finished");
+  assert.ok(row, "a completed game with a recent move is still listed");
+  assert.equal(row.completed, true, "and the row says it is completed");
+  assert.ok(Number.isFinite(row.startedAt) && row.startedAt > 0, "the row carries its game start");
+  assert.ok(Number.isFinite(row.lastActivityAt) && row.lastActivityAt >= row.startedAt, "activity follows setup");
+  assert.ok(row.result && typeof row.result === "object", "completion metadata is available for the row");
+  assert.equal(row.endedAt, Number((await store.loadSeries(p.id, 1)).endedAt), "the row names its own end");
+  assert.ok(!liveRowByName((await liveRows()).json, "Feed Finished"), "completion still removes the table from /api/live");
+  assert.equal((await store.loadTable(p.id)).table.listed, false, "completion clears the live-list column but not feed inclusion");
+  assert.equal((await store.loadTable(p.id)).table.includeInSet, true, "completion preserves inclusion");
+  // `playedPair` fixtures are built through `rawTable`, which mints watch and
+  // resume codes but no organizer code; an explicit unlist therefore has to go
+  // through a freshly minted organizer credential. The organizer code is scoped
+  // to seat 0 (the create path's own shape), and entering it takes the seat,
+  // which is what makes the session a player session the verb can act on.
+  const organizer = await rawCode(p.id, "organizer", 0);
+  const admitted = await enterAs(organizer, "Matt");
+  assert.equal(admitted.status, 200, admitted.text);
+  const off = await send(p.id, admitted.json.token, { type: "setListed", on: false }, { label: "feedUnlist" });
+  assert.equal(off.status, 200, off.text);
+  assert.equal(gameRowByName((await gameRows()).json, "Feed Finished"), null, "an organizer unlist excludes the game");
+});
+
 test("the directory's rows tell the phases apart, and /tables serves the app", async () => {
   // The phantom this gate exists for: a table whose COLUMN still said `live`
   // after its own log had moved on, and a row a reader could not tell apart
@@ -2373,8 +2469,11 @@ test("the directory's rows tell the phases apart, and /tables serves the app", a
   assert.equal(page.headers["cache-control"], "no-cache", "a page over a live list is not cached");
   assert.ok(page.text.includes('id="tablesPane"'), "the served page carries the pane");
   assert.ok(page.text.includes('id="tablesList"'), "and the box the view paints into");
-  assert.ok(page.text.includes('id="inpTableSearch"'), "and the controls");
-  assert.ok(page.text.includes('id="selTableSort"') && page.text.includes('id="selTableFilter"'));
+  assert.ok(page.text.includes('id="inpTableSearch"'), "and the search box");
+  assert.ok(page.text.includes('id="btnTablesRefresh"'), "and the refresh button");
+  // The page is the game feed now: the old table sort/filter selects are gone,
+  // because the server's activity order is the list and completed is not a filter.
+  assert.ok(!page.text.includes('id="selTableSort"') && !page.text.includes('id="selTableFilter"'));
   const bundle = /main\.[0-9a-f]{8}\.js/.exec(page.text);
   assert.ok(bundle, "the page names its bundle");
   assert.ok(fs.existsSync(path.join(PUBLIC_DIR, bundle[0])), `the named bundle ${bundle[0]} ships`);

@@ -80,7 +80,7 @@ const SHAPE: { table: string; columns: number; index?: string[] }[] = [
   // directory from ONE indexed query with zero actors resident. A missing index
   // there is not slow-but-correct: it is the DoS the directory was designed to
   // avoid, and a `db push` that silently failed to create it must be caught here.
-  { table: "tables", columns: 19, index: ["tables_expiresAt_idx", "tables_status_expiresAt_idx", "tables_listed_status_expiresAt_idx"] },
+  { table: "tables", columns: 20, index: ["tables_expiresAt_idx", "tables_status_expiresAt_idx", "tables_listed_status_expiresAt_idx"] },
   { table: "seats", columns: 6 },
   { table: "series", columns: 7 },
   { table: "snapshots", columns: 3 },
@@ -115,6 +115,21 @@ export async function initDb(): Promise<void> {
   if (Number(busy?.timeout) < 5000) {
     throw new Error(`game.db busy_timeout is ${String(busy?.timeout)}, expected >= 5000`);
   }
+
+  // Backfill before the shape check. Automatic completion clears `listed`
+  // without writing `table.listed`; before this column existed, every finished
+  // table was automatically unlisted. Prefer the newest explicit organizer
+  // command, then retain finished tables and current live listings.
+  await prisma.$executeRawUnsafe(`
+    UPDATE tables
+    SET includeInSet = COALESCE((
+      SELECT json_extract(latest.payload, '$.on')
+      FROM events latest
+      WHERE latest.streamId = 't:' || tables.id AND latest.type = 'table.listed'
+      ORDER BY latest.seq DESC LIMIT 1
+    ), (listed OR status = 'finished'))
+    WHERE includeInSet IS NULL
+  `);
 
   for (const want of SHAPE) {
     const cols = await prisma.$queryRawUnsafe(`PRAGMA table_info(${want.table})`);

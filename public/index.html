@@ -135,18 +135,19 @@
 			</form>
 			<p class="note">no account, nothing to install - a code is the whole identity. Press ? for controls.</p>
 			<div id="doorPreview" class="hidden"></div>
-			<!-- The live list: the one way onto a table with no code, and the reason a listed
-			     table's watch link stops being a link you had to be given. No timer: this
+			<!-- The featured games: the one way onto a game with no code, and the reason a
+			     listed game's watch link stops being a link you had to be given. No timer: this
 			     client asks once per door opening, and `refresh` is how you ask again, because
 			     a watcher count the server never pushes is only ever true at the instant the
-			     read answered. -->
+			     read answered. The server lists games with a move or undo in the last 24 hours,
+			     newest activity first. -->
 			<div id="livePane">
 				<div class="liveHead">
-					<h3>tables you can watch right now</h3>
+					<h3>games with recent moves</h3>
 					<button class="btn small" id="btnLiveRefresh" type="button">refresh</button>
 				</div>
 				<div id="liveList"></div>
-				<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
+				<p class="note">a game with a recent move or undo shows its watch link, its name and its players to anybody</p>
 			</div>
 		</div>
 
@@ -175,39 +176,22 @@
 			<p id="lobbyStatus" class="note"></p>
 		</div>
 
-		<!-- The tables page: the directory's proper destination, and the reason the
-		     strip above is only a strip. Same one read (`/api/live` at the cap),
-		     presented the way a browse needs it - a sort, a filter, a search box -
-		     over every fact the row carries. No timer and no per-keystroke fetch:
-		     the controls re-present the rows the one read answered, and `refresh`
-		     is how you ask the server again. The pane is markup like every other
-		     screen; `#tablesList` is the only node the view writes. -->
+		<!-- The games page: the feed's proper destination, and the reason the
+		     strip above is only a strip. Same one read (`/api/games` at the cap),
+		     presented the way a browse needs it - a search box over the rows
+		     already in hand. No timer and no per-keystroke fetch: the search
+		     re-presents the rows the one read answered, and `refresh` is how you
+		     ask the server again. There is no sort or completed filter: the
+		     server's activity order is the list. The pane is markup like every
+		     other screen; `#tablesList` is the only node the view writes. -->
 		<div id="tablesPane" class="hidden">
-			<h1 class="doorTitle">Tables <button class="helpTip" id="btnHelpTables" type="button"
+			<h1 class="doorTitle">Recent games <button class="helpTip" id="btnHelpTables" type="button"
 					title="controls &amp; help" aria-label="controls and help">?</button></h1>
-			<p class="doorHint">Every table somebody listed, and what you would be walking into.</p>
+			<p class="doorHint">Every game with a move or undo in the last 24 hours, newest activity first.</p>
 			<div class="liveControls">
 				<label class="field" for="inpTableSearch">find
 					<input class="inp" id="inpTableSearch" type="text" autocomplete="off" spellcheck="false"
 						placeholder="a name, a player, a variant">
-				</label>
-				<label class="field" for="selTableSort">sort
-					<select class="inp" id="selTableSort">
-						<option value="listed">newest listed</option>
-						<option value="watchers">most watching</option>
-						<option value="players">last player action</option>
-						<option value="name">table name</option>
-					</select>
-				</label>
-				<label class="field" for="selTableFilter">show
-					<select class="inp" id="selTableFilter">
-						<option value="all">every table</option>
-						<option value="live">in play</option>
-						<option value="intermission">between games</option>
-						<option value="lobby">waiting for players</option>
-						<option value="watched">somebody is watching</option>
-						<option value="clock">a clock is running</option>
-					</select>
 				</label>
 				<div class="field">
 					<button class="btn" id="btnTablesRefresh" type="button">refresh</button>
@@ -216,7 +200,7 @@
 			</div>
 			<p id="tablesCount" class="note"></p>
 			<div id="tablesList"></div>
-			<p class="note">a listed table shows its watch link, its name and its players to anybody</p>
+			<p class="note">a game with a recent move or undo shows its watch link, its name and its players to anybody</p>
 		</div>
 
 		<!-- The new-table card, defaults-first: the seven knobs a table is made of,

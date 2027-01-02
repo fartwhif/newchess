@@ -20,7 +20,7 @@ import {
 import { decodeAnyCode, hmacLookup } from "./codes.js";
 import { getLobby, WAIT_POLL_MS } from "./lobby.js";
 import { getModule, isModuleError, listModules, type ExportContext } from "./games/index.js";
-import { gameStream, listListed, loadTable, readEvents, tableStream } from "./store.js";
+import { gameStream, listGames, listListed, loadTable, readEvents, tableStream } from "./store.js";
 import { hidingFor, REDACTION_NOTE } from "./hiding.js";
 
 /**
@@ -940,12 +940,74 @@ export function createApp(publicDir: string): AppHandle {
   );
 
   /**
+   * The per-game feed: the games whose logs saw a move or an undo in the last
+   * 24 hours, newest activity first. Same unauthenticated contract as
+   * `/api/live` - every fact a row carries is a fact a watch link already
+   * shows - but the unit is a GAME, not a table, so a series with three active
+   * games answers three rows. Inclusion, the activity window, the ordering and
+   * the limit are one raw query in the store; the metadata lookup happens only
+   * for the rows that survived it. `completed` is informational: a finished
+   * game with a recent move is on the feed exactly like one in play.
+   */
+  router.get(
+    "/api/games",
+    rateGuard("list"),
+    route(async (req, res) => {
+      // The same clamping as `/api/live`: a number is truncated and capped,
+      // anything else falls back to the default rather than being refused.
+      const asked = Number(req.query.limit ?? LIST_DEFAULT);
+      const limit = Number.isFinite(asked)
+        ? Math.min(LIST_MAX, Math.max(1, Math.trunc(asked)))
+        : LIST_DEFAULT;
+      const now = Date.now();
+      const rows = await listGames(limit, now);
+      const games: Record<string, unknown>[] = [];
+      for (const r of rows) {
+        // A row with no openable link is not a row: the watch code is the click.
+        if (typeof r.watch !== "string" || r.watch === "") {
+          continue;
+        }
+        const seats = `${r.seatNames[0] ?? "(waiting)"} vs ${r.seatNames[1] ?? "(waiting)"}`;
+        const series = r.format === "single"
+          ? "one game"
+          : `${r.format === "bestOf" ? "best of" : "play"} ${r.seriesLen}`;
+        games.push({
+          watch: r.watch,
+          tableId: r.tableId,
+          name: r.name,
+          game: r.game,
+          variant: r.variant,
+          gameNo: r.gameNo,
+          format: r.format,
+          seriesLen: r.seriesLen,
+          seatNames: r.seatNames,
+          clocks: { wMs: r.clockWMs, bMs: r.clockBMs, perMoveMs: r.clockPMs },
+          watchers: residentSubCount(r.tableId),
+          line: `${seats} - game ${r.gameNo}${r.completed ? " completed" : ""}`,
+          startedAt: r.startedAt,
+          endedAt: r.endedAt,
+          result: r.result,
+          series,
+          lastActivityAt: r.lastActivityAt,
+          completed: r.completed,
+          createdAt: r.createdAt,
+          lastPlayerAt: r.lastPlayerAt,
+          expiresInDays: Math.max(0, Math.ceil((r.expiresAt - now) / 86_400_000)),
+          hides: getModule(r.game)?.hidesInformation?.(r.variant) === true,
+        });
+      }
+      res.setHeader("Cache-Control", "no-cache");
+      send(res, 200, { ok: true, limit, games });
+    }),
+  );
+
+  /**
    * The destination the strip's *see all* points at: the same page the door is,
    * which is the whole point of a pane rather than a separate file - one bundle,
    * one stylesheet, one router, and the directory is a FACE of the app the way
    * the door and the table are. The page boots on the path (no code, no fragment,
-   * no stored session) and shows the tables pane, which reads the same
-   * `/api/live` the strip reads, at the cap.
+   * no stored session) and shows the games pane, which reads the same
+   * `/api/games` feed the strip reads, at the cap.
    */
   router.get("/tables", (_req, res) => {
     res.setHeader("Cache-Control", "no-cache");
@@ -1202,7 +1264,12 @@ export function createApp(publicDir: string): AppHandle {
         // the id line fell back to 0 and every reconnect replayed the whole log,
         // which is indistinguishable from a first visit. The payload copy is the
         // `snapshot{projection, seq}` shape the plan's readers consume.
-        sub.send(JSON.stringify({ type: "snapshot", seq: head, payload: { projection: await actor.projectionFor("watcher", null), seq: head } }), head);
+        const projection = await actor.projectionFor("watcher", null, gameNo > 0 ? gameNo : undefined);
+        sub.send(JSON.stringify({
+          type: "snapshot",
+          seq: head,
+          payload: { projection: { ...projection, seq: head }, seq: head },
+        }), head);
         res.write(": open\n\n");
       } catch (e) {
         actor.detach(sub.id);
